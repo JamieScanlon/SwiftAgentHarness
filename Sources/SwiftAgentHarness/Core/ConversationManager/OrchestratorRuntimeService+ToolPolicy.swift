@@ -418,7 +418,13 @@ extension OrchestratorRuntimeService {
             from: deps.toolPolicy,
             effectiveEntries: allowedEntries
         )
-        await installTurnToolRegistryEntriesForRuntimeMiddleware(effectiveEntries)
+        // Result middleware looks entries up by name for nested calls too, so it sees every tool reachable this turn.
+        var middlewareEntries = effectiveEntries
+        for snapshot in resolvedAvailability.callable + resolvedAvailability.deferred
+        where !middlewareEntries.contains(where: { $0.name == snapshot.entry.name }) {
+            middlewareEntries.append(snapshot.entry)
+        }
+        await installTurnToolRegistryEntriesForRuntimeMiddleware(middlewareEntries)
         let coherenceReport = ToolPolicyCoherenceAnalyzer.analyze(
             entries: allEntries,
             modePolicyContext: modeCtx,

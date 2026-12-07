@@ -90,6 +90,8 @@ struct ToolRegistryEntry: Sendable {
     let callers: Set<ToolCaller>
     /// The `loading` the provider declared; nil takes the source default.
     let declaredLoading: ToolLoading?
+    /// JSON Schema for the structured output this tool returns to programs and other tools, when it declares one.
+    let outputSchema: JSON?
 
     /// Whether the schema is offered up front or held back until a search loads it.
     var loading: ToolLoading {
@@ -120,9 +122,11 @@ struct ToolRegistryEntry: Sendable {
         spillExempt: Bool? = nil,
         searchHint: String? = nil,
         callers: Set<ToolCaller>? = nil,
-        loading: ToolLoading? = nil
+        loading: ToolLoading? = nil,
+        outputSchema: JSON? = nil
     ) {
         self.definition = definition
+        self.outputSchema = outputSchema
         self.searchHint = searchHint
         self.declaredLoading = loading
         self.callers = callers.flatMap { $0.isEmpty ? nil : $0 }
@@ -169,7 +173,8 @@ struct ToolRegistryEntry: Sendable {
         canonicalParametersSchema: JSON? = nil,
         aliases: [String]? = nil,
         callers: Set<ToolCaller>? = nil,
-        loading: ToolLoading? = nil
+        loading: ToolLoading? = nil,
+        outputSchema: JSON? = nil
     ) {
         let transportKind: TransportKind
         switch source {
@@ -200,7 +205,8 @@ struct ToolRegistryEntry: Sendable {
             canonicalParametersSchema: canonicalParametersSchema,
             aliases: aliases,
             callers: callers,
-            loading: loading
+            loading: loading,
+            outputSchema: outputSchema
         )
     }
 
@@ -288,7 +294,8 @@ struct ToolRegistryEntry: Sendable {
             spillExempt: ToolRegistrySpillPolicy.isSpillExempt(toolName: descriptor.definition.name),
             searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
             callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
-            loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags)
+            loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags),
+            outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags)
         )
     }
 
@@ -316,7 +323,8 @@ struct ToolRegistryEntry: Sendable {
             spillExempt: spillExempt,
             searchHint: searchHint,
             callers: callers,
-            loading: declaredLoading
+            loading: declaredLoading,
+            outputSchema: outputSchema
         )
     }
 

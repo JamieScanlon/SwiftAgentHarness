@@ -454,6 +454,14 @@ actor ConversationMessagingRuntimeService {
         ToolResultMiddlewarePipeline(
             registrations: [
                 ToolResultMiddlewareRegistration(
+                    id: "structured-output-validation",
+                    stage: .runtimeDelivery,
+                    order: 10
+                ) { toolCall, result in
+                    let entry = await self.toolEntryLookup.entry(named: toolCall.name)
+                    return ToolResultChannels.validating(result, toolName: toolCall.name, outputSchema: entry?.outputSchema)
+                },
+                ToolResultMiddlewareRegistration(
                     id: "subdirectory-hint-tracker",
                     stage: .runtimeDelivery,
                     order: 50
@@ -573,7 +581,11 @@ actor ConversationMessagingRuntimeService {
         }
         var current = result
         for middleware in ordered {
-            current = await middleware.transform(toolCall, current)
+            current = await ToolResultChannels.applyingContentHook(
+                { await middleware.transform(toolCall, $0) },
+                to: current,
+                toolName: toolCall.name
+            )
         }
         if current.content.count != result.content.count {
             logger?.info(
