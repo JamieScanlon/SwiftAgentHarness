@@ -12,6 +12,12 @@ info:
     `admission`, `reason`, `inputContent`). `tool.callCompleted` carries `outcome: "skipped"`, `reason: "steer"` and
     the steer's `inputID` for a call a pending steer skipped. `ConversationStatePayload.pendingInputs` gives the
     queue's `steer` / `followup` / `held` counts. All additive.
+    **1.2.0:** Restart recovery and parked runs. Runtime lifecycle events add `run.recovered` (`recoveryAction`,
+    `reason`, `continuedRunID`), `run.parked` (`toolCallID` and a `park` summary: `kind`, `toolCallIds`, `signals`,
+    `until`, `deadline`) and `run.woken` (`reason`: `signal`, `until`, `children`, `deadline`, `superseded`,
+    `cancelled`), mirroring the `run_parked` / `run_woken` transcript entries. `ConversationStatePayload` adds
+    `recovery` (`status: deferred`, `reason`, `nextAttemptAt`) while restart recovery waits on the requester's
+    authority, and `parks` while the run is parked; `resourceRunStatus` adds `recovering` and `parked`. All additive.
     Outbound server frames are harness-shaped only:
     topic envelopes (`kind: snapshot|event|lagging`) and control responses
     (`kind: error`, `kind: dedupe_result`).

@@ -295,6 +295,27 @@
       "handler_anchor": "conversationsPath.post(\":id\", \"cancel\")"
     },
     {
+      "method": "POST",
+      "path": "/api/conversations/{id}/runs/{runId}/signals/{key}",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerRESTModules.swift",
+      "handler_anchor": "conversationsPath.post(\":id\", \"runs\", \":runId\", \"signals\", \":key\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/{id}/pause",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerRESTModules.swift",
+      "handler_anchor": "target"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/{id}/resume",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerRESTModules.swift",
+      "handler_anchor": "target"
+    },
+    {
       "method": "PATCH",
       "path": "/api/conversations/{id}",
       "tenancy_guard": "conversationAccess",
