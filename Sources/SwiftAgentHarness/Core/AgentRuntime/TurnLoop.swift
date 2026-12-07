@@ -559,7 +559,20 @@ struct TurnLoop {
                 var serial: [(call: ToolCallRequest, outcome: ToolDispatchOutcome, timedOut: Bool, elapsedMs: Int)] = []
                 serial.reserveCapacity(toolRequests.count)
                 for (callIndex, call) in toolRequests.enumerated() {
-                    let result = await dispatchOneToolWithWatchdog(
+                    let result = await settlingParks(
+                        await dispatchOneToolWithWatchdog(
+                            call: call,
+                            conversationID: conversationID,
+                            runID: runID,
+                            orchestrator: orchestrator,
+                            snapshot: snapshot,
+                            configuration: configuration,
+                            iteration: iteration,
+                            modelID: handle.modelID,
+                            runtimePolicy: dispatchRuntimePolicy,
+                            lifecycleEmitter: lifecycleEmitter,
+                            contract: contract
+                        ),
                         call: call,
                         conversationID: conversationID,
                         runID: runID,
@@ -605,7 +618,27 @@ struct TurnLoop {
             }
 
             var failRunAfterTimeout = false
-            toolDispatchLoop: for (callIndex, entry) in orderedOutcomes.enumerated() {
+            toolDispatchLoop: for (callIndex, dispatched) in orderedOutcomes.enumerated() {
+                var entry = dispatched
+                if case .parked = entry.outcome {
+                    // A call in a parallel group parked: the group's other calls have finished, and the results
+                    // before it are already appended. Later groups wait for its wake.
+                    let settled = await settlingParks(
+                        ToolDispatchWatchResult(outcome: entry.outcome, timedOut: false, elapsedMs: entry.elapsedMs),
+                        call: entry.call,
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        iteration: iteration,
+                        modelID: handle.modelID,
+                        runtimePolicy: dispatchRuntimePolicy,
+                        lifecycleEmitter: lifecycleEmitter,
+                        contract: contract
+                    )
+                    entry = (entry.call, settled.outcome, settled.timedOut, settled.elapsedMs)
+                }
                 let call = entry.call
                 let outcome = entry.outcome
                 switch outcome {
@@ -627,6 +660,12 @@ struct TurnLoop {
                         runID: runID
                     )
                     break toolDispatchLoop
+                case .parked:
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
                 case .completed(let message), .pendingHandle(let message), .denied(let message):
                     try await ports.conversation.append(message, conversationID: conversationID, runID: runID)
                     await emitToolTerminalLifecycle(
@@ -1046,7 +1085,32 @@ struct TurnLoop {
                 }
                 return nil
             }
-            let result = await dispatchOneToolWithWatchdog(
+            let dispatch = {
+                await self.dispatchOneToolWithWatchdog(
+                    call: call,
+                    conversationID: conversationID,
+                    runID: runID,
+                    orchestrator: orchestrator,
+                    snapshot: snapshot,
+                    configuration: configuration,
+                    iteration: 0,
+                    modelID: modelID,
+                    runtimePolicy: runtimePolicy,
+                    lifecycleEmitter: lifecycleEmitter,
+                    contract: contract
+                )
+            }
+            let first: ToolDispatchWatchResult
+            switch await ports.tools.takeResumedWake(conversationID: conversationID, runID: runID, toolCallID: call.id) {
+            case .settled(let message)?:
+                first = ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: 0)
+            case .rerun(let wake)?:
+                first = await ToolParkWake.$current.withValue(wake) { await dispatch() }
+            case nil:
+                first = await dispatch()
+            }
+            let result = await settlingParks(
+                first,
                 call: call,
                 conversationID: conversationID,
                 runID: runID,
@@ -1060,6 +1124,12 @@ struct TurnLoop {
                 contract: contract
             )
             switch result.outcome {
+            case .parked:
+                try await ports.conversation.append(
+                    AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText),
+                    conversationID: conversationID,
+                    runID: runID
+                )
             case .approvalRequired:
                 await ports.tools.handleDispatchApprovalRequired(
                     call: call,
@@ -1313,6 +1383,12 @@ struct TurnLoop {
         switch outcome {
         case .completed(let message), .pendingHandle(let message), .denied(let message):
             try? await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+        case .parked:
+            try? await ports.conversation.append(
+                AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: AgentLoopToolDispatch.parkUnsupportedText),
+                conversationID: conversationID,
+                runID: runID
+            )
         case .approvalRequired:
             await ports.tools.handleDispatchApprovalRequired(
                 call: ToolCallRequest(id: toolCallID, name: thinkName, arguments: arguments),
@@ -1350,6 +1426,48 @@ struct TurnLoop {
             toolCalls: []
         )
         return [message]
+    }
+
+    /// Waits out a call's park and runs it again, as often as it parks, until it settles. Runs between groups, so
+    /// later calls wait, and outside the watchdog, since waiting is not hanging.
+    private func settlingParks(
+        _ dispatched: ToolDispatchWatchResult,
+        call: ToolCallRequest,
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        snapshot: RuntimeToolTurnPolicySnapshot,
+        configuration: AgentRuntimeTurnConfiguration,
+        iteration: Int,
+        modelID: UUID,
+        runtimePolicy: ModeProfileRuntimeSlice,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter,
+        contract: AgentRuntimeToolDispatchContract
+    ) async -> ToolDispatchWatchResult {
+        var result = dispatched
+        while case .parked(let park) = result.outcome {
+            switch await ports.tools.parkAndWait(call: call, park: park, conversationID: conversationID, runID: runID) {
+            case .settled(let message):
+                return ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: result.elapsedMs)
+            case .rerun(let wake):
+                result = await ToolParkWake.$current.withValue(wake) {
+                    await dispatchOneToolWithWatchdog(
+                        call: call,
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        iteration: iteration,
+                        modelID: modelID,
+                        runtimePolicy: runtimePolicy,
+                        lifecycleEmitter: lifecycleEmitter,
+                        contract: contract
+                    )
+                }
+            }
+        }
+        return result
     }
 
     private struct ToolDispatchWatchResult: Sendable {

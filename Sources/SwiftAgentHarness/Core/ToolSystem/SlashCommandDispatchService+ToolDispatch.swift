@@ -715,6 +715,12 @@ extension SlashCommandDispatchService {
                 conversationID: conversationID,
                 content: "Tool dispatch requires approval before execution."
             )
+        case .parked:
+            // A slash command runs outside any run, so there is nothing to park.
+            return try await deliverSyntheticSlashAssistantResponse(
+                conversationID: conversationID,
+                content: AgentLoopToolDispatch.parkUnsupportedText
+            )
         }
     }
 

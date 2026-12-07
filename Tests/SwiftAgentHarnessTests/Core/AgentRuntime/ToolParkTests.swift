@@ -1,0 +1,307 @@
+import EasyJSON
+import Foundation
+import SwiftAgentKit
+import Testing
+@testable import SwiftAgentHarness
+
+/// What the parking tool saw, shared by every host a test boots so a restart doesn't lose count.
+actor ParkingToolLog {
+    private(set) var executions = 0
+    private(set) var wakes: [ToolParkWake] = []
+    private(set) var cancels: [ParkWakeReason] = []
+
+    func executed(wake: ToolParkWake?) {
+        executions += 1
+        if let wake { wakes.append(wake) }
+    }
+
+    func cancelled(_ reason: ParkWakeReason) {
+        cancels.append(reason)
+    }
+}
+
+/// A tool that waits for its job: it parks on `job:<call>:<n>`, and finishes when a signal arrives. Each wake by
+/// time parks again on the next key, up to `reparks` times.
+struct ParkingTool: ToolProvider {
+    static let toolName = "wait_for_job"
+
+    let log: ParkingToolLog
+    var until: TimeInterval?
+    var onInput: ParkInputPolicy = .wait
+    var rule: SignalAuthorizationRule?
+
+    var name: String { "parking-tool" }
+
+    static func key(_ callID: String, _ attempt: Int) -> String { "job:\(callID):\(attempt)" }
+
+    func availableTools() async -> [ToolDefinition] {
+        [ToolDefinition(name: Self.toolName, description: "waits for a job", parameters: [], type: .function)]
+    }
+
+    func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
+        let wake = ToolParkWake.current
+        await log.executed(wake: wake)
+        let callID = toolCall.id ?? "call"
+        if let wake, let signal = wake.signal, case .string(let value) = signal.value {
+            return ToolResult(success: true, content: "job finished: \(value)", metadata: .object([:]), toolCallId: toolCall.id)
+        }
+        let attempt = (await log.wakes.count)
+        let key = Self.key(callID, attempt)
+        return ToolPark(
+            signals: [key],
+            until: wake == nil ? until.map { Date().addingTimeInterval($0) } : nil,
+            checkpoint: .object(["jobId": .string("job-1")]),
+            onInput: onInput,
+            signalRules: rule.map { [key: $0] } ?? [:]
+        ).toolResult(toolCallId: toolCall.id)
+    }
+}
+
+@Suite("Tool parks and signals")
+struct ToolParkTests {
+    private static let requester = InputAdmissionHost.submitter("account-alice")
+
+    private static func boot(
+        _ store: RestartRecoveryStore,
+        model: ApprovalScriptedLLM,
+        tool: ParkingTool,
+        createConversation: Bool = false
+    ) async throws -> RestartHost {
+        let host = try await store.boot(createConversation: createConversation, model: model, tools: [tool])
+        await host.host.setToolParkCancelHook(toolName: ParkingTool.toolName) { _, _, reason in
+            await tool.log.cancelled(reason)
+        }
+        return host
+    }
+
+    private static func model() -> ApprovalScriptedLLM {
+        ApprovalScriptedLLM(callToolName: ParkingTool.toolName)
+    }
+
+    private static func start(_ host: RestartHost, model: ApprovalScriptedLLM) async throws -> (conversationID: UUID, runID: UUID) {
+        let conversationID = try await host.conversationID()
+        let outcome = try await host.append("run the job", conversationID: conversationID, from: requester)
+        let runID = try #require(outcome.response.runId)
+        await waitUntil(timeoutMS: 10_000) {
+            (await host.admissionRecord(conversationID)?.parks ?? []).contains { $0.toolCallIds == [model.toolCallID] }
+        }
+        return (conversationID, runID)
+    }
+
+    private static func signal(
+        _ host: RestartHost,
+        _ conversationID: UUID,
+        _ runID: UUID,
+        key: String,
+        value: String = "ok",
+        from sender: SignalSender = .submitter(requester)
+    ) async -> SignalDeliveryResult {
+        await host.host.signalRun(conversationID: conversationID, runID: runID, key: key, value: .string(value), sender: sender)
+    }
+
+    private static func result(_ host: RestartHost, _ conversationID: UUID, _ callID: String) async throws -> Message? {
+        try await host.host.listMessages(conversationID: conversationID).first { $0.role == .tool && $0.toolCallId == callID }
+    }
+
+    @Test("a tool that parks waits for its signal, then runs again with the value and its checkpoint")
+    func signalWakesParkedTool() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+
+        let park = try #require(await host.admissionRecord(conversationID)?.parks.first)
+        #expect(park.kind == .tool)
+        #expect(park.onInput == .wait)
+        #expect(park.wake.signals == [ParkingTool.key(model.toolCallID, 0)])
+        #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" && $0.runId == runID })
+        #expect((await host.runtime.modelConversation(id: conversationID))?.resourceRunStatus == .parked)
+
+        #expect(await Self.signal(host, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .delivered)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await host.awaitIdle(conversationID)
+
+        let results = await model.toolResults
+        #expect(results.count == 1 && results[0].contains("job finished: ok"), "\(results)")
+        #expect(await log.executions == 2)
+        let wake = try #require(await log.wakes.first)
+        #expect(wake.reason == .signal)
+        #expect(wake.signal?.key == ParkingTool.key(model.toolCallID, 0))
+        if case .object(let checkpoint)? = wake.checkpoint, case .string(let jobID)? = checkpoint["jobId"] {
+            #expect(jobID == "job-1")
+        } else {
+            Issue.record("the rerun got no checkpoint")
+        }
+        let woken = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_woken" })
+        #expect(woken.reason == ParkWakeReason.signal.rawValue)
+        #expect(await host.runs(conversationID).count == 1)
+        #expect((await host.admissionRecord(conversationID))?.inFlight == nil)
+    }
+
+    @Test("a key whose wait ended by time is closed; the next key takes the signal; a repeat is a duplicate")
+    func closedAndDuplicateKeys() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log, until: 0.2), createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+        let second = ParkingTool.key(model.toolCallID, 1)
+        await waitUntil(timeoutMS: 10_000) {
+            (await host.admissionRecord(conversationID)?.parks ?? []).contains { $0.wake.signals == [second] }
+        }
+        #expect((await log.wakes.first)?.reason == .until)
+
+        #expect(await Self.signal(host, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .closed)
+        #expect(await Self.signal(host, conversationID, runID, key: "job:nobody") == .notFound)
+        #expect(await Self.signal(host, conversationID, runID, key: second) == .delivered)
+        #expect(await Self.signal(host, conversationID, runID, key: second, value: "again") == .duplicate)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await host.awaitIdle(conversationID)
+        let results = await model.toolResults
+        #expect(results.count == 1 && results[0].contains("job finished: ok"), "\(results)")
+    }
+
+    @Test("a sender the key's rule doesn't admit is refused, and the call keeps waiting")
+    func unauthorizedSignalRefused() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let tool = ParkingTool(log: log, rule: .webhookRoute("ci"))
+        let host = try await Self.boot(store, model: model, tool: tool, createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+        let key = ParkingTool.key(model.toolCallID, 0)
+
+        #expect(await Self.signal(host, conversationID, runID, key: key) == .forbidden)
+        #expect(await Self.signal(host, conversationID, runID, key: key, from: .webhook(route: "deploys")) == .forbidden)
+        #expect(await Self.signal(
+            host,
+            conversationID,
+            runID,
+            key: key,
+            from: .submitter(InputAdmissionHost.submitter("account-mallory"))
+        ) == .forbidden)
+        #expect((await host.admissionRecord(conversationID))?.parks.count == 1)
+        #expect(await Self.signal(host, conversationID, runID, key: key, from: .webhook(route: "ci")) == .delivered)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+    }
+
+    @Test("a park survives a restart without running tool code; a signal after it wakes the call")
+    func parkSurvivesRestart() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let first = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, model: model)
+        #expect(await log.executions == 1)
+
+        let second = try await Self.boot(store, model: model, tool: ParkingTool(log: log))
+        #expect(await second.inFlightRunIDOnRuntime(conversationID) == runID)
+        #expect(await log.executions == 1)
+        #expect(!(await second.transcriptMarkers(conversationID)).contains { $0.customType == "run_orphaned" })
+
+        #expect(await Self.signal(second, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .delivered)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await second.awaitIdle(conversationID)
+
+        let results = await model.toolResults
+        #expect(results.count == 1 && results[0].contains("job finished: ok"), "\(results)")
+        #expect(await log.executions == 2)
+        #expect((await log.wakes.first)?.reason == .signal)
+        let markers = await second.transcriptMarkers(conversationID)
+        #expect(markers.contains { $0.customType == "run_woken" && $0.runId == runID })
+        #expect(!markers.contains { $0.customType == "run_continued" })
+        #expect(await second.runs(conversationID).count == 1)
+    }
+
+    @Test("cancelling a parked call runs its cancel hook and gives it a cancelled result")
+    func cancelWhileParked() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+
+        _ = try await host.runtime.cancelActiveRunForAPI(
+            conversationID: conversationID,
+            runID: runID,
+            canceller: Self.requester,
+            pending: .keep
+        )
+        await host.awaitIdle(conversationID)
+        await waitUntil(timeoutMS: 10_000) { !(await log.cancels).isEmpty }
+
+        #expect(await log.cancels == [.cancelled])
+        #expect(await log.executions == 1)
+        #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_cancelled" && $0.runId == runID })
+        let record = try #require(await host.admissionRecord(conversationID))
+        #expect(record.parks.isEmpty)
+        #expect(record.inFlight == nil)
+    }
+
+    @Test("a parked run left by an earlier process can be cancelled; the hook runs there too")
+    func cancelAfterRestart() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let first = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, model: model)
+
+        let second = try await Self.boot(store, model: model, tool: ParkingTool(log: log))
+        _ = try await second.runtime.cancelActiveRunForAPI(
+            conversationID: conversationID,
+            runID: runID,
+            canceller: Self.requester,
+            pending: .keep
+        )
+        await second.awaitIdle(conversationID)
+
+        #expect(await log.cancels == [.cancelled])
+        #expect(await log.executions == 1)
+        let result = try #require(try await Self.result(second, conversationID, model.toolCallID))
+        #expect(result.content.contains("cancelled"), "\(result.content)")
+        #expect(await Self.signal(second, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .notFound)
+    }
+
+    @Test("a steer from the requester supersedes a park that declared it; one from a stranger waits")
+    func steerSupersedesToolPark() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log, onInput: .supersede), createConversation: true)
+        let (conversationID, _) = try await Self.start(host, model: model)
+
+        _ = try await host.runtime.appendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: "from someone else",
+                delivery: .steer,
+                submitter: InputAdmissionHost.submitter("account-bob"),
+                configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+            )
+        )
+        try await Task.sleep(for: .milliseconds(200))
+        #expect((await host.admissionRecord(conversationID))?.parks.count == 1)
+
+        _ = try await host.runtime.appendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: "never mind the job",
+                delivery: .steer,
+                submitter: Self.requester,
+                configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+            )
+        )
+        await waitUntil(timeoutMS: 10_000) {
+            (try? await Self.result(host, conversationID, model.toolCallID)) != nil
+        }
+        await host.awaitIdle(conversationID)
+
+        let result = try #require(try await Self.result(host, conversationID, model.toolCallID))
+        #expect(result.content.localizedCaseInsensitiveContains("superseded"), "\(result.content)")
+        #expect(await log.cancels == [.superseded])
+        #expect(await log.executions == 1)
+        let messages = try await host.host.listMessages(conversationID: conversationID)
+        #expect(messages.contains { $0.role == .user && $0.content == "never mind the job" })
+    }
+}

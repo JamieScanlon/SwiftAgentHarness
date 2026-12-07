@@ -1,5 +1,6 @@
 import EasyJSON
 import Foundation
+import SwiftAgentKit
 
 /// What a parked call is waiting on. A park needs at least one wake source and always has a deadline.
 public enum ParkKind: String, Codable, Sendable, Equatable {
@@ -63,6 +64,10 @@ struct ParkRecord: Codable, Sendable, Equatable {
     var onInput: ParkInputPolicy
     var parkedAt: Date
     var approval: ApprovalParkDetail?
+    /// A tool park's call: the tool's name, for its cancel hook.
+    var toolName: String?
+    /// Who may signal each key, resolved when a signal arrives.
+    var signalRules: [String: SignalAuthorizationRule]?
 
     static func approvalSignalKey(toolCallID: String) -> String {
         "approval:\(toolCallID)"
@@ -107,4 +112,117 @@ public struct ParkPolicy: Codable, Sendable, Equatable {
         }
         return policy
     }
+}
+
+// MARK: - Tool parks
+
+/// Who may signal a key. A rule, not a list: it is evaluated against current state when the signal arrives.
+public enum SignalAuthorizationRule: Codable, Sendable, Equatable {
+    /// The person the run acts for, or the conversation's owner.
+    case approvalAuthority
+    /// Whoever may cancel the run: the run chain's opener, or the conversation's owner.
+    case cancelAuthority
+    /// These principals, each checked again when it signals.
+    case principals([String])
+    /// A webhook route, authenticated by that route's own verification when the signal arrives.
+    case webhookRoute(String)
+}
+
+/// Who is delivering a signal.
+public enum SignalSender: Sendable, Equatable {
+    case submitter(InputSubmitter)
+    case webhook(route: String)
+}
+
+/// What a tool returns instead of a result to wait without holding anything. Return it with
+/// ``toolResult(toolCallId:)``; the harness parks the call and runs the tool again when it wakes, with the wake in
+/// ``ToolParkWake/current``.
+public struct ToolPark: Codable, Sendable {
+    static let resultMetadataKey = "harness.park"
+
+    /// Keys whose signal wakes the call. Each key wakes one wait; wait again on a new key.
+    public var signals: [String]
+    /// Wake at this time: a sleep, or the deadline for the signals.
+    public var until: Date?
+    /// What the tool needs when it runs again. Small; a reference for anything large.
+    public var checkpoint: JSON?
+    public var onInput: ParkInputPolicy
+    /// Who may signal each key. A key with no rule may be signalled by whoever may cancel the run.
+    public var signalRules: [String: SignalAuthorizationRule]
+
+    public init(
+        signals: [String] = [],
+        until: Date? = nil,
+        checkpoint: JSON? = nil,
+        onInput: ParkInputPolicy = .wait,
+        signalRules: [String: SignalAuthorizationRule] = [:]
+    ) {
+        self.signals = signals
+        self.until = until
+        self.checkpoint = checkpoint
+        self.onInput = onInput
+        self.signalRules = signalRules
+    }
+
+    /// The tool result that carries this park back to the harness.
+    public func toolResult(toolCallId: String?) -> ToolResult {
+        let encoded = (try? JSONEncoder().encode(self)).flatMap { try? JSONDecoder().decode(JSON.self, from: $0) }
+        return ToolResult(
+            success: true,
+            content: "Parked.",
+            metadata: .object([Self.resultMetadataKey: encoded ?? .object([:])]),
+            toolCallId: toolCallId
+        )
+    }
+
+    /// The park a tool result carries, if any.
+    public init?(result: ToolResult) {
+        guard case .object(let fields) = result.metadata, let value = fields[Self.resultMetadataKey],
+              let data = try? JSONEncoder().encode(value),
+              let park = try? JSONDecoder().decode(ToolPark.self, from: data)
+        else { return nil }
+        self = park
+    }
+
+    /// A park with nothing that could wake it except its deadline.
+    var hasWakeSource: Bool { !signals.isEmpty || until != nil }
+}
+
+/// A signal value delivered to a parked call.
+public struct ToolParkSignal: Sendable {
+    public var key: String
+    public var value: JSON
+}
+
+/// Why a parked call is running again, and what it left itself. Set while the harness runs the tool again.
+public struct ToolParkWake: Sendable {
+    public var reason: ParkWakeReason
+    public var signal: ToolParkSignal?
+    public var checkpoint: JSON?
+
+    @TaskLocal public static var current: ToolParkWake?
+}
+
+/// Runs when a parked call is cancelled, superseded, or its pause expires, so the tool can stop its external work.
+/// It may run more than once and must not start new work.
+public typealias ToolParkCancelHook = @Sendable (_ toolCallID: String, _ checkpoint: JSON?, _ reason: ParkWakeReason) async -> Void
+
+/// The outcome of delivering a signal.
+public enum SignalDeliveryResult: String, Codable, Sendable, Equatable {
+    case delivered
+    /// The key already holds a value. Final.
+    case duplicate
+    /// The call ended, was cancelled, or passed its deadline. Final.
+    case closed
+    case notFound = "not_found"
+    case forbidden
+}
+
+/// A signal value committed for a run, or a key closed to further signals.
+struct StoredSignal: Codable, Sendable, Equatable {
+    var runId: UUID
+    var key: String
+    /// The delivered value, encoded; `nil` for a key that closed before any value arrived.
+    var valueJSON: String?
+    var at: Date
 }

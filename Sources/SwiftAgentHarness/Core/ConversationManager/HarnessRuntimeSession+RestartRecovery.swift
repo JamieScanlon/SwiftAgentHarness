@@ -1,3 +1,4 @@
+import EasyJSON
 import Foundation
 
 extension HarnessRuntimeSession {
@@ -10,6 +11,25 @@ extension HarnessRuntimeSession {
     /// The host's bounds on parked runs. Conversation metadata key `parkPolicy` overrides them per conversation.
     public func setParkPolicy(_ policy: ParkPolicy) {
         runtimeDependencies.restartRecovery.setBaseParkPolicy(policy)
+    }
+
+    /// Registers the `cancel` hook of a tool that parks. It runs when one of the tool's parked calls is cancelled,
+    /// superseded, or refused its wake, so the tool can stop its external work.
+    public func setToolParkCancelHook(toolName: String, _ hook: ToolParkCancelHook?) {
+        runtimeDependencies.restartRecovery.setParkCancelHook(toolName: toolName, hook)
+    }
+
+    /// Delivers a signal to a parked call: the in-process equivalent of
+    /// `POST /conversations/{id}/runs/{runId}/signals/{key}`. Webhook ingest calls this with ``SignalSender/webhook(route:)``
+    /// once the route's own verification passed.
+    public func signalRun(
+        conversationID: UUID,
+        runID: UUID,
+        key: String,
+        value: JSON,
+        sender: SignalSender
+    ) async -> SignalDeliveryResult {
+        await agentRuntimeSessionService.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender)
     }
 
     /// Plugs in the check a captured requester's authority goes through before the harness acts for them with nobody

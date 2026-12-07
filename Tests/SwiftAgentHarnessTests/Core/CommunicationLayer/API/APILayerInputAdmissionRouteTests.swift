@@ -1,3 +1,4 @@
+import EasyJSON
 import Foundation
 import SwiftAgentKit
 import Testing
@@ -9,10 +10,12 @@ private actor InputRouteRecorder {
     var commands: [AppendInputCommand] = []
     var cancels: [(InputSubmitter?, CancelPendingInputs)] = []
     var withdrawRequesters: [InputSubmitter] = []
+    var signals: [(runID: UUID, key: String, value: JSON, sender: SignalSender)] = []
 
     func record(_ command: AppendInputCommand) { commands.append(command) }
     func recordCancel(_ canceller: InputSubmitter?, _ pending: CancelPendingInputs) { cancels.append((canceller, pending)) }
     func recordWithdraw(_ requester: InputSubmitter) { withdrawRequesters.append(requester) }
+    func recordSignal(_ runID: UUID, _ key: String, _ value: JSON, _ sender: SignalSender) { signals.append((runID, key, value, sender)) }
 }
 
 /// Answers `appendInput` with a scripted outcome or error and records what the route sent.
@@ -22,16 +25,19 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
     let pending: [PendingInput]
     let withdrawError: InputAdmissionError?
     let returnedOnCancel: [UUID]
+    let signalResult: SignalDeliveryResult
 
     init(
         pending: [PendingInput] = [],
         withdrawError: InputAdmissionError? = nil,
         returnedOnCancel: [UUID] = [],
+        signalResult: SignalDeliveryResult = .notFound,
         appendResult: @escaping @Sendable (AppendInputCommand) throws -> AppendInputOutcome
     ) {
         self.pending = pending
         self.withdrawError = withdrawError
         self.returnedOnCancel = returnedOnCancel
+        self.signalResult = signalResult
         self.appendResult = appendResult
     }
 
@@ -92,6 +98,12 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         _ = (conversationID, runID)
         await recorder.recordCancel(canceller, pending)
         return returnedOnCancel
+    }
+
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
+        _ = conversationID
+        await recorder.recordSignal(runID, key, value, sender)
+        return signalResult
     }
 }
 
@@ -378,5 +390,55 @@ struct APILayerInputAdmissionRouteTests {
         let cancel = try #require(await runtime.recorder.cancels.first)
         #expect(cancel.1 == .keep)
         #expect(cancel.0?.principal == InputSubmitter.localPrincipal)
+    }
+
+    @Test("POST /runs/{runId}/signals/{key} delivers the value as the caller and maps each result")
+    func signalRoute() async throws {
+        let conversationID = UUID()
+        let runID = UUID()
+        let path = "/api/conversations/\(conversationID.uuidString)/runs/\(runID.uuidString)/signals/job:1"
+        let delivered = InputRouteRuntimeStub(signalResult: .delivered) { _ in throw InputAdmissionError.runNotInFlight }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, currentRunID: runID, runtime: delivered) { app in
+            try await app.testing().test(.POST, path, beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(string: #"{"value":{"jobId":"j-9"}}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .ok)
+                #expect(try InputRouteSupport.json(res)["result"] as? String == "delivered")
+            })
+        }
+        let sent = try #require(await delivered.recorder.signals.first)
+        #expect(sent.runID == runID)
+        #expect(sent.key == "job:1")
+        if case .object(let fields) = sent.value, case .string(let jobID)? = fields["jobId"] {
+            #expect(jobID == "j-9")
+        } else {
+            Issue.record("value not forwarded")
+        }
+        if case .submitter(let submitter) = sent.sender {
+            #expect(submitter.principal == InputSubmitter.localPrincipal)
+        } else {
+            Issue.record("sender not the caller")
+        }
+
+        for (result, status, code) in [
+            (SignalDeliveryResult.duplicate, HTTPStatus.ok, nil as String?),
+            (.closed, .conflict, "signal_closed"),
+            (.notFound, .notFound, nil),
+            (.forbidden, .forbidden, nil),
+        ] {
+            let runtime = InputRouteRuntimeStub(signalResult: result) { _ in throw InputAdmissionError.runNotInFlight }
+            try await InputRouteSupport.withRoutes(conversationID: conversationID, currentRunID: runID, runtime: runtime) { app in
+                try await app.testing().test(.POST, path, beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = .init(string: #"{"value":"done"}"#)
+                }, afterResponse: { res async throws in
+                    #expect(res.status == status)
+                    if let code {
+                        #expect(try InputRouteSupport.json(res)["code"] as? String == code)
+                    }
+                })
+            }
+        }
     }
 }

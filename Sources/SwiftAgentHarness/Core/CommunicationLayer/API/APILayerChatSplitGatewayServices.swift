@@ -425,6 +425,10 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
         try await backend.apiCancelRun(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
     }
 
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
+        await backend.apiSignalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender)
+    }
+
     func apiSetOrchestrationStateTopicRefreshHandler(
         _ handler: @escaping @Sendable (UUID, ConversationOrchestrationState) async -> Void
     ) async {

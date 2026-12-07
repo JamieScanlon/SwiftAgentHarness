@@ -1,3 +1,4 @@
+import EasyJSON
 import Foundation
 import SwiftAgentKit
 
@@ -174,6 +175,11 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
             canceller: canceller,
             pending: pending
         )
+    }
+
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return .notFound }
+        return await admission.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender)
     }
 
     public func apiCancelRun(conversationID: UUID, runID: UUID) async throws {

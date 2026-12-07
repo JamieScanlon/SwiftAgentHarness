@@ -30,6 +30,9 @@ implementing it.
 | A pending approval survives a restart: the park is re-armed, the prompt is asked again, and the decision wakes the run under its requester (`wake_refused` when revoked) | `rearmParkedRun`, `wakeParkedRun` |
 | A woken run settles the rest of its parked batch, with the usual steering checks | `TurnLoop.settleParkedBatch` |
 | A steer from someone with approval authority supersedes a parked approval | `supersedeApprovalParkIfAuthorized` |
+| Tool parks: a tool returns `ToolPark`; the call waits out its park between groups and runs again with `ToolParkWake.current` | `ToolPark`, `TurnLoop.settlingParks`, `parkToolCallAndWait` |
+| Signals with per-key rules resolved on arrival, committed before the response; `delivered` / `duplicate` / `closed` / `not_found` | `signalRun`, `InputAdmissionCoordinator.deliverSignal`, `POST /conversations/{id}/runs/{runId}/signals/{key}`, `HarnessRuntimeSession.signalRun` |
+| Tool parks survive a restart; `until` and deadline timers; cancel hooks on cancel, supersede and refused wakes | `rearmToolPark`, `armToolParkTimers`, `setToolParkCancelHook` |
 
 ## Deliberate departures from the spec
 
@@ -102,6 +105,21 @@ implementing it.
     cancelled, deadline) answers only the parked call. If the model makes the same call again in the run, a person
     is asked again. A person's own decision still answers identical calls for the rest of the run, as before.
 
+24. **Tool parks keep their runtime too.** As with approvals (13), a tool park holds the run's runtime and lane
+    slot while the process lives, and only a park re-armed after a restart is woken without one.
+25. **How a tool parks and wakes.** A tool parks by returning a `ToolResult` that carries a `ToolPark`
+    (`ToolPark.toolResult(toolCallId:)`), since SwiftAgentKit's tool protocol returns results only. When it runs
+    again, the wake (`reason`, `signal`, checkpoint) is in the task-local `ToolParkWake.current` rather than added
+    to its arguments, so the arguments still match the model's call.
+26. **Default signal rule.** A key with no declared rule may be signalled by whoever may cancel the run: the run
+    chain's requester or the conversation's owner. Approval keys (`approval:<call>`) can't be signalled through the
+    signal endpoint; approval decisions keep their own endpoint.
+27. **Signal request ids.** A retried signal is answered from the key's stored value (`duplicate`), not from a
+    stored request id, so the request id isn't recorded. `422 SignalInvalid` is never returned: keys have no
+    schemas yet.
+28. **Cancel hooks.** A tool's `cancel` hook is registered on the host (`setToolParkCancelHook(toolName:_:)`) rather
+    than on the tool's registry entry, which SwiftAgentKit owns.
+
 ## Gaps and open questions in the spec
 
 1. **In-process child completion after a restart.** The sub-agent pool spec says a continued child's completion
@@ -119,3 +137,13 @@ implementing it.
    `wake_refused`), which ends the run but under the wrong marker.
 6. **Superseded results carry no outcome tag.** The transcript outcome vocabulary has `skipped` and `interrupted`
    only. A superseded approval's result is a plain denied result whose text says it was superseded.
+7. **Children wakes.** `wake.children` (a delegation tool parking on its child runs) isn't implemented; in-process
+   sub-agent children are still awaited by the spawn tool.
+8. **`replay: "safe"`.** Tools can't declare replay safety yet, so a call cut off by a crash before its park was
+   stored always gets an `interrupted` result, never a rerun.
+9. **Early signals.** A signal for a key no stored park declares is `not_found`; values that arrive before the
+   call parks aren't kept.
+10. **Branching at a parked call.** A branch taken where a parked call has no result isn't closed with an
+    `interrupted` result yet.
+11. **Idle timeout and run deadline while parked.** Parks don't yet suspend the idle timeout, and an explicit run
+    deadline isn't checked against a parked run's wall-clock time.

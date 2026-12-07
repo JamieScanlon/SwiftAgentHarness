@@ -32,6 +32,8 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
     var inFlight: InFlightRunRecord?
     /// The open run's stored waits. A park outlives the process that wrote it; only a wake reruns its call.
     var parks: [ParkRecord]
+    /// Signal values committed for the open run, and its keys that closed.
+    var signals: [StoredSignal]
 
     init(
         conversationId: UUID,
@@ -39,7 +41,8 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         idempotency: [PendingInputIdempotencyRecord] = [],
         runChains: [PendingInputRunChain] = [],
         inFlight: InFlightRunRecord? = nil,
-        parks: [ParkRecord] = []
+        parks: [ParkRecord] = [],
+        signals: [StoredSignal] = []
     ) {
         self.conversationId = conversationId
         self.inputs = inputs
@@ -47,6 +50,7 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         self.runChains = runChains
         self.inFlight = inFlight
         self.parks = parks
+        self.signals = signals
     }
 
     init(from decoder: any Decoder) throws {
@@ -57,9 +61,10 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         runChains = try c.decodeIfPresent([PendingInputRunChain].self, forKey: .runChains) ?? []
         inFlight = try c.decodeIfPresent(InFlightRunRecord.self, forKey: .inFlight)
         parks = try c.decodeIfPresent([ParkRecord].self, forKey: .parks) ?? []
+        signals = try c.decodeIfPresent([StoredSignal].self, forKey: .signals) ?? []
     }
 
-    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty && inFlight == nil && parks.isEmpty }
+    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty && inFlight == nil && parks.isEmpty && signals.isEmpty }
 
     mutating func rememberRunChain(_ chain: PendingInputRunChain) {
         runChains.removeAll { $0.runId == chain.runId }

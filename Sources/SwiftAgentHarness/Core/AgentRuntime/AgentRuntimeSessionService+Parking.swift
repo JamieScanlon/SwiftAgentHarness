@@ -146,8 +146,15 @@ extension AgentRuntimeSessionService {
         latest.resourceRunStatus = parks.contains { $0.kind == .approval } ? .awaitingApproval : .parked
         await updateConversation(latest)
         for park in parks {
-            guard park.kind == .approval, let approval = park.approval, let toolCallID = park.toolCallIds.first else { continue }
-            await rearmApprovalPark(park, approval: approval, toolCallID: toolCallID, conversationID: conversationID)
+            switch park.kind {
+            case .approval:
+                guard let approval = park.approval, let toolCallID = park.toolCallIds.first else { continue }
+                await rearmApprovalPark(park, approval: approval, toolCallID: toolCallID, conversationID: conversationID)
+            case .tool:
+                await rearmToolPark(park, conversationID: conversationID)
+            case .pause:
+                break
+            }
         }
     }
 
@@ -260,10 +267,14 @@ extension AgentRuntimeSessionService {
         case .stayParked:
             return
         case .refused(let detail):
+            await runParkCancelHook(claimed, reason: .cancelled)
             await refuseWake(inFlight, detail: detail, conversationID: conversationID)
             return
         case .admitted(let verdict):
             ownerVerdict = verdict
+        }
+        if claimed.kind == .tool {
+            await stageResumedWake(claimed, toolCallID: toolCallID, reason: reason, conversationID: conversationID)
         }
 
         wakingRuns[runID] = .some(nil)
@@ -300,6 +311,7 @@ extension AgentRuntimeSessionService {
                 return RunOpening(anchorUserMessageID: nil, messageID: markerID)
             }
         } catch {
+            resumedWakes[ParkWaiters.key(runID: runID, toolCallID: toolCallID)] = nil
             let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
             if let cancel {
                 await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: cancel.canceller, pending: cancel.pending)

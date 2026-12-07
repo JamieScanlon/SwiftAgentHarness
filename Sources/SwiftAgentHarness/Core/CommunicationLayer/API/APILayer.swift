@@ -287,9 +287,17 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
         canceller: InputSubmitter?,
         pending: CancelPendingInputs
     ) async throws -> [UUID]
+    /// Delivers a signal to a parked call of the run.
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult
 }
 
 extension APILayerChatRuntimeManaging {
+    /// Default for runtimes without parked runs: there is never a call waiting on a key.
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
+        _ = (conversationID, runID, key, value, sender)
+        return .notFound
+    }
+
     /// Default for runtimes without input admission: every input starts a run or is refused with `RunInProgress`.
     public func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
         guard command.kind == .message else {

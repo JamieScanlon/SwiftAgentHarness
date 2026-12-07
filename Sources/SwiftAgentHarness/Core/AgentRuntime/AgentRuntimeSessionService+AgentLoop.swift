@@ -405,7 +405,7 @@ extension AgentRuntimeSessionService {
                 )
             }
         )
-        let toolPort = SessionRuntimeToolPort(
+        var toolPort = SessionRuntimeToolPort(
             consumeApprovalTimeoutsFn: { [self] conversationID, runID, iteration, modelID, lifecycleEmitter in
                 await self.consumeTimedOutToolApprovalsForRuntime(
                     conversationID: conversationID,
@@ -776,6 +776,12 @@ extension AgentRuntimeSessionService {
                 )
             }
         )
+        toolPort.parkAndWaitFn = { [self] call, park, conversationID, runID in
+            await self.parkToolCallAndWait(call: call, park: park, conversationID: conversationID, runID: runID)
+        }
+        toolPort.takeResumedWakeFn = { [self] conversationID, runID, toolCallID in
+            await self.takeResumedWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID)
+        }
         return AgentLoopPorts(
             model: modelPort,
             context: contextPort,

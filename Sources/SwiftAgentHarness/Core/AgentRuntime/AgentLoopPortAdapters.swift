@@ -145,6 +145,8 @@ struct SessionRuntimeToolPort: RuntimeToolPort {
     ) async -> Void
     let isHaltingFn: @Sendable (String, [ToolRegistryEntry]) async -> Bool
     let batchHaltedFn: (@Sendable (String) async -> Bool)?
+    var parkAndWaitFn: (@Sendable (ToolCallRequest, ToolPark, UUID, UUID?) async -> ParkWaitOutcome)?
+    var takeResumedWakeFn: (@Sendable (UUID, UUID?, String?) async -> ParkWaitOutcome?)?
 
     init(
         consumeApprovalTimeoutsFn: @escaping @Sendable (
@@ -202,6 +204,17 @@ struct SessionRuntimeToolPort: RuntimeToolPort {
 
     func batchHalted(afterToolCallID toolCallID: String) async -> Bool {
         await batchHaltedFn?(toolCallID) ?? false
+    }
+
+    func parkAndWait(call: ToolCallRequest, park: ToolPark, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome {
+        guard let parkAndWaitFn else {
+            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText))
+        }
+        return await parkAndWaitFn(call, park, conversationID, runID)
+    }
+
+    func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome? {
+        await takeResumedWakeFn?(conversationID, runID, toolCallID)
     }
 
     func consumeApprovalTimeouts(
@@ -460,6 +473,8 @@ enum AgentLoopToolDispatch {
         return message
     }
 
+    static let parkUnsupportedText = "Not completed: this call tried to wait for something, and waiting isn't available here."
+
     static func approvalPendingToolResultMessage(toolCallId: String?) -> Message {
         toolResultMessage(toolCallId: toolCallId, content: approvalPendingToolResultContent)
     }
@@ -622,6 +637,7 @@ enum AgentLoopToolDispatch {
         let outcome = await orchestrator.invokeTool(request)
         switch outcome {
         case .completed(let result, _):
+            if let park = ToolPark(result: result) { return .parked(park) }
             return .completed(toolResultMessage(for: result, fallbackToolCallID: call.id))
         case .pending(let handle, _):
             return .pendingHandle(
@@ -904,6 +920,7 @@ enum AgentLoopToolDispatch {
     ) -> ToolDispatchOutcome {
         switch outcome {
         case .completed(let result, _):
+            if let park = ToolPark(result: result) { return .parked(park) }
             return .completed(toolResultMessage(for: result, fallbackToolCallID: fallbackCall.id))
         case .pending(let handle, _):
             return .pendingHandle(

@@ -264,6 +264,7 @@ extension AgentRuntimeSessionService {
         pending: CancelPendingInputs
     ) async {
         await cancelParkedApprovals(conversationID: conversationID, runID: runID)
+        await cancelParkedTools(conversationID: conversationID, runID: runID, reason: .cancelled)
         await closeWithoutRuntime(
             runID: runID,
             conversationID: conversationID,

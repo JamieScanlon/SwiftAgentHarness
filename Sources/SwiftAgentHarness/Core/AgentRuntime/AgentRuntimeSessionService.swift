@@ -28,6 +28,10 @@ public actor AgentRuntimeSessionService {
     /// Parked runs between claiming their park and their runtime starting. A cancel in that window waits here and is
     /// applied once the wake settles.
     var wakingRuns: [UUID: WakeCancelRequest?] = [:]
+    /// In-process waits of parked tool calls.
+    let parkWaiters = ParkWaiters()
+    /// The wake a parked call's run was reopened with, taken by the turn loop when it reruns the call.
+    var resumedWakes: [String: ParkWaitOutcome] = [:]
     var agentLoopPartialContinuationsByRunID: [UUID: AsyncStream<ChatStreamingPartial>.Continuation] = [:]
     private(set) var testing_clearBindingCallCount = 0
 

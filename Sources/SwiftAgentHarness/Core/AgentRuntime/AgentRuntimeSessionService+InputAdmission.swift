@@ -1,3 +1,4 @@
+import EasyJSON
 import Foundation
 import SwiftAgentKit
 
@@ -70,6 +71,7 @@ protocol AgentRuntimeInputAdmissionServicing: Sendable {
         canceller: InputSubmitter?,
         pending: CancelPendingInputs
     ) async throws -> [UUID]
+    func signalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult
 }
 
 extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
@@ -205,6 +207,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             }
             if input.delivery == .steer {
                 await supersedeApprovalParkIfAuthorized(conversationID: conversation.id, steerBy: command.submitter)
+                await supersedeToolParksIfAuthorized(conversationID: conversation.id, steerBy: command.submitter)
             }
             return AppendInputOutcome(
                 response: AppendInputResponseBody(

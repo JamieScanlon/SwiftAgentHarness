@@ -24,6 +24,17 @@ enum ToolDispatchOutcome: Sendable {
     case pendingHandle(Message)
     case denied(Message)
     case approvalRequired(toolName: String, toolCallID: String?)
+    /// The tool returned a park instead of a result. The turn loop waits it out with
+    /// ``RuntimeToolPort/parkAndWait(call:park:conversationID:runID:)`` before the next group runs.
+    case parked(ToolPark)
+}
+
+/// How a parked call's wait ended.
+enum ParkWaitOutcome: Sendable {
+    /// Run the tool again with this wake.
+    case rerun(ToolParkWake)
+    /// The wait ended without the tool running again (cancelled, superseded, or a shutdown): this is its result.
+    case settled(Message)
 }
 
 typealias ModelStreamEvent = StreamResult<LLMResponse, LLMResponse>
@@ -158,10 +169,21 @@ protocol RuntimeToolPort: Sendable {
     func isHaltSignal(_ toolName: String, in snapshot: RuntimeToolTurnPolicySnapshot) -> Bool
     /// Whether this call's failure halts the rest of the model's batch, as vendor computer-use toolsets require.
     func batchHalted(afterToolCallID toolCallID: String) async -> Bool
+    /// Stores the call's park and waits for its wake, without holding a dispatch slot or a watchdog.
+    func parkAndWait(call: ToolCallRequest, park: ToolPark, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome
+    /// The wake a run reopened by a parked call's wake carries for that call, taken once.
+    func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome?
 }
 
 extension RuntimeToolPort {
     func batchHalted(afterToolCallID toolCallID: String) async -> Bool { false }
+
+    func parkAndWait(call: ToolCallRequest, park: ToolPark, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome {
+        _ = (park, conversationID, runID)
+        return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText))
+    }
+
+    func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome? { nil }
 }
 
 protocol RuntimeConversationPort: Sendable {

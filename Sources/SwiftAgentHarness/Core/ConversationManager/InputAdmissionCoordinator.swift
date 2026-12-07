@@ -438,6 +438,7 @@ actor InputAdmissionCoordinator {
             }
         }
         record.parks.removeAll { $0.runId != record.inFlight?.runId }
+        record.signals.removeAll { $0.runId != record.inFlight?.runId }
         if record != original {
             saveRecord(record)
         }
@@ -635,9 +636,11 @@ actor InputAdmissionCoordinator {
             liveRuns[conversationID] = nil
         }
         var ended = loadRecord(conversationID)
-        if ended.inFlight?.runId == runID || ended.parks.contains(where: { $0.runId == runID }) {
+        if ended.inFlight?.runId == runID || ended.parks.contains(where: { $0.runId == runID })
+            || ended.signals.contains(where: { $0.runId == runID }) {
             if ended.inFlight?.runId == runID { ended.inFlight = nil }
             ended.parks.removeAll { $0.runId == runID }
+            ended.signals.removeAll { $0.runId == runID }
             saveRecord(ended)
         }
         switch disposition {
@@ -855,8 +858,32 @@ actor InputAdmissionCoordinator {
         let removed = record.parks.filter(matches)
         guard !removed.isEmpty else { return [] }
         record.parks.removeAll(where: matches)
+        // A key whose wait is over takes no more signals: one that never got a value is closed.
+        for key in removed.flatMap(\.wake.signals) where !record.signals.contains(where: { $0.runId == runID && $0.key == key }) {
+            record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: nil, at: now()))
+        }
         saveRecord(record)
         return removed
+    }
+
+    /// The value committed for `key`, if any.
+    func storedSignal(conversationID: UUID, runID: UUID, key: String) -> StoredSignal? {
+        loadRecord(conversationID).signals.first { $0.runId == runID && $0.key == key }
+    }
+
+    /// Commits a signal value for a parked call. The value is durable before this returns. A key that already holds a
+    /// value, or closed, keeps what it has.
+    func deliverSignal(conversationID: UUID, runID: UUID, key: String, valueJSON: String) -> (result: SignalDeliveryResult, park: ParkRecord?) {
+        var record = loadRecord(conversationID)
+        if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
+            return (stored.valueJSON == nil ? .closed : .duplicate, nil)
+        }
+        guard record.inFlight?.runId == runID,
+              let park = record.parks.first(where: { $0.runId == runID && $0.wake.signals.contains(key) })
+        else { return (.notFound, nil) }
+        record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: valueJSON, at: now()))
+        saveRecord(record)
+        return (.delivered, park)
     }
 
     /// Registers a parked run left by an earlier process as the conversation's run in flight: followups queue
@@ -884,9 +911,11 @@ actor InputAdmissionCoordinator {
             liveRuns[conversationID] = nil
         }
         var record = loadRecord(conversationID)
-        if record.inFlight?.runId == interruptedRunID || record.parks.contains(where: { $0.runId == interruptedRunID }) {
+        if record.inFlight?.runId == interruptedRunID || record.parks.contains(where: { $0.runId == interruptedRunID })
+            || record.signals.contains(where: { $0.runId == interruptedRunID }) {
             if record.inFlight?.runId == interruptedRunID { record.inFlight = nil }
             record.parks.removeAll { $0.runId == interruptedRunID }
+            record.signals.removeAll { $0.runId == interruptedRunID }
             saveRecord(record)
         }
         switch action {

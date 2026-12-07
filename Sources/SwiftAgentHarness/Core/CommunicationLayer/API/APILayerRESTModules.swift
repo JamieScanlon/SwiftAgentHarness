@@ -1623,6 +1623,53 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             )
         }
 
+        conversationsPath.post(":id", "runs", ":runId", "signals", ":key") { req async -> Response in
+            guard let uuid = Self.parseConversationID(req),
+                  let runString = req.parameters.get("runId"), let runID = UUID(uuidString: runString),
+                  let key = req.parameters.get("key"), !key.isEmpty
+            else {
+                return Response(status: .badRequest)
+            }
+            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+                return forbidden
+            }
+            guard await dependencies.conversation.apiGetConversation(id: uuid) != nil else {
+                return Response(status: .notFound)
+            }
+            guard let body = try? req.content.decode(SignalRunRequest.self) else {
+                return Response(status: .badRequest)
+            }
+            do {
+                _ = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            let sender = SignalSender.submitter(await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies))
+            let result = await dependencies.runtime.apiSignalRun(
+                conversationID: uuid,
+                runID: runID,
+                key: key,
+                value: body.value,
+                sender: sender
+            )
+            func jsonResponse<T: Encodable>(_ status: HTTPStatus, _ payload: T) -> Response {
+                guard let data = try? JSONEncoder().encode(payload) else { return Response(status: .internalServerError) }
+                var headers = HTTPHeaders()
+                headers.add(name: .contentType, value: "application/json")
+                return Response(status: status, headers: headers, body: .init(data: data))
+            }
+            switch result {
+            case .delivered, .duplicate:
+                return jsonResponse(.ok, SignalRunResponse(result: result))
+            case .closed:
+                return jsonResponse(.conflict, RunControlConflictBody(code: .signalClosed, runId: runID))
+            case .notFound:
+                return Response(status: .notFound)
+            case .forbidden:
+                return Response(status: .forbidden)
+            }
+        }
+
         // Canonical cancel route: explicit run id body with deterministic conflict semantics.
         conversationsPath.post(":id", "cancel") { req async -> Response in
             guard let uuid = Self.parseConversationID(req) else {

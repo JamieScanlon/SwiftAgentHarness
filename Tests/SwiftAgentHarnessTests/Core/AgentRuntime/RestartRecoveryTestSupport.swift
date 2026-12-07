@@ -79,7 +79,8 @@ final class RestartRecoveryStore: Sendable {
         createConversation: Bool = false,
         toolPolicy: ToolPolicyConfiguration = .unrestricted,
         model: (any LLMProtocol)? = nil,
-        parkPolicy: ParkPolicy? = nil
+        parkPolicy: ParkPolicy? = nil,
+        tools: [any ToolProvider] = []
     ) async throws -> RestartHost {
         let host = HarnessRuntimeSession(
             container: container.container,
@@ -97,6 +98,9 @@ final class RestartRecoveryStore: Sendable {
         }
         if let parkPolicy {
             await host.setParkPolicy(parkPolicy)
+        }
+        if !tools.isEmpty {
+            await host.services.orchestratorRuntimeService.installAdditionalToolProviders { _ in tools }
         }
         try await host.resetConversationsFromCatalog(availableModels: [section6Model()])
         if createConversation {
@@ -200,6 +204,8 @@ actor ApprovalScriptedLLM: LLMProtocol {
     /// A call that needs no approval, made in the same batch as the parked one.
     static let freeToolName = ConversationsToolProvider.getConversationToolName
     let toolCallID: String
+    /// The tool the parked call names.
+    let callToolName: String
     /// Made after the parked call in its batch.
     let followerCallID: String?
     /// Made before the parked call in its batch.
@@ -212,11 +218,13 @@ actor ApprovalScriptedLLM: LLMProtocol {
 
     init(
         toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))",
+        callToolName: String = ApprovalScriptedLLM.toolName,
         followerCallID: String? = nil,
         leaderCallID: String? = nil,
         reissueCallID: String? = nil
     ) {
         self.toolCallID = toolCallID
+        self.callToolName = callToolName
         self.followerCallID = followerCallID
         self.leaderCallID = leaderCallID
         self.reissueCallID = reissueCallID
@@ -237,7 +245,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
             if let reissueCallID, !made(reissueCallID) {
                 return LLMResponse(
                     content: "",
-                    toolCalls: [ToolCall(name: Self.toolName, arguments: .object([:]), id: reissueCallID)]
+                    toolCalls: [ToolCall(name: callToolName, arguments: .object([:]), id: reissueCallID)]
                 )
             }
             return MessageOutputTestSupport.messageToolLLMResponse(text: "understood")
@@ -247,7 +255,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
             if let leaderCallID {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: leaderCallID))
             }
-            calls.append(ToolCall(name: Self.toolName, arguments: .object([:]), id: toolCallID))
+            calls.append(ToolCall(name: callToolName, arguments: .object([:]), id: toolCallID))
             if let followerCallID {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: followerCallID))
             }
