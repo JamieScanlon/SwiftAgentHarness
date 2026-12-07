@@ -33,6 +33,9 @@ enum SessionTranscriptPayloadAllowlist {
         "terminalReasonCategory",
         "terminalReasonBounded",
         "terminalReasonDetail",
+        "id",
+        "continuesRunId",
+        "requestedBy",
     ]
 
     static func assertRunLifecycleMarkerPayloadAllowed(_ payloadJSON: String) throws {

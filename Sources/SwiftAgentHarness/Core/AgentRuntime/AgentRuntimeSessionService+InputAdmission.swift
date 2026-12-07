@@ -265,16 +265,18 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
     }
 
     /// Starts a followup through every gate a fresh `appendInput` passes. A refusing gate holds the queue with its
-    /// reason instead of dropping the input.
-    func startFollowupRun(conversationID: UUID, start: FollowupRunStart) async {
+    /// reason instead of dropping the input. Returns the run's stream when it opened one; with `drainStream` it
+    /// is consumed here and the caller must not read it.
+    @discardableResult
+    func startFollowupRun(conversationID: UUID, start: FollowupRunStart, drainStream: Bool = true) async -> ChatStreamResponse? {
         guard let head = start.inputs.first else {
             await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
-            return
+            return nil
         }
         guard let conversation = await modelConversation(id: conversationID) else {
             await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
             await deps.inputAdmission.conversationClosed(conversationID: conversationID)
-            return
+            return nil
         }
         guard conversation.lifecycle == .active else {
             await deps.inputAdmission.abandonReservation(
@@ -283,7 +285,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 returning: start.inputs,
                 holdReason: "conversation_\(conversation.lifecycle.rawValue)"
             )
-            return
+            return nil
         }
         let additional = start.inputs.dropFirst().map { input in
             Message(
@@ -315,7 +317,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             deps.logger?.warning(
                 "[InputAdmission] followup start refused conversationID=\(conversationID.uuidString) runID=\(start.runID.uuidString) hold=\(holdReason ?? "none"): \(error)"
             )
-            return
+            return nil
         }
         for input in start.inputs {
             forgetPendingInputImages(inputID: input.inputId)
@@ -326,9 +328,12 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
             Self.drain(stream)
             await startNextFollowupRunIfIdle(conversationID: conversationID)
-            return
+            return nil
         }
-        Self.drain(stream)
+        if drainStream {
+            Self.drain(stream)
+        }
+        return stream
     }
 
     // MARK: - Events

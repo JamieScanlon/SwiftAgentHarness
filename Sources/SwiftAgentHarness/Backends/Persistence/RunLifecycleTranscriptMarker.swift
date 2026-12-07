@@ -10,6 +10,8 @@ enum RunLifecycleTranscriptMarkerKind: String, Codable, Sendable {
     case run_orphaned
     case run_errored
     case run_bounded
+    /// Opens a run for a `continue` input. The only marker that opens a run rather than closing one.
+    case run_continued
 }
 
 /// JSON object stored in ``SessionTranscriptEntry/payloadJSON`` for run lifecycle markers.
@@ -24,6 +26,12 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     var terminalReasonCategory: String?
     var terminalReasonBounded: String?
     var terminalReasonDetail: String?
+    /// `run_continued`: the opening entry's id, returned to the caller as the run's `messageId`.
+    var id: UUID?
+    /// `run_continued`: the run being resumed.
+    var continuesRunId: UUID?
+    /// `run_continued`: the principal that sent the `continue`.
+    var requestedBy: String?
 
     init(
         kind: RunLifecycleTranscriptMarkerKind,
@@ -47,6 +55,21 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
             self.terminalReasonBounded = nil
             self.terminalReasonDetail = nil
         }
+    }
+
+    /// The opening entry of a run started by a `continue` input.
+    static func continued(
+        runId: UUID,
+        continuesRunId: UUID,
+        requestedBy: String,
+        id: UUID = UUID(),
+        createdAt: Date = Date()
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_continued, runId: runId, createdAt: createdAt)
+        payload.id = id
+        payload.continuesRunId = continuesRunId
+        payload.requestedBy = requestedBy
+        return payload
     }
 
     /// Cancellation reasons a `run_cancelled` marker records when the run's terminal detail names one.
@@ -99,9 +122,9 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         )
     }
 
-    /// Boundary-authoritative terminal reason for derived run projections.
+    /// Boundary-authoritative terminal reason for derived run projections; `nil` for the run-opening `run_continued`.
     /// Category always comes from ``kind``; structured fields enrich only and never re-categorize.
-    func projectedTerminalReason(for kind: RunLifecycleTranscriptMarkerKind) -> ConversationRunTerminalReason {
+    func projectedTerminalReason(for kind: RunLifecycleTranscriptMarkerKind) -> ConversationRunTerminalReason? {
         let structuredDetail = terminalReasonDetail?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let detailOrNil: String? = {
@@ -146,6 +169,8 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
                 category: .failure,
                 detail: detailOrNil ?? reasonOrNil ?? kind.rawValue
             )
+        case .run_continued:
+            return nil
         }
     }
 }

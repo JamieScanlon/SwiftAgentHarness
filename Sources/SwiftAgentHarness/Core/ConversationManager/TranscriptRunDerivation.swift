@@ -2,6 +2,7 @@
 //  Derives harness ``ConversationRunInfo`` rows by walking v2 transcript entries (runs.md segmentation rule).
 //  Canonical mapping used here:
 //  - run start: opening user input row carrying `transcriptRunID` (opening input trust class informs `kinds`),
+//    or a `run_continued` marker for a run opened by `continue`,
 //  - run end: terminal assistant row with explicit terminal `finishReason` or terminal custom marker (`run_cancelled` / `run_errored` / `run_bounded`),
 //  - open head: active runtime run remains `outcome: open`,
 //  - restart reconciliation: stale running heads close with `run_orphaned` semantics.
@@ -198,6 +199,8 @@ enum TranscriptRunDerivation {
             let id: UUID
             var startedAt: Date
             var firstMessageId: String
+            var openedBy: ConversationRunOpenedBy = .input
+            var continuesRunId: UUID?
         }
 
         var finished: [ConversationRunInfo] = []
@@ -205,35 +208,35 @@ enum TranscriptRunDerivation {
         var rollupAccumulator = RunRollupAccumulator()
 
         func appendFinished(
-            id: UUID,
-            startedAt: Date,
+            _ run: MutableRun,
             endedAt: Date?,
             outcome: ConversationRunOutcome,
-            firstMessageId: String,
             lastMessageId: String?,
             cancellationReason: String?,
             errorDetails: ConversationRunErrorDetails?,
             terminalReason: ConversationRunTerminalReason?,
             rollupSnapshot: RunRollupAccumulator
         ) {
-            let rollups = authoritativeUsageRollupsByRunID[id]
+            let rollups = authoritativeUsageRollupsByRunID[run.id]
             finished.append(
                 ConversationRunInfo(
-                    id: id,
+                    id: run.id,
                     conversationID: conversationID,
-                    startedAt: startedAt,
+                    startedAt: run.startedAt,
                     endedAt: endedAt,
                     outcome: outcome,
                     iterationCount: rollupSnapshot.assistantMessageCount,
                     toolCallCount: rollupSnapshot.totalToolCallSlots,
-                    firstMessageId: firstMessageId,
+                    firstMessageId: run.firstMessageId,
                     lastMessageId: lastMessageId,
                     cancellationReason: cancellationReason,
                     errorDetails: errorDetails,
                     terminalReason: terminalReason,
                     tokenRollup: rollups?.tokens,
                     costRollup: rollups?.cost,
-                    projectionDetail: rollupSnapshot.projectionDetailIfNeeded(includeProjectionDetail)
+                    projectionDetail: rollupSnapshot.projectionDetailIfNeeded(includeProjectionDetail),
+                    openedBy: run.openedBy,
+                    continuesRunId: run.continuesRunId
                 )
             )
         }
@@ -242,11 +245,9 @@ enum TranscriptRunDerivation {
             guard let a = active, a.id != rid else { return }
             let snap = rollupAccumulator
             appendFinished(
-                id: a.id,
-                startedAt: a.startedAt,
+                a,
                 endedAt: date,
                 outcome: .errored,
-                firstMessageId: a.firstMessageId,
                 lastMessageId: nil,
                 cancellationReason: nil,
                 errorDetails: ConversationRunErrorDetails(
@@ -266,19 +267,33 @@ enum TranscriptRunDerivation {
         for entry in sorted {
             if entry.type == .custom,
                let marker = try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON),
+               marker.customType == RunLifecycleTranscriptMarkerKind.run_continued.rawValue {
+                closePriorOpenIfNeeded(at: entry.timestamp, becauseNewUser: marker.runId)
+                if active?.id != marker.runId {
+                    active = MutableRun(
+                        id: marker.runId,
+                        startedAt: entry.timestamp,
+                        firstMessageId: entry.entryId.rawValue,
+                        openedBy: .continue,
+                        continuesRunId: marker.continuesRunId
+                    )
+                    rollupAccumulator.reset()
+                }
+                continue
+            }
+            if entry.type == .custom,
+               let marker = try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON),
                let kind = RunLifecycleTranscriptMarkerKind(rawValue: marker.customType),
-               marker.runId == active?.id {
-                let projectedTerminal = marker.projectedTerminalReason(for: kind)
+               marker.runId == active?.id,
+               let projectedTerminal = marker.projectedTerminalReason(for: kind) {
                 switch kind {
                 case .run_cancelled:
                     if let a = active {
                         let snap = rollupAccumulator
                         appendFinished(
-                            id: a.id,
-                            startedAt: a.startedAt,
+                            a,
                             endedAt: entry.timestamp,
                             outcome: .cancelled,
-                            firstMessageId: a.firstMessageId,
                             lastMessageId: entry.entryId.rawValue,
                             cancellationReason: marker.reason ?? projectedTerminal.detail,
                             errorDetails: nil,
@@ -300,11 +315,9 @@ enum TranscriptRunDerivation {
                             )
                         }()
                         appendFinished(
-                            id: a.id,
-                            startedAt: a.startedAt,
+                            a,
                             endedAt: entry.timestamp,
                             outcome: outcome,
-                            firstMessageId: a.firstMessageId,
                             lastMessageId: entry.entryId.rawValue,
                             cancellationReason: nil,
                             errorDetails: errorDetails,
@@ -314,6 +327,8 @@ enum TranscriptRunDerivation {
                         active = nil
                         rollupAccumulator.reset()
                     }
+                case .run_continued:
+                    break
                 }
                 continue
             }
@@ -345,11 +360,9 @@ enum TranscriptRunDerivation {
                 if !hasTools && isTerminalAssistantFinishReason(payload.finishReason) {
                     let snap = rollupAccumulator
                     appendFinished(
-                        id: current.id,
-                        startedAt: current.startedAt,
+                        current,
                         endedAt: entry.timestamp,
                         outcome: .completed,
-                        firstMessageId: current.firstMessageId,
                         lastMessageId: entry.entryId.rawValue,
                         cancellationReason: nil,
                         errorDetails: nil,
@@ -367,11 +380,9 @@ enum TranscriptRunDerivation {
             let snap = rollupAccumulator
             if isRuntimeActive {
                 appendFinished(
-                    id: tail.id,
-                    startedAt: tail.startedAt,
+                    tail,
                     endedAt: nil,
                     outcome: .open,
-                    firstMessageId: tail.firstMessageId,
                     lastMessageId: nil,
                     cancellationReason: nil,
                     errorDetails: nil,
@@ -380,11 +391,9 @@ enum TranscriptRunDerivation {
                 )
             } else {
                 appendFinished(
-                    id: tail.id,
-                    startedAt: tail.startedAt,
+                    tail,
                     endedAt: tail.startedAt,
                     outcome: .errored,
-                    firstMessageId: tail.firstMessageId,
                     lastMessageId: nil,
                     cancellationReason: nil,
                     errorDetails: ConversationRunErrorDetails(
@@ -473,7 +482,17 @@ enum TranscriptRunDerivation {
     private static func runKindByRunID(sortedEntries: [SessionTranscriptEntry]) -> [UUID: ConversationRunKind] {
         let sorted = sortedEntries.sorted { $0.sequence < $1.sequence }
         var map: [UUID: ConversationRunKind] = [:]
-        for entry in sorted where entry.type == .message || entry.type == .system {
+        for entry in sorted {
+            // A continue-opened run takes the kind of its chain's original opener.
+            if entry.type == .custom,
+               let marker = try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON),
+               marker.customType == RunLifecycleTranscriptMarkerKind.run_continued.rawValue {
+                if map[marker.runId] == nil, let resumed = marker.continuesRunId {
+                    map[marker.runId] = map[resumed] ?? .live
+                }
+                continue
+            }
+            guard entry.type == .message || entry.type == .system else { continue }
             guard let payload = try? decodeMessage(entry.payloadJSON),
                   payload.role == MessageRole.user.rawValue,
                   let runID = payload.transcriptRunID,

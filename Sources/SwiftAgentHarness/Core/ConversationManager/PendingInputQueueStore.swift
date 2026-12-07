@@ -10,19 +10,51 @@ struct PendingInputIdempotencyRecord: Codable, Sendable, Equatable {
     var expiresAt: Date
 }
 
-/// One conversation's durable admission state: the pending queue plus retained idempotency keys.
+/// The original opener of the run chain a run belongs to, which `continue` authority keys on.
+struct PendingInputRunChain: Codable, Sendable, Equatable {
+    var runId: UUID
+    var chainOpener: InputSubmitter
+}
+
+/// One conversation's durable admission state: the pending queue, retained idempotency keys, and the chain openers
+/// of its most recent runs.
 struct PendingInputQueueRecord: Codable, Sendable, Equatable {
+    static let retainedRunChains = 16
+
     var conversationId: UUID
     var inputs: [PendingInput]
     var idempotency: [PendingInputIdempotencyRecord]
+    var runChains: [PendingInputRunChain]
 
-    init(conversationId: UUID, inputs: [PendingInput] = [], idempotency: [PendingInputIdempotencyRecord] = []) {
+    init(
+        conversationId: UUID,
+        inputs: [PendingInput] = [],
+        idempotency: [PendingInputIdempotencyRecord] = [],
+        runChains: [PendingInputRunChain] = []
+    ) {
         self.conversationId = conversationId
         self.inputs = inputs
         self.idempotency = idempotency
+        self.runChains = runChains
     }
 
-    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty }
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        conversationId = try c.decode(UUID.self, forKey: .conversationId)
+        inputs = try c.decodeIfPresent([PendingInput].self, forKey: .inputs) ?? []
+        idempotency = try c.decodeIfPresent([PendingInputIdempotencyRecord].self, forKey: .idempotency) ?? []
+        runChains = try c.decodeIfPresent([PendingInputRunChain].self, forKey: .runChains) ?? []
+    }
+
+    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty }
+
+    mutating func rememberRunChain(runID: UUID, chainOpener: InputSubmitter) {
+        runChains.removeAll { $0.runId == runID }
+        runChains.append(PendingInputRunChain(runId: runID, chainOpener: chainOpener))
+        if runChains.count > Self.retainedRunChains {
+            runChains.removeFirst(runChains.count - Self.retainedRunChains)
+        }
+    }
 }
 
 /// Durable home of the pending-input queue. Queued input lives in the catalog, never in `rawEvents`, until delivery.

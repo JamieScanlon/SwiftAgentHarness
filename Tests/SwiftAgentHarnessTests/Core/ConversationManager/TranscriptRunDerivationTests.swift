@@ -1025,4 +1025,78 @@ struct TranscriptRunDerivationTests {
         )
         #expect(runs.isEmpty)
     }
+
+    @Test("a run_continued marker opens a linked run that takes its chain's kind; the resumed run stays errored")
+    func continuedRunDerivation() throws {
+        let cid = UUID()
+        let erroredRunID = UUID()
+        let continuedRunID = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_100)
+        let erroredMarker = try RunLifecycleTranscriptMarkerPayload(
+            kind: .run_errored,
+            runId: erroredRunID,
+            reason: "provider_unavailable",
+            createdAt: base.addingTimeInterval(1)
+        ).encodedJSONString()
+        let continuedMarker = try RunLifecycleTranscriptMarkerPayload.continued(
+            runId: continuedRunID,
+            continuesRunId: erroredRunID,
+            requestedBy: "local",
+            createdAt: base.addingTimeInterval(2)
+        ).encodedJSONString()
+        try SessionTranscriptPayloadAllowlist.assertRunLifecycleMarkerPayloadAllowed(continuedMarker)
+
+        let entries: [SessionTranscriptEntry] = [
+            SessionTranscriptEntry(
+                sequence: 1, entryId: SessionEntryID(rawValue: "a1a1a1a1"), parentEntryId: nil, type: .message,
+                harnessTypeRaw: nil, timestamp: base,
+                payloadJSON: try DerivationTestMessagePayload.json(
+                    role: .user, transcriptRunID: erroredRunID, timestamp: base, inputTrustRaw: "trigger"
+                )
+            ),
+            SessionTranscriptEntry(
+                sequence: 2, entryId: SessionEntryID(rawValue: "b2b2b2b2"), parentEntryId: nil, type: .custom,
+                harnessTypeRaw: RunLifecycleTranscriptMarkerKind.run_errored.rawValue,
+                timestamp: base.addingTimeInterval(1), payloadJSON: erroredMarker
+            ),
+            SessionTranscriptEntry(
+                sequence: 3, entryId: SessionEntryID(rawValue: "c3c3c3c3"), parentEntryId: nil, type: .custom,
+                harnessTypeRaw: RunLifecycleTranscriptMarkerKind.run_continued.rawValue,
+                timestamp: base.addingTimeInterval(2), payloadJSON: continuedMarker
+            ),
+            SessionTranscriptEntry(
+                sequence: 4, entryId: SessionEntryID(rawValue: "d4d4d4d4"), parentEntryId: nil, type: .message,
+                harnessTypeRaw: nil, timestamp: base.addingTimeInterval(3),
+                payloadJSON: try DerivationTestMessagePayload.json(
+                    role: .assistant, transcriptRunID: continuedRunID, timestamp: base.addingTimeInterval(3), finishReason: "stop"
+                )
+            ),
+        ]
+        let runs = TranscriptRunDerivation.deriveConversationRuns(
+            sortedEntries: entries,
+            conversationID: cid,
+            activeRuntimeRunID: nil,
+            activeRuntimeConversationID: nil
+        )
+        #expect(runs.count == 2)
+        let errored = try #require(runs.first { $0.id == erroredRunID })
+        #expect(errored.outcome == .errored)
+        #expect(errored.openedBy == .input)
+        let continued = try #require(runs.first { $0.id == continuedRunID })
+        #expect(continued.outcome == .completed)
+        #expect(continued.openedBy == .continue)
+        #expect(continued.continuesRunId == erroredRunID)
+        #expect(continued.firstMessageId == "c3c3c3c3")
+
+        let triggerRuns = TranscriptRunDerivation.listConversationRuns(
+            derivedRunsNewestFirst: runs,
+            sortedEntries: entries,
+            filter: ConversationRunListFilter(kinds: [.trigger])
+        )
+        #expect(Set(triggerRuns.runs.map(\.id)) == [erroredRunID, continuedRunID])
+
+        let encoded = try JSONEncoder().encode(continued)
+        let decoded = try JSONDecoder().decode(ConversationRunInfo.self, from: encoded)
+        #expect(decoded == continued)
+    }
 }

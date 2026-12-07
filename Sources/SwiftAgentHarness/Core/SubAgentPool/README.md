@@ -119,7 +119,7 @@ On gateway restart, stale child runs receive a durable `run_orphaned` transcript
 **Intentional v1 limits:**
 
 - **Remote transport `recover()`** — replays in-memory session state only (`awaitingApproval` / `running` / `cancelled`). After restart the session store is empty (`session_not_found`); orphan closure relies on the transcript scan above, not A2A task re-attach.
-- **Auto-resume** — not implemented; parent UI should offer discard / re-spawn / inspect.
+- **Auto-resume** — not implemented; parent UI should offer discard / re-spawn / inspect. A parent or surface resumes an orphaned child by sending it a content-less `continue` input (`kind: "continue"` on `POST /conversations/{id}/messages`), never a synthetic "please resume" message.
 - **Completion usage on non-terminal phases** — lifecycle snapshots omit `completionUsage` unless `phase == done` (cancel/recover/orphan telemetry does not carry stale usage; ledger settlement remains success-only).
 
 Operator controls:

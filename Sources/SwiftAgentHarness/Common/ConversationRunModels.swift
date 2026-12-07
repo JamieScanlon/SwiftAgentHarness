@@ -110,6 +110,12 @@ public struct ConversationRunErrorDetails: Codable, Sendable, Equatable {
     }
 }
 
+/// How a run was opened: by an input message, or by a content-less `continue`.
+public enum ConversationRunOpenedBy: String, Codable, Sendable, Equatable {
+    case input
+    case `continue`
+}
+
 public struct ConversationRunInfo: Codable, Sendable, Equatable {
     public let id: UUID
     public let conversationID: UUID
@@ -131,6 +137,9 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
     public let costRollup: ConversationRunCostRollup?
     /// Present when `GET …/runs/{runId}?detail=1` requests transcript-derived rollups.
     public let projectionDetail: ConversationRunProjectionDetail?
+    public let openedBy: ConversationRunOpenedBy
+    /// When `openedBy` is `continue`: the run it resumed.
+    public let continuesRunId: UUID?
 
     public init(
         id: UUID,
@@ -147,8 +156,12 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
         terminalReason: ConversationRunTerminalReason? = nil,
         tokenRollup: ConversationRunTokenRollup? = nil,
         costRollup: ConversationRunCostRollup? = nil,
-        projectionDetail: ConversationRunProjectionDetail? = nil
+        projectionDetail: ConversationRunProjectionDetail? = nil,
+        openedBy: ConversationRunOpenedBy = .input,
+        continuesRunId: UUID? = nil
     ) {
+        self.openedBy = openedBy
+        self.continuesRunId = continuesRunId
         self.id = id
         self.conversationID = conversationID
         self.startedAt = startedAt
@@ -164,6 +177,35 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
         self.tokenRollup = tokenRollup
         self.costRollup = costRollup
         self.projectionDetail = projectionDetail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, conversationID, startedAt, endedAt, outcome, iterationCount, toolCallCount, firstMessageId, lastMessageId
+        case cancellationReason, errorDetails, terminalReason, tokenRollup, costRollup, projectionDetail
+        case openedBy, continuesRunId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(UUID.self, forKey: .id),
+            conversationID: try c.decode(UUID.self, forKey: .conversationID),
+            startedAt: try c.decodeIfPresent(Date.self, forKey: .startedAt),
+            endedAt: try c.decodeIfPresent(Date.self, forKey: .endedAt),
+            outcome: try c.decode(ConversationRunOutcome.self, forKey: .outcome),
+            iterationCount: try c.decode(Int.self, forKey: .iterationCount),
+            toolCallCount: try c.decode(Int.self, forKey: .toolCallCount),
+            firstMessageId: try c.decode(String.self, forKey: .firstMessageId),
+            lastMessageId: try c.decodeIfPresent(String.self, forKey: .lastMessageId),
+            cancellationReason: try c.decodeIfPresent(String.self, forKey: .cancellationReason),
+            errorDetails: try c.decodeIfPresent(ConversationRunErrorDetails.self, forKey: .errorDetails),
+            terminalReason: try c.decodeIfPresent(ConversationRunTerminalReason.self, forKey: .terminalReason),
+            tokenRollup: try c.decodeIfPresent(ConversationRunTokenRollup.self, forKey: .tokenRollup),
+            costRollup: try c.decodeIfPresent(ConversationRunCostRollup.self, forKey: .costRollup),
+            projectionDetail: try c.decodeIfPresent(ConversationRunProjectionDetail.self, forKey: .projectionDetail),
+            openedBy: try c.decodeIfPresent(ConversationRunOpenedBy.self, forKey: .openedBy) ?? .input,
+            continuesRunId: try c.decodeIfPresent(UUID.self, forKey: .continuesRunId)
+        )
     }
 }
 

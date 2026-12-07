@@ -254,33 +254,13 @@ public actor AgentRuntimeSessionService {
         }
 
         let runID = reservedRunID ?? UUID()
-        let sessionLaneKey = await sessionLaneKey(conversationID: conversation.id)
-        if let admission = await acquireRunLane(
-            sessionKey: sessionLaneKey,
+        return try await openRunAndStream(
+            conversation: conversation,
             runID: runID,
-            origin: effectiveConfiguration.runLaneOrigin
-        ) {
-            throw await runtimeSessionError(for: admission, conversationID: conversation.id, fallbackRunID: runID)
-        }
-
-        let resolvedConfiguration = await configurationApplyingTrustPolicy(effectiveConfiguration)
-        let sendingConversationID = conversation.id
-
-        do {
-            let turnModel = await poolSelectedTurnModel(text: effectiveText, conversation: conversation, runID: runID)
-            guard let acquisition = await orchestratorRuntime.acquireOrchestrator(
-                conversation: conversation,
-                model: turnModel
-            ) else {
-                throw ConversationServiceError.failedToInitialize
-            }
-            activeRunOrchestratorHandles[runID] = acquisition.handle
-            await orchestratorPort.startOrchestratorStateListeners(for: sendingConversationID)
-            guard let orchestrator = await orchestrationCore.orchestrator(for: sendingConversationID) else {
-                throw ConversationServiceError.failedToInitialize
-            }
-            await invokeTestingPreRunStateSendHook(for: conversation)
-
+            configuration: effectiveConfiguration,
+            modelSelectionText: effectiveText,
+            shouldTouchCurrentMessagesProjection: shouldTouchCurrentMessagesProjection
+        ) { resolvedConfiguration in
             let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(resolvedConfiguration.inputTrustRaw)
             let newMessage = Message(id: UUID(), role: .user, content: effectiveText, images: images, inputTrustRaw: trustRaw)
             _ = try await saveMessageToCache(
@@ -297,6 +277,56 @@ public actor AgentRuntimeSessionService {
                     transcriptRunID: runID
                 )
             }
+            return RunOpening(anchorUserMessageID: newMessage.id, messageID: newMessage.id)
+        }
+    }
+
+    /// The entries that opened a run: the user message the turn loop anchors on (none for a `continue`) and the id
+    /// reported to the caller as the run's `messageId`.
+    struct RunOpening: Sendable {
+        var anchorUserMessageID: UUID?
+        var messageID: UUID
+    }
+
+    /// Opens a run once its input is accepted: takes the run lane and an orchestrator, writes the opening entries,
+    /// marks the conversation generating, and starts the generation task. Anything that fails before generation
+    /// starts releases the lane and orchestrator.
+    func openRunAndStream(
+        conversation: ModelConversation,
+        runID: UUID,
+        configuration effectiveConfiguration: Configuration,
+        modelSelectionText: String,
+        shouldTouchCurrentMessagesProjection: Bool,
+        writeOpeningEntries: (Configuration) async throws -> RunOpening
+    ) async throws -> ChatStreamResponse {
+        let sessionLaneKey = await sessionLaneKey(conversationID: conversation.id)
+        if let admission = await acquireRunLane(
+            sessionKey: sessionLaneKey,
+            runID: runID,
+            origin: effectiveConfiguration.runLaneOrigin
+        ) {
+            throw await runtimeSessionError(for: admission, conversationID: conversation.id, fallbackRunID: runID)
+        }
+
+        let resolvedConfiguration = await configurationApplyingTrustPolicy(effectiveConfiguration)
+        let sendingConversationID = conversation.id
+
+        do {
+            let turnModel = await poolSelectedTurnModel(text: modelSelectionText, conversation: conversation, runID: runID)
+            guard let acquisition = await orchestratorRuntime.acquireOrchestrator(
+                conversation: conversation,
+                model: turnModel
+            ) else {
+                throw ConversationServiceError.failedToInitialize
+            }
+            activeRunOrchestratorHandles[runID] = acquisition.handle
+            await orchestratorPort.startOrchestratorStateListeners(for: sendingConversationID)
+            guard let orchestrator = await orchestrationCore.orchestrator(for: sendingConversationID) else {
+                throw ConversationServiceError.failedToInitialize
+            }
+            await invokeTestingPreRunStateSendHook(for: conversation)
+
+            let opening = try await writeOpeningEntries(resolvedConfiguration)
             guard var conversation = await modelConversation(id: sendingConversationID) else {
                 throw ConversationServiceError.conversationNotFound
             }
@@ -338,7 +368,7 @@ public actor AgentRuntimeSessionService {
             )
             await startStreamingOrchestrationTask(
                 sendingConversationID: sendingConversationID,
-                turnLoopAnchorUserMessageID: newMessage.id,
+                turnLoopAnchorUserMessageID: opening.anchorUserMessageID,
                 configuration: resolvedConfiguration,
                 orchestrator: orchestrator
             )
@@ -347,7 +377,7 @@ public actor AgentRuntimeSessionService {
                 orchestrationState: turnStateStream,
                 conversationID: sendingConversationID,
                 runID: runID,
-                messageID: newMessage.id
+                messageID: opening.messageID
             )
         } catch {
             await releasePreGenerationStreamingRun(runID: runID)

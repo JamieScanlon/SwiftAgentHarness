@@ -8,9 +8,10 @@ import Testing
 struct AdmissionScriptedFailure: Error {}
 
 /// Answers each user turn through the message tool, then stops. Turns whose text contains `hold` wait for `release()`;
-/// turns containing `fail` throw.
+/// turns containing `fail` throw, and turns containing `flaky` throw until `heal()`.
 actor AdmissionScriptedLLM: LLMProtocol {
     private var released = false
+    private var healed = false
     private(set) var answeredUserTexts: [String] = []
 
     nonisolated var currentState: LLMRuntimeState { .idle(.ready) }
@@ -19,6 +20,7 @@ actor AdmissionScriptedLLM: LLMProtocol {
     nonisolated func getCapabilities() -> [LLMCapability] { [.completion, .tools] }
 
     func release() { released = true }
+    func heal() { healed = true }
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
         _ = config
@@ -30,7 +32,7 @@ actor AdmissionScriptedLLM: LLMProtocol {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
         }
-        if last.content.contains("fail") {
+        if last.content.contains("fail") || (last.content.contains("flaky") && !healed) {
             throw AdmissionScriptedFailure()
         }
         answeredUserTexts.append(last.content)
@@ -111,6 +113,33 @@ struct InputAdmissionHost {
             Task { for await _ in stream.partialContent {} }
         }
         return outcome
+    }
+
+    func continueRun(
+        from submitter: InputSubmitter = InputAdmissionHost.submitter("alice"),
+        runOptions: PendingInputRunOptions? = nil,
+        idempotencyKey: String? = nil
+    ) async throws -> AppendInputOutcome {
+        let outcome = try await runtime.appendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                kind: .continue,
+                text: "",
+                runOptions: runOptions,
+                submitter: submitter,
+                idempotencyKey: idempotencyKey,
+                bodyDigest: "continue",
+                configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+            )
+        )
+        if let stream = outcome.stream {
+            Task { for await _ in stream.partialContent {} }
+        }
+        return outcome
+    }
+
+    func latestRun() async -> ConversationRunInfo? {
+        await runtime.listRunsForAPI(conversationID: conversationID, filter: ConversationRunListFilter(limit: 1)).runs.first
     }
 
     func messages() async -> [Message] {
@@ -321,5 +350,142 @@ struct AgentRuntimeInputAdmissionTests {
         await fixture.llm.release()
         await fixture.awaitIdle()
         #expect(await fixture.llm.answeredUserTexts.contains("never delivered") == false)
+    }
+}
+
+@Suite("Continue through the agent runtime")
+struct AgentRuntimeContinueTests {
+    @Test("continue resumes an errored run in a new linked run, then drains the held followups after it")
+    func continueResumesErroredRun() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        let first = try await fixture.append("hold flaky")
+        let erroredRunID = try #require(first.response.runId)
+        let queued = try await fixture.append("queued behind the error", delivery: .followup)
+        await fixture.llm.release()
+        await waitUntil(timeoutMS: 10_000) {
+            await fixture.pending().first?.state == PendingInputState.held
+        }
+        await fixture.awaitIdle()
+        #expect(await fixture.latestRun()?.outcome == .errored)
+
+        await fixture.llm.heal()
+        let resumed = try await fixture.continueRun()
+        #expect(resumed.response.disposition == "started")
+        let continuedRunID = try #require(resumed.response.runId)
+        #expect(continuedRunID != erroredRunID)
+        #expect(resumed.response.messageId == resumed.stream?.messageID)
+
+        await waitUntil(timeoutMS: 10_000) {
+            await fixture.llm.answeredUserTexts.contains("queued behind the error")
+        }
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["hold flaky", "queued behind the error"])
+        let userTexts: [String] = await fixture.messages().filter { $0.role == .user }.map { $0.content }
+        #expect(userTexts == ["hold flaky", "queued behind the error"])
+
+        let runs = await fixture.runtime.listRunsForAPI(conversationID: fixture.conversationID, filter: ConversationRunListFilter()).runs
+        let continued = try #require(runs.first { $0.id == continuedRunID })
+        #expect(continued.openedBy == .continue)
+        #expect(continued.continuesRunId == erroredRunID)
+        #expect(continued.outcome == .completed)
+        let original = try #require(runs.first { $0.id == erroredRunID })
+        #expect(original.outcome == .errored)
+        #expect(original.openedBy == .input)
+        #expect(await fixture.pending().isEmpty)
+    }
+
+    @Test("only the chain's opener or an owner may continue it")
+    func continueAuthority() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("flaky start")
+        await fixture.awaitIdle()
+        await #expect(throws: InputAdmissionError.continueForbidden) {
+            _ = try await fixture.continueRun(from: InputAdmissionHost.submitter("bob"))
+        }
+        await fixture.llm.heal()
+        let byOwner = try await fixture.continueRun(from: InputAdmissionHost.submitter("bob", owner: true))
+        #expect(byOwner.response.disposition == "started")
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["flaky start"])
+    }
+
+    @Test("continue refuses after a completed run and while a run is in flight")
+    func continueRefusals() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("all good")
+        await fixture.awaitIdle()
+        await #expect(throws: InputAdmissionError.nothingToContinue) {
+            _ = try await fixture.continueRun()
+        }
+        let live = try await fixture.append("hold now")
+        let liveRunID = try #require(live.response.runId)
+        await #expect(throws: InputAdmissionError.runInProgress(activeRunID: liveRunID)) {
+            _ = try await fixture.continueRun()
+        }
+        await fixture.llm.release()
+        await fixture.awaitIdle()
+    }
+
+    @Test("a held steer from the opener is delivered at the continued run's start")
+    func heldSteerDeliveredAtContinuedRunStart() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("hold flaky work")
+        let steer = try await fixture.append("actually use v2", delivery: .steer)
+        #expect(steer.response.disposition == "steer")
+        await fixture.llm.release()
+        await waitUntil(timeoutMS: 10_000) {
+            await fixture.pending().first?.state == PendingInputState.held
+        }
+        await fixture.awaitIdle()
+
+        await fixture.llm.heal()
+        let resumed = try await fixture.continueRun()
+        let continuedRunID = try #require(resumed.response.runId)
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["actually use v2"])
+        #expect(await fixture.pending().isEmpty)
+        let received = await fixture.inputEvents(.inputReceived)
+        #expect(received.contains { $0.inputID == steer.response.inputId && $0.admission == .steer && $0.runID == continuedRunID })
+    }
+
+    @Test("with nothing to resume, continue releases held inputs")
+    func continueReleasesHeldInputs() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("hold first")
+        let waiting = try await fixture.append("waiting", delivery: .followup)
+        await fixture.runtime.deps.inputAdmission.hold(conversationID: fixture.conversationID, reason: PendingInputHeldReason.restart)
+        await fixture.llm.release()
+        await fixture.awaitIdle()
+        #expect(await fixture.latestRun()?.outcome == .completed)
+        #expect(await fixture.pending().first?.state == PendingInputState.held)
+
+        let released = try await fixture.continueRun()
+        #expect(released.response.disposition == "started")
+        #expect(released.response.inputId == waiting.response.inputId)
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["hold first", "waiting"])
+    }
+
+    @Test("unpaired tool calls at the head get interrupted results in call order; answered ones do not")
+    func interruptedResultsForUnpairedCalls() {
+        let assistant = Message(
+            id: UUID(),
+            role: .assistant,
+            content: "",
+            toolCalls: [
+                ToolCall(name: "a", arguments: .object([:]), id: "call-a"),
+                ToolCall(name: "b", arguments: .object([:]), id: "call-b"),
+                ToolCall(name: "c", arguments: .object([:]), id: "call-c"),
+            ]
+        )
+        let answered = Message(id: UUID(), role: .tool, content: "ok", toolCallId: "call-b")
+        let results = AgentRuntimeSessionService.interruptedToolResults(for: [assistant, answered])
+        #expect(results.map(\.toolCallId) == ["call-a", "call-c"])
+        #expect(results.allSatisfy { $0.role == .tool && $0.content == AgentRuntimeSessionService.interruptedToolResultText })
+
+        let finished = Message(id: UUID(), role: .assistant, content: "done")
+        #expect(AgentRuntimeSessionService.headHasWorkToResume([assistant]))
+        #expect(AgentRuntimeSessionService.headHasWorkToResume([finished]) == false)
+        #expect(AgentRuntimeSessionService.headHasWorkToResume([finished, Message(id: UUID(), role: .user, content: "q")]))
     }
 }

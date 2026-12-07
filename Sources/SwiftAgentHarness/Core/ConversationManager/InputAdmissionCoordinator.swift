@@ -142,7 +142,7 @@ actor InputAdmissionCoordinator {
         }
         let chain = chainOpener ?? opener
         liveRuns[conversationID] = LiveRun(runID: runID, opener: opener, traits: traits, chainOpener: chain)
-        chainOpenersByRunID[runID] = chain
+        rememberChain(conversationID: conversationID, runID: runID, chainOpener: chain)
     }
 
     /// Drops a reservation whose run never started. Inputs the caller had already taken off the queue go back in
@@ -176,8 +176,17 @@ actor InputAdmissionCoordinator {
         }
     }
 
-    func chainOpener(runID: UUID) -> InputSubmitter? {
+    /// The original opener of `runID`'s chain, from memory or the durable record.
+    func chainOpener(conversationID: UUID, runID: UUID) -> InputSubmitter? {
         chainOpenersByRunID[runID]
+            ?? loadRecord(conversationID).runChains.last { $0.runId == runID }?.chainOpener
+    }
+
+    private func rememberChain(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter) {
+        chainOpenersByRunID[runID] = chainOpener
+        var record = loadRecord(conversationID)
+        record.rememberRunChain(runID: runID, chainOpener: chainOpener)
+        saveRecord(record)
     }
 
     // MARK: - Admission
@@ -212,7 +221,7 @@ actor InputAdmissionCoordinator {
                     traits: request.startTraits,
                     chainOpener: request.submitter
                 )
-                chainOpenersByRunID[runID] = request.submitter
+                rememberChain(conversationID: conversationID, runID: runID, chainOpener: request.submitter)
                 return .start(inputID: inputID, runID: runID)
             }
             // Held or still-waiting inputs drain first; the new input queues behind them whatever it asked for.
@@ -275,7 +284,7 @@ actor InputAdmissionCoordinator {
         }
         let runID = UUID()
         liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
-        chainOpenersByRunID[runID] = chainOpener
+        rememberChain(conversationID: conversationID, runID: runID, chainOpener: chainOpener)
         return runID
     }
 
@@ -437,8 +446,9 @@ actor InputAdmissionCoordinator {
         }
         let batchIDs = Set(batch.map(\.inputId))
         record.inputs.removeAll { batchIDs.contains($0.inputId) }
-        saveRecord(record)
         let runID = UUID()
+        record.rememberRunChain(runID: runID, chainOpener: head.submitter)
+        saveRecord(record)
         liveRuns[conversationID] = LiveRun(
             runID: runID,
             opener: head.submitter,
@@ -491,6 +501,24 @@ actor InputAdmissionCoordinator {
         saveRecord(record)
         for input in converted {
             await publish(InputQueueEvent(kind: .converted, conversationID: conversationID, input: input))
+        }
+    }
+
+    /// Releases held inputs into the continued run that `reserveContinue` registered, checking each held steer
+    /// again against steer conditions 2–6 for that run.
+    func releaseHeldIntoContinuedRun(conversationID: UUID, runID: UUID, policy: InputQueuePolicy) async {
+        guard let live = liveRuns[conversationID], live.runID == runID else {
+            await releaseHeld(conversationID: conversationID)
+            return
+        }
+        await releaseHeldIntoContinuedRun(conversationID: conversationID, runID: runID) { input in
+            Self.steerMeetsRunConditions(
+                submitter: input.submitter,
+                content: input.content,
+                runOptions: input.runOptions,
+                policy: policy,
+                live: live
+            )
         }
     }
 
@@ -562,20 +590,37 @@ actor InputAdmissionCoordinator {
     private func steerIsEligible(request: InputAdmissionRequest, live: LiveRun) -> Bool {
         // 1. A run is in flight and its admission is open.
         guard live.admissionOpen, !live.cancelling else { return false }
+        return Self.steerMeetsRunConditions(
+            submitter: request.submitter,
+            content: request.content,
+            runOptions: request.runOptions,
+            policy: request.policy,
+            live: live
+        )
+    }
+
+    /// Steer conditions 2–6: everything but the run being in flight with admission open.
+    private static func steerMeetsRunConditions(
+        submitter: InputSubmitter,
+        content: PendingInputContent,
+        runOptions: PendingInputRunOptions?,
+        policy: InputQueuePolicy,
+        live: LiveRun
+    ) -> Bool {
         // 2. The run accepts steering.
         guard live.traits.acceptsSteering else { return false }
         // 3. Same principal, unless collaboration is on.
-        if !request.policy.collaborativeSteering, request.submitter.principal != live.opener.principal {
+        if !policy.collaborativeSteering, submitter.principal != live.opener.principal {
             return false
         }
         // 4. No trust escalation. Trigger-class input never steers.
-        guard let steerRank = request.submitter.trustRank else { return false }
+        guard let steerRank = submitter.trustRank else { return false }
         let openerRank = live.opener.trustRank ?? .channelUntrusted
         guard steerRank >= openerRank else { return false }
         // 5. The run can take the content.
-        if !request.content.attachments.isEmpty, !live.traits.acceptsImages { return false }
+        if !content.attachments.isEmpty, !live.traits.acceptsImages { return false }
         // 6. Nothing run-level changes.
-        if let runOptions = request.runOptions, !runOptions.isEmpty { return false }
+        if let runOptions, !runOptions.isEmpty { return false }
         return true
     }
 
