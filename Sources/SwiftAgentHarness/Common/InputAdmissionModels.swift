@@ -236,12 +236,21 @@ public struct InputSubmitter: Codable, Sendable, Equatable {
     /// Ownership verdict resolved server-side; `nil` when nothing was asserted.
     public var senderIsOwner: Bool?
     public var origin: InputOrigin
+    /// The grant the input arrived under. `nil` for an in-process caller that named none (the embedded host).
+    public var authSource: InputAuthSource?
 
-    public init(principal: String, inputTrustRaw: String?, senderIsOwner: Bool?, origin: InputOrigin) {
+    public init(
+        principal: String,
+        inputTrustRaw: String?,
+        senderIsOwner: Bool?,
+        origin: InputOrigin,
+        authSource: InputAuthSource? = nil
+    ) {
         self.principal = principal
         self.inputTrustRaw = inputTrustRaw
         self.senderIsOwner = senderIsOwner
         self.origin = origin
+        self.authSource = authSource
     }
 
     public static let localPrincipal = "local"
@@ -291,8 +300,19 @@ public struct PendingInput: Codable, Sendable, Equatable, Identifiable {
     public var acceptedAt: Date
     public var state: PendingInputState
     public var heldReason: String?
+    /// The restart resume scope in force when the input was accepted.
+    public var resumeScope: String?
+    /// Set while the entry is being delivered into a run (opening a followup, or a steer at a boundary). The entry
+    /// stays in the catalog until its `InputMessage` is in `rawEvents`, so a crash leaves it queued or delivered,
+    /// never lost and never both.
+    public var deliveringToRunId: UUID?
 
     public var id: UUID { inputId }
+
+    /// The submitter's authority as captured at admission.
+    public var requester: RequesterCapture {
+        RequesterCapture(submitter: submitter, originSurface: turnProvenance.originSurface)
+    }
 
     public init(
         inputId: UUID = UUID(),
@@ -306,7 +326,8 @@ public struct PendingInput: Codable, Sendable, Equatable, Identifiable {
         idempotencyKey: String? = nil,
         acceptedAt: Date = Date(),
         state: PendingInputState = .queued,
-        heldReason: String? = nil
+        heldReason: String? = nil,
+        resumeScope: String? = nil
     ) {
         self.inputId = inputId
         self.conversationId = conversationId
@@ -320,6 +341,7 @@ public struct PendingInput: Codable, Sendable, Equatable, Identifiable {
         self.acceptedAt = acceptedAt
         self.state = state
         self.heldReason = heldReason
+        self.resumeScope = resumeScope
     }
 }
 
@@ -340,7 +362,7 @@ public struct PendingInputCounts: Codable, Sendable, Equatable {
     /// Counts a queue: held entries count as held whatever their delivery.
     public init(queue: [PendingInput]) {
         self.init()
-        for input in queue {
+        for input in queue where input.deliveringToRunId == nil {
             if input.state == .held {
                 held += 1
             } else if input.delivery == .steer {
@@ -357,6 +379,14 @@ public enum PendingInputWithdrawReason: String, Codable, Sendable, Equatable {
     case client
     case runCancelled = "run_cancelled"
     case conversationClosed = "conversation_closed"
+    /// The submitter's authority was revoked while the input waited.
+    case authorityRevoked = "authority_revoked"
+    /// The submitter's authority could not be checked within the retry window.
+    case authorityUnavailable = "authority_unavailable"
+    /// Restart recovery refused the continuation of the submitter's run.
+    case requesterRefused = "requester_refused"
+    /// The restart resume scope changed: the operator stopped this work on purpose.
+    case restartScopeChanged = "restart_scope_changed"
 }
 
 /// Why the pending queue was held.
@@ -364,6 +394,9 @@ public enum PendingInputHeldReason {
     public static let runErrored = "run_errored"
     public static let restart = "restart"
     public static let conversationSuspended = "conversation_suspended"
+    public static let restartLimit = "restart_limit"
+    public static let restartManual = "restart_manual"
+    public static let authorityUnavailable = "authority_unavailable"
 }
 
 /// What a `cancelRun` does with the canceller's own queued inputs.
@@ -423,6 +456,12 @@ public enum InputAdmissionError: Error, Sendable, Equatable {
     case runPreconditionFailed(currentRunID: UUID?)
     /// `422 InputBlocked`: an inbound guardrail blocked input that would have queued.
     case inputBlocked(guardrailIDs: [String])
+    /// `503 ShuttingDown`: the process is draining for a restart. Retry with the same request id.
+    case shuttingDown(retryAfterSeconds: Int)
+    /// `403 RequesterNotAuthorized`: the run chain opener's captured authority no longer holds.
+    case requesterNotAuthorized(reason: String)
+    /// `400 RequestIdMismatch`: the `Idempotency-Key` header and the `requestId` field disagree.
+    case requestIdMismatch
 
     public var code: String {
         switch self {
@@ -439,6 +478,9 @@ public enum InputAdmissionError: Error, Sendable, Equatable {
         case .conversationNotActive: "ConversationNotActive"
         case .runPreconditionFailed: "PreconditionFailed"
         case .inputBlocked: "InputBlocked"
+        case .shuttingDown: "ShuttingDown"
+        case .requesterNotAuthorized: "RequesterNotAuthorized"
+        case .requestIdMismatch: "RequestIdMismatch"
         }
     }
 }

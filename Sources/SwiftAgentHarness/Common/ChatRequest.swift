@@ -35,6 +35,8 @@ struct ChatRequest: Codable {
     /// channel host marks channel arrivals `channel`. Like `originSenderIsNonOwner`, it can only narrow what the
     /// input may do; a value that would widen it is ignored.
     let inputOrigin: InputOrigin?
+    /// Body spelling of the `Idempotency-Key` header. Both present and different is `400 RequestIdMismatch`.
+    let requestId: String?
 
     init(
         conversationID: String?,
@@ -50,7 +52,8 @@ struct ChatRequest: Codable {
         kind: InputKind? = nil,
         delivery: InputDelivery? = nil,
         runOptions: ChatRequestRunOptions? = nil,
-        inputOrigin: InputOrigin? = nil
+        inputOrigin: InputOrigin? = nil,
+        requestId: String? = nil
     ) {
         self.conversationID = conversationID
         self.message = message
@@ -66,6 +69,7 @@ struct ChatRequest: Codable {
         self.delivery = delivery
         self.runOptions = runOptions
         self.inputOrigin = inputOrigin
+        self.requestId = requestId
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -84,6 +88,7 @@ struct ChatRequest: Codable {
         case delivery
         case runOptions
         case inputOrigin
+        case requestId
     }
 
     init(from decoder: any Decoder) throws {
@@ -104,6 +109,7 @@ struct ChatRequest: Codable {
         delivery = try container.decodeIfPresent(InputDelivery.self, forKey: .delivery)
         runOptions = try container.decodeIfPresent(ChatRequestRunOptions.self, forKey: .runOptions)
         inputOrigin = try container.decodeIfPresent(InputOrigin.self, forKey: .inputOrigin)
+        requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -122,6 +128,7 @@ struct ChatRequest: Codable {
         try container.encodeIfPresent(delivery, forKey: .delivery)
         try container.encodeIfPresent(runOptions, forKey: .runOptions)
         try container.encodeIfPresent(inputOrigin, forKey: .inputOrigin)
+        try container.encodeIfPresent(requestId, forKey: .requestId)
     }
 }
 

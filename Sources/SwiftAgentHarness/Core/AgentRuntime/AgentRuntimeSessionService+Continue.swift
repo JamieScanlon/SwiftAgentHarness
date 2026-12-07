@@ -46,12 +46,20 @@ extension AgentRuntimeSessionService {
         }
 
         let runOptions = PendingInputRunOptions(continuing: chain?.runOptions, override: command.runOptions)
-        let runID = try await admission.reserveContinue(
+        let runID = UUID()
+        let markerID = UUID()
+        let body = AppendInputResponseBody(.started(inputID: UUID(), runID: runID, messageID: markerID))
+        let requestBinding = command.idempotencyKey.map {
+            RequestIdempotencyBinding(key: $0, principal: command.submitter.principal, bodyDigest: command.bodyDigest ?? "")
+        }
+        _ = try await admission.reserveContinue(
             conversationID: conversationID,
             chainOpener: chainOpener,
             runOptions: runOptions,
             traits: await admissionRunTraits(for: conversation),
-            unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversationID)
+            unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversationID),
+            reservedRequest: requestBinding.map { ($0, body) },
+            runID: runID
         )
         await admission.releaseHeldIntoContinuedRun(
             conversationID: conversationID,
@@ -62,7 +70,28 @@ extension AgentRuntimeSessionService {
         let heldSteers = await admission.drainSteering(conversationID: conversationID, runID: runID, closeIfEmpty: false)
 
         let configuration = Self.turnConfiguration(continuing: chainOpener, runOptions: runOptions, request: command)
-        let markerID = UUID()
+        let durable = DurableRunOpening(
+            inFlight: InFlightRunRecord(
+                runId: runID,
+                processEpoch: deps.restartRecovery.epoch,
+                requester: RequesterCapture(submitter: chainOpener, originSurface: command.configuration.originSurface),
+                openedBy: .continue,
+                continueCause: .request,
+                continuesRunId: latest.id,
+                resumeScope: deps.restartRecovery.resumeScope,
+                openedAt: deps.restartRecovery.now,
+                runOptions: runOptions,
+                turnProvenance: PendingInputTurnProvenance(
+                    originSurface: configuration.originSurface,
+                    originSenderID: configuration.originSenderID,
+                    enableTools: configuration.enableTools,
+                    enableAgents: configuration.enableAgents
+                )
+            ),
+            request: requestBinding,
+            response: body,
+            deliveredInputIDs: heldSteers.map(\.inputId)
+        )
         let interruptedResults = Self.interruptedToolResults(for: conversation.messages)
         let steerMessages = heldSteers.map { steer in
             (
@@ -83,7 +112,8 @@ extension AgentRuntimeSessionService {
                 runID: runID,
                 configuration: Configuration(runtimeConfiguration: configuration),
                 modelSelectionText: conversation.messages.last { $0.role == .user }?.content ?? "",
-                shouldTouchCurrentMessagesProjection: false
+                shouldTouchCurrentMessagesProjection: false,
+                durableOpening: durable
             ) { _ in
                 try await routingPersistRunLifecycleTranscriptMarker(
                     conversationID: conversationID,
@@ -128,14 +158,6 @@ extension AgentRuntimeSessionService {
             forgetPendingInputImages(inputID: steer.inputId)
             await admission.noteDelivered(steer, admission: .steer, runID: runID)
         }
-        let body = AppendInputResponseBody(.started(inputID: UUID(), runID: runID, messageID: markerID))
-        await admission.recordIdempotentResponse(
-            conversationID: conversationID,
-            principal: command.submitter.principal,
-            key: command.idempotencyKey,
-            bodyDigest: command.bodyDigest,
-            response: body
-        )
         return AppendInputOutcome(response: body, stream: stream)
     }
 
@@ -149,15 +171,24 @@ extension AgentRuntimeSessionService {
         else {
             throw InputAdmissionError.nothingToContinue
         }
-        let body: AppendInputResponseBody
-        let stream = await startFollowupRun(conversationID: conversationID, start: next, drainStream: false)
-        if let stream, stream.runID == next.runID, let messageID = stream.messageID {
-            body = AppendInputResponseBody(.started(inputID: head.inputId, runID: next.runID, messageID: messageID))
-        } else {
-            // A gate refused the start and the queue is held again under that gate's reason.
-            if let stream { Self.drain(stream) }
-            body = AppendInputResponseBody(.queued(delivery: .followup, inputID: head.inputId, targetRunID: nil, position: 0))
+        let openingMessageID = UUID()
+        let started = AppendInputResponseBody(.started(inputID: head.inputId, runID: next.runID, messageID: openingMessageID))
+        let stream = await startFollowupRun(
+            conversationID: conversationID,
+            start: next,
+            drainStream: false,
+            request: command.idempotencyKey.map {
+                RequestIdempotencyBinding(key: $0, principal: command.submitter.principal, bodyDigest: command.bodyDigest ?? "")
+            },
+            response: started,
+            openingMessageID: openingMessageID
+        )
+        if let stream, stream.runID == next.runID, stream.messageID != nil {
+            return AppendInputOutcome(response: started, stream: stream)
         }
+        // A gate refused the start and the queue is held again under that gate's reason.
+        if let stream { Self.drain(stream) }
+        let body = AppendInputResponseBody(.queued(delivery: .followup, inputID: head.inputId, targetRunID: nil, position: 0))
         await admission.recordIdempotentResponse(
             conversationID: conversationID,
             principal: command.submitter.principal,
@@ -165,7 +196,7 @@ extension AgentRuntimeSessionService {
             bodyDigest: command.bodyDigest,
             response: body
         )
-        return AppendInputOutcome(response: body, stream: body.disposition == "started" ? stream : nil)
+        return AppendInputOutcome(response: body)
     }
 
     static let continuableOutcomes: Set<ConversationRunOutcome> = [.errored, .cancelled, .bounded]

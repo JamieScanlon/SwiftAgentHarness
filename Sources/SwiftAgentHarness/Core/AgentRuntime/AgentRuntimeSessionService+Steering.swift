@@ -75,6 +75,7 @@ extension AgentRuntimeSessionService {
                 await admission.restoreUndeliveredSteers(conversationID: conversationID, Array(steers[index...]))
                 throw error
             }
+            await admission.confirmDelivered(conversationID: conversationID, inputIDs: [steer.inputId])
             forgetPendingInputImages(inputID: steer.inputId)
             await admission.noteDelivered(steer, admission: .steer, runID: runID)
         }

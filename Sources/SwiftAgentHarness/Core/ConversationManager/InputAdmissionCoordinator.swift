@@ -22,6 +22,8 @@ struct InputAdmissionRequest: Sendable {
     var unregisteredActiveRunID: UUID?
     /// Inbound guardrails already passed this content. Only screened input may queue.
     var inboundScreened: Bool = false
+    /// The operator resume scope in force at acceptance.
+    var resumeScope: String?
 }
 
 /// What admission resolves once, when a run opens.
@@ -33,8 +35,8 @@ struct InputAdmissionRunTraits: Sendable, Equatable {
 }
 
 enum InputAdmissionDecision: Sendable, Equatable {
-    /// No run in flight: the caller starts one with this reserved run id.
-    case start(inputID: UUID, runID: UUID)
+    /// No run in flight: the caller starts one with this reserved run id, opening with an entry of `messageID`.
+    case start(inputID: UUID, runID: UUID, messageID: UUID)
     /// Queued. When `startDrain` is set no run is in flight and the caller must start the queue head.
     case queued(PendingInput, position: Int, startDrain: Bool)
     /// A repeat of an earlier request with the same idempotency key and body.
@@ -68,6 +70,13 @@ struct FollowupRunStart: Sendable, Equatable {
     var inputs: [PendingInput]
 }
 
+/// A request id remembered with the effect it produced.
+struct RequestIdempotencyBinding: Sendable, Equatable {
+    var key: String
+    var principal: String
+    var bodyDigest: String
+}
+
 /// Owns mid-run input admission for every conversation: the steer/followup/reject decision, the durable pending
 /// queue, steering admission per live run, and what happens to undelivered input when a run ends.
 ///
@@ -82,6 +91,15 @@ actor InputAdmissionCoordinator {
         var cancelling = false
         /// The submitter of the run chain's original opener, which `continue` authority keys on.
         var chainOpener: InputSubmitter
+        /// The request id and response of the start this run was reserved for, until its in-flight record commits.
+        /// A concurrent retry of the same request replays it instead of queueing a duplicate.
+        var reservedRequest: (binding: RequestIdempotencyBinding, response: AppendInputResponseBody)?
+
+        static func == (lhs: LiveRun, rhs: LiveRun) -> Bool {
+            lhs.runID == rhs.runID && lhs.opener == rhs.opener && lhs.traits == rhs.traits
+                && lhs.admissionOpen == rhs.admissionOpen && lhs.cancelling == rhs.cancelling
+                && lhs.chainOpener == rhs.chainOpener
+        }
     }
 
     static let idempotencyRetention: TimeInterval = 24 * 60 * 60
@@ -155,10 +173,26 @@ actor InputAdmissionCoordinator {
         if liveRuns[conversationID]?.runID == runID {
             liveRuns[conversationID] = nil
         }
-        guard !inputs.isEmpty else { return }
         var record = loadRecord(conversationID)
-        let restored = inputs.map { input -> PendingInput in
+        var changed = false
+        if record.inFlight?.runId == runID {
+            record.inFlight = nil
+            changed = true
+        }
+        // Entries the reservation marked stay where they were; anything the caller holds that left the queue goes
+        // back in front.
+        for index in record.inputs.indices where record.inputs[index].deliveringToRunId == runID {
+            record.inputs[index].deliveringToRunId = nil
+            changed = true
+        }
+        let present = Set(record.inputs.map(\.inputId))
+        guard !inputs.isEmpty else {
+            if changed { saveRecord(record) }
+            return
+        }
+        let restored = inputs.filter { !present.contains($0.inputId) }.map { input -> PendingInput in
             var copy = input
+            copy.deliveringToRunId = nil
             if let holdReason {
                 copy.state = .held
                 copy.heldReason = holdReason
@@ -205,6 +239,14 @@ actor InputAdmissionCoordinator {
         if let replay = try idempotentReplay(request: request, record: &record) {
             return .replay(replay)
         }
+        if let replay = try reservedReplay(
+            conversationID: conversationID,
+            principal: request.submitter.principal,
+            key: request.idempotencyKey,
+            bodyDigest: request.bodyDigest
+        ) {
+            return .replay(replay)
+        }
 
         let origin = request.submitter.origin
         let requested: InputDelivery = origin == .trigger
@@ -223,17 +265,25 @@ actor InputAdmissionCoordinator {
                 }
                 let inputID = UUID()
                 let runID = UUID()
-                liveRuns[conversationID] = LiveRun(
+                let messageID = UUID()
+                var live = LiveRun(
                     runID: runID,
                     opener: request.submitter,
                     traits: request.startTraits,
                     chainOpener: request.submitter
                 )
+                if let key = request.idempotencyKey {
+                    live.reservedRequest = (
+                        RequestIdempotencyBinding(key: key, principal: request.submitter.principal, bodyDigest: request.bodyDigest ?? ""),
+                        AppendInputResponseBody(.started(inputID: inputID, runID: runID, messageID: messageID))
+                    )
+                }
+                liveRuns[conversationID] = live
                 rememberChain(
                     PendingInputRunChain(runId: runID, chainOpener: request.submitter, runOptions: request.runOptions),
                     conversationID: conversationID
                 )
-                return .start(inputID: inputID, runID: runID)
+                return .start(inputID: inputID, runID: runID, messageID: messageID)
             }
             // Held or still-waiting inputs drain first; the new input queues behind them whatever it asked for.
             try checkCapacity(record: record, policy: request.policy)
@@ -292,13 +342,16 @@ actor InputAdmissionCoordinator {
         chainOpener: InputSubmitter,
         runOptions: PendingInputRunOptions? = nil,
         traits: InputAdmissionRunTraits,
-        unregisteredActiveRunID: UUID?
+        unregisteredActiveRunID: UUID?,
+        reservedRequest: (binding: RequestIdempotencyBinding, response: AppendInputResponseBody)? = nil,
+        runID: UUID = UUID()
     ) throws -> UUID {
         if let activeRunID = liveRuns[conversationID]?.runID ?? unregisteredActiveRunID {
             throw InputAdmissionError.runInProgress(activeRunID: activeRunID)
         }
-        let runID = UUID()
-        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        var live = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        live.reservedRequest = reservedRequest
+        liveRuns[conversationID] = live
         rememberChain(
             PendingInputRunChain(runId: runID, chainOpener: chainOpener, runOptions: runOptions),
             conversationID: conversationID
@@ -311,12 +364,120 @@ actor InputAdmissionCoordinator {
         var record = loadRecord(conversationID)
         purgeExpiredIdempotency(record: &record)
         guard let match = record.idempotency.first(where: { $0.key == key && $0.principal == principal }) else {
-            return nil
+            return try reservedReplay(conversationID: conversationID, principal: principal, key: key, bodyDigest: bodyDigest)
         }
         guard match.bodyDigest == (bodyDigest ?? "") else {
             throw InputAdmissionError.idempotencyKeyReused
         }
         return match.response
+    }
+
+    /// The response a concurrent retry gets while the run its first attempt reserved is still opening.
+    private func reservedReplay(conversationID: UUID, principal: String, key: String?, bodyDigest: String?) throws -> AppendInputResponseBody? {
+        guard let key, let reserved = liveRuns[conversationID]?.reservedRequest,
+              reserved.binding.key == key, reserved.binding.principal == principal
+        else { return nil }
+        guard reserved.binding.bodyDigest == (bodyDigest ?? "") else {
+            throw InputAdmissionError.idempotencyKeyReused
+        }
+        return reserved.response
+    }
+
+    // MARK: - Durable run opening
+
+    /// Records the run as in flight, with the request id that opened it, in one catalog write. Called right before
+    /// the run's opening entry is appended to `rawEvents`.
+    func recordRunOpening(conversationID: UUID, inFlight: InFlightRunRecord, request: RequestIdempotencyBinding?, response: AppendInputResponseBody?) {
+        var record = loadRecord(conversationID)
+        record.inFlight = inFlight
+        if let request, let response {
+            record.idempotency.removeAll { $0.key == request.key && $0.principal == request.principal }
+            record.idempotency.append(
+                PendingInputIdempotencyRecord(
+                    key: request.key,
+                    principal: request.principal,
+                    bodyDigest: request.bodyDigest,
+                    response: response,
+                    expiresAt: now().addingTimeInterval(Self.idempotencyRetention)
+                )
+            )
+        }
+        saveRecord(record)
+        if var live = liveRuns[conversationID], live.runID == inFlight.runId {
+            live.reservedRequest = nil
+            liveRuns[conversationID] = live
+        }
+    }
+
+    /// Undoes ``recordRunOpening(conversationID:inFlight:request:response:)`` for a run whose opening entry was never
+    /// written: the in-flight record and the request id it stored go, so a retry starts afresh.
+    func clearRunOpening(conversationID: UUID, runID: UUID) {
+        var record = loadRecord(conversationID)
+        let hadRecord = record.inFlight?.runId == runID
+        if hadRecord { record.inFlight = nil }
+        let before = record.idempotency.count
+        record.idempotency.removeAll { $0.response.runId == runID && $0.response.disposition == "started" }
+        guard hadRecord || record.idempotency.count != before else { return }
+        saveRecord(record)
+    }
+
+    /// Settles what an interrupted process left half done, against `rawEvents`: a queue entry whose `InputMessage`
+    /// was written is delivered, one that was not stays queued, and an in-flight record whose run never wrote an
+    /// entry is cleared. Returns the in-flight record that remains.
+    func reconcileWithTranscript(conversationID: UUID, scan: TranscriptRecoveryScan) -> InFlightRunRecord? {
+        var record = loadRecord(conversationID)
+        let original = record
+        record.inputs.removeAll { scan.isDelivered($0.inputId) }
+        for index in record.inputs.indices where record.inputs[index].deliveringToRunId != nil {
+            record.inputs[index].deliveringToRunId = nil
+        }
+        if let inFlight = record.inFlight {
+            let opened = inFlight.inputId.map(scan.isDelivered) ?? scan.hasOpened(inFlight.runId)
+            if !opened {
+                record.inFlight = nil
+            }
+        }
+        if record != original {
+            saveRecord(record)
+        }
+        return record.inFlight
+    }
+
+    func inFlightRecord(conversationID: UUID) -> InFlightRunRecord? {
+        loadRecord(conversationID).inFlight
+    }
+
+    /// Changes the in-flight record of `runID`. No-op when another run (or none) is recorded.
+    func updateInFlight(conversationID: UUID, runID: UUID, _ mutate: (inout InFlightRunRecord) -> Void) {
+        var record = loadRecord(conversationID)
+        guard var inFlight = record.inFlight, inFlight.runId == runID else { return }
+        mutate(&inFlight)
+        record.inFlight = inFlight
+        saveRecord(record)
+    }
+
+    /// Replaces whatever in-flight record is stored. `nil` clears it.
+    func replaceInFlight(conversationID: UUID, with inFlight: InFlightRunRecord?) {
+        var record = loadRecord(conversationID)
+        guard record.inFlight != inFlight else { return }
+        record.inFlight = inFlight
+        saveRecord(record)
+    }
+
+    /// Removes queue entries whose `InputMessage` is now in `rawEvents`.
+    func confirmDelivered(conversationID: UUID, inputIDs: [UUID]) {
+        guard !inputIDs.isEmpty else { return }
+        var record = loadRecord(conversationID)
+        let ids = Set(inputIDs)
+        let before = record.inputs.count
+        record.inputs.removeAll { ids.contains($0.inputId) }
+        guard record.inputs.count != before else { return }
+        saveRecord(record)
+    }
+
+    /// Queue entries marked as being delivered into `runID`.
+    func inputsDelivering(conversationID: UUID, runID: UUID) -> [PendingInput] {
+        loadRecord(conversationID).inputs.filter { $0.deliveringToRunId == runID }
     }
 
     /// Remembers the response for a request that started a run, so a retry with the same key replays it.
@@ -352,18 +513,29 @@ actor InputAdmissionCoordinator {
             return []
         }
         let taken = drain == .oneAtATime ? Array(steerIndices.prefix(1)) : steerIndices
+        for index in taken {
+            record.inputs[index].deliveringToRunId = runID
+        }
         let steers = taken.map { record.inputs[$0] }
-        let takenIDs = Set(steers.map(\.inputId))
-        record.inputs.removeAll { takenIDs.contains($0.inputId) }
         saveRecord(record)
         return steers
     }
 
-    /// Puts steers whose delivery failed back at the front of the queue, in their original order.
+    /// Steers whose delivery failed go back to waiting, in their original place.
     func restoreUndeliveredSteers(conversationID: UUID, _ steers: [PendingInput]) {
         guard !steers.isEmpty else { return }
         var record = loadRecord(conversationID)
-        record.inputs.insert(contentsOf: steers, at: 0)
+        let ids = Set(steers.map(\.inputId))
+        let present = Set(record.inputs.map(\.inputId))
+        for index in record.inputs.indices where ids.contains(record.inputs[index].inputId) {
+            record.inputs[index].deliveringToRunId = nil
+        }
+        let missing = steers.filter { !present.contains($0.inputId) }.map { steer -> PendingInput in
+            var copy = steer
+            copy.deliveringToRunId = nil
+            return copy
+        }
+        record.inputs.insert(contentsOf: missing, at: 0)
         saveRecord(record)
     }
 
@@ -437,6 +609,11 @@ actor InputAdmissionCoordinator {
         if liveRuns[conversationID]?.runID == runID {
             liveRuns[conversationID] = nil
         }
+        var ended = loadRecord(conversationID)
+        if ended.inFlight?.runId == runID {
+            ended.inFlight = nil
+            saveRecord(ended)
+        }
         switch disposition {
         case .errored:
             await hold(conversationID: conversationID, reason: PendingInputHeldReason.runErrored)
@@ -454,7 +631,7 @@ actor InputAdmissionCoordinator {
         guard liveRuns[conversationID] == nil else { return nil }
         var record = loadRecord(conversationID)
         guard !record.inputs.contains(where: { $0.state == .held }) else { return nil }
-        guard let headIndex = record.inputs.firstIndex(where: { $0.delivery == .followup }) else { return nil }
+        guard let headIndex = record.inputs.firstIndex(where: { $0.delivery == .followup && $0.deliveringToRunId == nil }) else { return nil }
         let head = record.inputs[headIndex]
         var batch = [head]
         if drain == .all {
@@ -462,17 +639,26 @@ actor InputAdmissionCoordinator {
             while index < record.inputs.count {
                 let next = record.inputs[index]
                 guard next.delivery == .followup,
+                      next.deliveringToRunId == nil,
                       next.submitter.principal == head.submitter.principal,
                       next.submitter.inputTrustRaw == head.submitter.inputTrustRaw,
+                      next.submitter.authSource == head.submitter.authSource,
                       next.runOptions == head.runOptions
                 else { break }
                 batch.append(next)
                 index += 1
             }
         }
-        let batchIDs = Set(batch.map(\.inputId))
-        record.inputs.removeAll { batchIDs.contains($0.inputId) }
         let runID = UUID()
+        let batchIDs = Set(batch.map(\.inputId))
+        for index in record.inputs.indices where batchIDs.contains(record.inputs[index].inputId) {
+            record.inputs[index].deliveringToRunId = runID
+        }
+        batch = batch.map { input in
+            var copy = input
+            copy.deliveringToRunId = runID
+            return copy
+        }
         let chain = PendingInputRunChain(runId: runID, chainOpener: head.submitter, runOptions: head.runOptions)
         record.rememberRunChain(chain)
         saveRecord(record)
@@ -491,7 +677,7 @@ actor InputAdmissionCoordinator {
     func hold(conversationID: UUID, reason: String) async {
         var record = loadRecord(conversationID)
         var changed: [PendingInput] = []
-        for index in record.inputs.indices where record.inputs[index].state != .held {
+        for index in record.inputs.indices where record.inputs[index].state != .held && record.inputs[index].deliveringToRunId == nil {
             record.inputs[index].state = .held
             record.inputs[index].heldReason = reason
             changed.append(record.inputs[index])
@@ -561,6 +747,26 @@ actor InputAdmissionCoordinator {
 
     // MARK: - Withdraw, list, conversation lifecycle
 
+    /// Withdraws inputs whose submitter's authority no longer holds, releasing the reservation they were taken for.
+    func withdrawForAuthority(conversationID: UUID, runID: UUID, inputs: [PendingInput], reason: PendingInputWithdrawReason) async {
+        if liveRuns[conversationID]?.runID == runID {
+            liveRuns[conversationID] = nil
+        }
+        var record = loadRecord(conversationID)
+        if record.inFlight?.runId == runID {
+            record.inFlight = nil
+        }
+        let ids = Set(inputs.map(\.inputId))
+        record.inputs.removeAll { ids.contains($0.inputId) }
+        for index in record.inputs.indices where record.inputs[index].deliveringToRunId == runID {
+            record.inputs[index].deliveringToRunId = nil
+        }
+        saveRecord(record)
+        for input in inputs {
+            await publish(InputQueueEvent(kind: .withdrawn, conversationID: conversationID, input: input, withdrawReason: reason))
+        }
+    }
+
     func withdraw(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
         var record = loadRecord(conversationID)
         guard let index = record.inputs.firstIndex(where: { $0.inputId == inputID }) else {
@@ -570,7 +776,7 @@ actor InputAdmissionCoordinator {
         guard requester.principal == input.submitter.principal || requester.isOwner else {
             throw InputAdmissionError.withdrawForbidden(inputID: inputID)
         }
-        guard input.state != .pinned else {
+        guard input.state != .pinned, input.deliveringToRunId == nil else {
             throw InputAdmissionError.inputPinned(inputID: inputID)
         }
         record.inputs.remove(at: index)
@@ -667,7 +873,8 @@ actor InputAdmissionCoordinator {
             runOptions: delivery == .followup ? request.runOptions : nil,
             turnProvenance: request.turnProvenance,
             idempotencyKey: request.idempotencyKey,
-            acceptedAt: now()
+            acceptedAt: now(),
+            resumeScope: request.resumeScope
         )
     }
 
@@ -758,11 +965,13 @@ actor InputAdmissionCoordinator {
     }
 
     private static func isDeliverableSteer(_ input: PendingInput, runID: UUID) -> Bool {
-        input.delivery == .steer && input.targetRunId == runID && (input.state == .queued || input.state == .pinned)
+        input.delivery == .steer && input.targetRunId == runID && input.deliveringToRunId == nil
+            && (input.state == .queued || input.state == .pinned)
     }
 
     /// Held inputs drain first, then steers (delivered at the next boundary), then followups, each in stored order.
     static func deliveryOrder(_ inputs: [PendingInput]) -> [PendingInput] {
+        let inputs = inputs.filter { $0.deliveringToRunId == nil }
         let held = inputs.filter { $0.state == .held }
         let steers = inputs.filter { $0.state != .held && $0.delivery == .steer }
         let followups = inputs.filter { $0.state != .held && $0.delivery == .followup }

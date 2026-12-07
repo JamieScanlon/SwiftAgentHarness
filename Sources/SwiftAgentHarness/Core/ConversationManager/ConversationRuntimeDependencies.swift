@@ -46,6 +46,8 @@ struct ConversationRuntimeDependencies {
     let turnModelSelector: ModelPoolTurnSelector?
     /// Admission, the pending-input queue, and end-of-run dispositions for every conversation in the session.
     let inputAdmission: InputAdmissionCoordinator
+    /// This process's lifetime, the shutdown fence, and the policy and authority check restart recovery uses.
+    let restartRecovery: RestartRecoveryEnvironment
     let logger: Logger?
 
     init(
@@ -77,6 +79,7 @@ struct ConversationRuntimeDependencies {
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil,
         inputAdmission: InputAdmissionCoordinator = InputAdmissionCoordinator(),
+        restartRecovery: RestartRecoveryEnvironment = RestartRecoveryEnvironment(),
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
@@ -107,6 +110,7 @@ struct ConversationRuntimeDependencies {
         self.decisionConsumers = decisionConsumers
         self.turnModelSelector = turnModelSelector
         self.inputAdmission = inputAdmission
+        self.restartRecovery = restartRecovery
         self.logger = logger
     }
 }

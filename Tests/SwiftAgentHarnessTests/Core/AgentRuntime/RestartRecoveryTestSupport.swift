@@ -1,0 +1,185 @@
+import EasyJSON
+import Foundation
+import SwiftAgentKit
+import SwiftData
+import Testing
+@testable import SwiftAgentHarness
+
+/// Answers each user turn through the message tool. While `crashing`, a turn whose text contains `work` never
+/// returns, standing in for a process that dies mid-run; a turn containing `hold` waits for `release()`.
+actor RestartScriptedLLM: LLMProtocol {
+    private let crashing: Bool
+    private var released = false
+    private(set) var isInModelCall = false
+    private(set) var answeredUserTexts: [String] = []
+    private(set) var requestCount = 0
+
+    init(crashing: Bool = false) {
+        self.crashing = crashing
+    }
+
+    nonisolated var currentState: LLMRuntimeState { .idle(.ready) }
+    nonisolated var stateUpdates: AsyncStream<LLMRuntimeState> { AsyncStream { $0.finish() } }
+    nonisolated func getModelName() -> String { "restart-model" }
+    nonisolated func getCapabilities() -> [LLMCapability] { [.completion, .tools] }
+
+    func release() { released = true }
+
+    func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+        _ = config
+        requestCount += 1
+        guard let last = messages.last(where: { $0.role == .user }) else {
+            return MessageOutputTestSupport.emptyTurnStopLLMResponse()
+        }
+        if crashing, last.content.contains("work") {
+            isInModelCall = true
+            try await Task.sleep(for: .seconds(3600))
+        }
+        if last.content.contains("hold") {
+            isInModelCall = true
+            defer { isInModelCall = false }
+            while !released {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }
+        answeredUserTexts.append(last.content)
+        return MessageOutputTestSupport.messageToolLLMResponse(text: "answer: \(last.content)")
+    }
+
+    nonisolated func stream(
+        _ messages: [Message],
+        config: LLMRequestConfig
+    ) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        scriptedCompleteStream { try await self.send(messages, config: config) }
+    }
+
+    func generateImage(_ config: ImageGenerationRequestConfig) async throws -> ImageGenerationResponse {
+        _ = config
+        throw LLMError.unsupportedCapability(.imageGeneration)
+    }
+}
+
+/// A durable store shared by successive "processes": each `boot` is a new harness host over the same catalog and
+/// transcripts, as after a restart. A previous host that is never shut down stands in for a crashed process.
+final class RestartRecoveryStore: Sendable {
+    let persistence = InMemoryHarnessSessionPersistence()
+    let container: ModelContainerBox
+
+    init() throws {
+        container = ModelContainerBox(try section6Container())
+    }
+
+    func boot(
+        llm: RestartScriptedLLM = RestartScriptedLLM(),
+        policy: RestartRecoveryPolicy? = nil,
+        authority: (any RequesterAuthorityChecking)? = nil,
+        metadata: JSON? = nil,
+        createConversation: Bool = false
+    ) async throws -> RestartHost {
+        let host = HarnessRuntimeSession(
+            container: container.container,
+            llmFactory: ScriptedLLMFactory(llm: llm),
+            harnessSessionPersistenceOverride: persistence
+        )
+        let publisher = Section6ConversationEventCapture()
+        await host.setConversationTopicPublisher(publisher)
+        if let policy {
+            await host.setRestartRecoveryPolicy(policy)
+        }
+        if let authority {
+            await host.setRequesterAuthorityChecker(authority)
+        }
+        try await host.resetConversationsFromCatalog(availableModels: [section6Model()])
+        if createConversation {
+            _ = try await host.createConversation(
+                with: section6Model(),
+                userSystemPrompt: "restart-recovery",
+                topic: nil,
+                description: nil,
+                metadata: metadata,
+                interactionMode: .chat
+            )
+        }
+        return RestartHost(
+            host: host,
+            runtime: await host.services.agentRuntimeSessionService,
+            llm: llm,
+            publisher: publisher
+        )
+    }
+}
+
+/// `ModelContainer` is not `Sendable`; the store only hands it to hosts it builds.
+final class ModelContainerBox: @unchecked Sendable {
+    // Immutable after init and only passed by reference to the hosts the store boots, one at a time per test.
+    let container: ModelContainer
+    init(_ container: ModelContainer) { self.container = container }
+}
+
+struct RestartHost {
+    let host: HarnessRuntimeSession
+    let runtime: AgentRuntimeSessionService
+    let llm: RestartScriptedLLM
+    let publisher: Section6ConversationEventCapture
+
+    func conversationID() async throws -> UUID {
+        if let current = await host.currentConversationID { return current }
+        let infos = await host.services.agentRuntimeSessionService.deps.persistenceDomain.listConversationInfo()
+        return try #require(infos.first?.id)
+    }
+
+    @discardableResult
+    func append(
+        _ text: String,
+        conversationID: UUID,
+        from submitter: InputSubmitter = InputAdmissionHost.submitter("account-alice"),
+        idempotencyKey: String? = nil,
+        originSurface: String = InteractiveSurfaceID.rest
+    ) async throws -> AppendInputOutcome {
+        let outcome = try await runtime.appendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: text,
+                submitter: submitter,
+                idempotencyKey: idempotencyKey,
+                bodyDigest: text,
+                configuration: AgentRuntimeTurnConfiguration(originSurface: originSurface)
+            )
+        )
+        if let stream = outcome.stream {
+            Task { for await _ in stream.partialContent {} }
+        }
+        return outcome
+    }
+
+    func admissionRecord(_ conversationID: UUID) async -> PendingInputQueueRecord? {
+        let store = await runtime.deps.persistenceDomain.pendingInputQueueStore()
+        return try? store.load(conversationID: conversationID)
+    }
+
+    func runs(_ conversationID: UUID) async -> [ConversationRunInfo] {
+        await runtime.listRunsForAPI(conversationID: conversationID, filter: ConversationRunListFilter(limit: 20)).runs
+    }
+
+    func transcriptMarkers(_ conversationID: UUID) async -> [RunLifecycleTranscriptMarkerPayload] {
+        let entries = (try? await runtime.deps.persistenceDomain.readTranscriptEntries(conversationID: conversationID, request: .full)) ?? []
+        return entries.sorted { $0.sequence < $1.sequence }.compactMap { entry in
+            guard entry.type == .custom else { return nil }
+            return try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON)
+        }
+    }
+
+    func awaitModelCall(timeoutMS: Int = 10_000) async {
+        await waitUntil(timeoutMS: timeoutMS) { await llm.isInModelCall }
+    }
+
+    func awaitIdle(_ conversationID: UUID, timeoutMS: Int = 10_000) async {
+        await waitUntil(timeoutMS: timeoutMS) {
+            await runtime.inFlightRunID(conversationID: conversationID) == nil
+        }
+    }
+
+    func lifecycleEvents(_ conversationID: UUID, _ name: RuntimeLifecycleEventName) async -> [RuntimeLifecycleEventPayload] {
+        await publisher.runtimeLifecycleEvents(for: conversationID).filter { $0.name == name }
+    }
+}

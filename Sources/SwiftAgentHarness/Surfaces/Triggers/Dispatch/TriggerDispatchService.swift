@@ -15,6 +15,60 @@ protocol TriggerRuntimeDispatching: Sendable {
         originSenderID: String?,
         originSenderIsOwner: Bool?
     ) async throws
+
+    /// Dispatches with the request id derived from the trigger's own identity, so a redelivered fire replays
+    /// instead of starting a second run.
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?
+    ) async throws
+}
+
+extension TriggerRuntimeDispatching {
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?
+    ) async throws {
+        try await dispatchTriggerMessage(
+            conversationID: conversationID,
+            text: text,
+            systemReminder: systemReminder,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner
+        )
+    }
+}
+
+extension HarnessTrigger {
+    /// The request id a trigger's input is admitted under: the source's own identity for the event (platform
+    /// message id, delivery id, or task id plus scheduled fire time), so a redelivery or catch-up refire
+    /// of the same event replays.
+    var derivedRequestID: String {
+        "trigger:\(source.rawValue):\(id)"
+    }
 }
 
 struct TriggerDispatchService: Sendable {
@@ -117,7 +171,8 @@ struct TriggerDispatchService: Sendable {
                 enableAgents: resolved.enableAgents,
                 originSurface: resolved.sourceMetadata["channel"] ?? resolved.source.rawValue,
                 originSenderID: resolved.sourceMetadata["senderId"] ?? resolved.initiator.id,
-                originSenderIsOwner: Self.senderIsOwner(for: resolved)
+                originSenderIsOwner: Self.senderIsOwner(for: resolved),
+                requestID: resolved.derivedRequestID
             )
             // Only isolated runs are billed by conversation. A threaded fire shares the user's
             // conversation with their own turns, so charging it would bill their typing to their

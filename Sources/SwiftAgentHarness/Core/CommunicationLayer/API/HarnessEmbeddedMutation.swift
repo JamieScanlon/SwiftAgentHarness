@@ -27,6 +27,7 @@ enum HarnessEmbeddedMutation {
         originSurface: String?,
         originSenderID: String?,
         originSenderIsOwner: Bool? = nil,
+        requestID: String? = nil,
         session: EmbeddedHarnessAPISession = EmbeddedHarnessAPISession(),
         fallbackRuntime: (any APILayerChatRuntimeManaging)? = nil
     ) async throws {
@@ -62,7 +63,8 @@ enum HarnessEmbeddedMutation {
                 originSurface: originSurface,
                 originSenderID: originSenderID,
                 originSenderIsNonOwner: senderIsNonOwner,
-                inputOrigin: InputOrigin.forTriggerDispatch(originSurface: originSurface)
+                inputOrigin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
+                idempotencyKey: requestID
             )
         )
             return
@@ -79,8 +81,11 @@ enum HarnessEmbeddedMutation {
                     principal: APIInputAdmissionHTTP.principal(originSenderID: originSenderID),
                     inputTrustRaw: sanitizedTrust,
                     senderIsOwner: originSenderIsOwner,
-                    origin: InputOrigin.forTriggerDispatch(originSurface: originSurface)
+                    origin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
+                    authSource: InputAuthSource(kind: .trigger, ref: originSurface ?? "trigger")
                 ),
+                idempotencyKey: requestID,
+                bodyDigest: requestID,
                 configuration: AgentRuntimeTurnConfiguration(
                     enableTools: enableTools,
                     enableAgents: enableAgents,

@@ -27,17 +27,22 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
     var inputs: [PendingInput]
     var idempotency: [PendingInputIdempotencyRecord]
     var runChains: [PendingInputRunChain]
+    /// The open run's private recovery record. Kept in the same catalog value as the queue and the request ids,
+    /// so a followup start (queue entry, in-flight record, request id) commits in one write.
+    var inFlight: InFlightRunRecord?
 
     init(
         conversationId: UUID,
         inputs: [PendingInput] = [],
         idempotency: [PendingInputIdempotencyRecord] = [],
-        runChains: [PendingInputRunChain] = []
+        runChains: [PendingInputRunChain] = [],
+        inFlight: InFlightRunRecord? = nil
     ) {
         self.conversationId = conversationId
         self.inputs = inputs
         self.idempotency = idempotency
         self.runChains = runChains
+        self.inFlight = inFlight
     }
 
     init(from decoder: any Decoder) throws {
@@ -46,9 +51,10 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         inputs = try c.decodeIfPresent([PendingInput].self, forKey: .inputs) ?? []
         idempotency = try c.decodeIfPresent([PendingInputIdempotencyRecord].self, forKey: .idempotency) ?? []
         runChains = try c.decodeIfPresent([PendingInputRunChain].self, forKey: .runChains) ?? []
+        inFlight = try c.decodeIfPresent(InFlightRunRecord.self, forKey: .inFlight)
     }
 
-    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty }
+    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty && inFlight == nil }
 
     mutating func rememberRunChain(_ chain: PendingInputRunChain) {
         runChains.removeAll { $0.runId == chain.runId }

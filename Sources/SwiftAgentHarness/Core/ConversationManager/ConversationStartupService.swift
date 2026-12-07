@@ -112,6 +112,7 @@ public actor ConversationStartupService: StartupServicing {
         }
         try await deps.persistenceDomain.resetConversationsFromCatalog(availableModels: availableModels)
         await deps.inputAdmission.installStore(await deps.persistenceDomain.pendingInputQueueStore())
+        await deps.restartRecovery.lifetimes.open(store: await deps.persistenceDomain.processLifetimeStore())
         await durablyRepairOrphanedRunsAfterReset()
         await installedSpawn.rebuildSubAgentLifecycleFromPersistedConversations()
         var projectedByConversationID: [UUID: [Message]] = [:]
@@ -249,6 +250,8 @@ public actor ConversationStartupService: StartupServicing {
     private func durablyRepairOrphanedRunsAfterReset() async {
         let infos = await deps.persistenceDomain.listConversationInfo()
         for info in infos {
+            let scan = await deps.persistenceDomain.transcriptRecoveryScan(conversationID: info.id)
+            _ = await deps.inputAdmission.reconcileWithTranscript(conversationID: info.id, scan: scan)
             // Queued input survived in the catalog; nothing starts on its own after a restart.
             await deps.inputAdmission.hold(conversationID: info.id, reason: PendingInputHeldReason.restart)
             let lifecycle = await orchestrationCore.currentLifecycleSnapshot(for: info.id)

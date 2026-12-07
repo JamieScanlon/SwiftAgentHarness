@@ -30,8 +30,23 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     var id: UUID?
     /// `run_continued`: the run being resumed.
     var continuesRunId: UUID?
-    /// `run_continued`: the principal that sent the `continue`.
+    /// `run_continued`: the principal that sent the `continue`, or `harness` for a restart continuation.
     var requestedBy: String?
+    /// `run_continued`: `request` or `restart`. `run_orphaned`: `crash` or `shutdown`.
+    var cause: String?
+    /// `run_continued` with cause `restart`: the requester principal the continuation acts for.
+    var actingAs: String?
+    /// `run_orphaned`: when the interrupted run was last known to be alive.
+    var lastSeenAt: Date?
+    /// `run_orphaned`: when restart recovery handled it.
+    var recoveredAt: Date?
+    /// `run_orphaned`: what restart recovery did with it.
+    var recovery: OrphanedRunRecovery?
+
+    struct OrphanedRunRecovery: Codable, Sendable, Equatable {
+        var action: RunRecoveryAction
+        var reason: String?
+    }
 
     init(
         kind: RunLifecycleTranscriptMarkerKind,
@@ -69,6 +84,46 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         payload.id = id
         payload.continuesRunId = continuesRunId
         payload.requestedBy = requestedBy
+        return payload
+    }
+
+    /// The opening entry of a run restart recovery started to resume an interrupted one.
+    static func restartContinued(
+        runId: UUID,
+        continuesRunId: UUID,
+        actingAs: String,
+        id: UUID = UUID(),
+        createdAt: Date = Date()
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = continued(runId: runId, continuesRunId: continuesRunId, requestedBy: harnessRequester, id: id, createdAt: createdAt)
+        payload.cause = RunContinueCause.restart.rawValue
+        payload.actingAs = actingAs
+        return payload
+    }
+
+    /// The `requestedBy` of a continuation the harness sent itself.
+    static let harnessRequester = "harness"
+
+    /// Closes a run its process lifetime ended under, recording what restart recovery did with it.
+    static func orphaned(
+        runId: UUID,
+        cause: RunInterruptionCause,
+        lastSeenAt: Date,
+        recoveredAt: Date,
+        action: RunRecoveryAction,
+        reason: String?
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(
+            kind: .run_orphaned,
+            runId: runId,
+            reason: cause == .crash ? "process_crash" : "process_shutdown",
+            createdAt: recoveredAt,
+            terminalReason: ConversationRunTerminalReason(category: .failure, detail: cause == .crash ? "process_crash" : "process_shutdown")
+        )
+        payload.cause = cause.rawValue
+        payload.lastSeenAt = lastSeenAt
+        payload.recoveredAt = recoveredAt
+        payload.recovery = OrphanedRunRecovery(action: action, reason: reason)
         return payload
     }
 

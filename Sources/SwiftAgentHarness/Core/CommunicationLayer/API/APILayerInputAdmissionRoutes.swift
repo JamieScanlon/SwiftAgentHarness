@@ -57,6 +57,10 @@ struct WithdrawPendingInputResponse: Codable, Sendable, Equatable {
     var disposition: String
 }
 
+private extension String {
+    var nilIfEmptyRequestID: String? { isEmpty ? nil : self }
+}
+
 /// HTTP mapping for input admission: principal and origin resolution, idempotency, errors, and the `/inputs` routes.
 enum APIInputAdmissionHTTP {
     static let idempotencyKeyHeader = "Idempotency-Key"
@@ -128,6 +132,58 @@ enum APIInputAdmissionHTTP {
         return raw
     }
 
+    /// The request id from the `Idempotency-Key` header or the body's `requestId`. Both present and different is
+    /// `400 RequestIdMismatch`.
+    static func requestID(headers: HTTPHeaders, bodyRequestID: String?) throws -> String? {
+        let header = idempotencyKey(from: headers)
+        let body = bodyRequestID?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmptyRequestID
+        if let header, let body, header != body {
+            throw InputAdmissionError.requestIdMismatch
+        }
+        return header ?? body
+    }
+
+    /// The grant an HTTP input arrived under: the authenticated account's session, the channel binding that mapped a
+    /// channel sender, the trigger for a trigger fire, or the embedded host for an unauthenticated loopback caller.
+    static func authSource(originSenderID: String?, originSurface: String?, origin: InputOrigin) -> InputAuthSource {
+        if let account = APISessionContext.authenticatedOwnerAccountID {
+            return InputAuthSource(kind: .session, ref: account.uuidString.lowercased())
+        }
+        if origin == .trigger {
+            return InputAuthSource(kind: .trigger, ref: originSurface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown")
+        }
+        if let sender = originSenderID?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty, sender != "*" {
+            let surface = originSurface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "channel"
+            return InputAuthSource(kind: .channelBinding, ref: "\(surface):\(sender)")
+        }
+        return .embeddedHost
+    }
+
+    /// Digest of what the request asks for, compared when a request id repeats. The body's own `requestId` is left
+    /// out so the header and body spellings of the same request match.
+    static func bodyDigest(_ request: ChatRequest, requestID: String?) -> String {
+        let canonical = ChatRequest(
+            conversationID: request.conversationID,
+            message: request.message,
+            imageNames: request.imageNames,
+            includeTools: request.includeTools,
+            includeAgents: request.includeAgents,
+            expectedPreviousTailHarnessMessageID: request.expectedPreviousTailHarnessMessageID,
+            inputTrust: request.inputTrust,
+            originSurface: request.originSurface,
+            originSenderID: request.originSenderID,
+            originSenderIsNonOwner: request.originSenderIsNonOwner,
+            kind: request.kind,
+            delivery: request.delivery,
+            runOptions: request.runOptions,
+            inputOrigin: request.inputOrigin
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(canonical)) ?? Data()
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     static func bodyDigest(_ body: ByteBuffer?) -> String {
         let bytes = body.map { Data($0.readableBytesView) } ?? Data()
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -181,8 +237,14 @@ enum APIInputAdmissionHTTP {
         case let .inputBlocked(guardrailIDs):
             body.guardrailIds = guardrailIDs
             status = .unprocessableEntity
-        case .invalidRequest:
+        case .invalidRequest, .requestIdMismatch:
             status = .badRequest
+        case .requesterNotAuthorized:
+            status = .forbidden
+        case let .shuttingDown(retryAfterSeconds):
+            var headers = HTTPHeaders()
+            headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
+            return json(.serviceUnavailable, body, extraHeaders: headers)
         case let .runPreconditionFailed(currentRunID):
             return APILayer.preconditionFailedResponse(
                 currentETag: APILayer.runETag(runID: currentRunID),
@@ -208,6 +270,9 @@ enum APIInputAdmissionHTTP {
         case .conversationNotActive(let lifecycle): "Conversation is \(lifecycle.rawValue)."
         case .runPreconditionFailed: "The asserted run is not the one in flight."
         case .inputBlocked(let ids): GuardrailDecisionBattery.blockedInboundReply(ids)
+        case .shuttingDown: "The process is shutting down. Retry with the same request id."
+        case .requesterNotAuthorized(let reason): "The run chain's original requester is no longer authorized (\(reason))."
+        case .requestIdMismatch: "The Idempotency-Key header and the requestId field differ."
         }
     }
 

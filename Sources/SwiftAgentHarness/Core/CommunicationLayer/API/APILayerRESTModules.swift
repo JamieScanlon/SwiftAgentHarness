@@ -2297,12 +2297,29 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             originSenderID: chatRequest.originSenderID,
             originSenderIsOwner: senderIsOwner
         )
+        let origin = APIInputAdmissionHTTP.origin(requested: chatRequest.inputOrigin, inputTrustRaw: inputTrustRaw)
         let submitter = InputSubmitter(
             principal: APIInputAdmissionHTTP.principal(originSenderID: chatRequest.originSenderID),
             inputTrustRaw: inputTrustRaw,
             senderIsOwner: senderIsOwner,
-            origin: APIInputAdmissionHTTP.origin(requested: chatRequest.inputOrigin, inputTrustRaw: inputTrustRaw)
+            origin: origin,
+            authSource: APIInputAdmissionHTTP.authSource(
+                originSenderID: chatRequest.originSenderID,
+                originSurface: chatRequest.originSurface,
+                origin: origin
+            )
         )
+        let requestID: String?
+        do {
+            requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: chatRequest.requestId)
+        } catch {
+            return APIInputAdmissionHTTP.errorResponse(
+                for: error,
+                conversationID: routingConversationID,
+                resourceURL: resourceURL,
+                ifMatch: ifMatch
+            ) ?? APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
+        }
         let command = AppendInputCommand(
             conversationID: routingConversationID,
             kind: kind,
@@ -2312,8 +2329,8 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             delivery: chatRequest.delivery,
             runOptions: chatRequest.runOptions?.pendingInputRunOptions,
             submitter: submitter,
-            idempotencyKey: APIInputAdmissionHTTP.idempotencyKey(from: req.headers),
-            bodyDigest: APIInputAdmissionHTTP.bodyDigest(req.body.data),
+            idempotencyKey: requestID,
+            bodyDigest: APIInputAdmissionHTTP.bodyDigest(chatRequest, requestID: requestID),
             configuration: configuration,
             expectedRunID: expectedRunID
         )

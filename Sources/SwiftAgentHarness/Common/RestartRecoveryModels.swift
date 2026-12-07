@@ -1,0 +1,302 @@
+import EasyJSON
+import Foundation
+
+/// The grant a request arrived under. A handle, never a secret.
+public struct InputAuthSource: Codable, Sendable, Equatable, Hashable {
+    public enum Kind: String, Codable, Sendable, Equatable, Hashable {
+        case session
+        case apiKey = "api-key"
+        case channelBinding = "channel-binding"
+        case trigger
+        case delegation
+        case embedded
+    }
+
+    public var kind: Kind
+    /// API key id, account id, channel binding id, trigger id; for a delegation, the parent conversation id.
+    public var ref: String
+
+    public init(kind: Kind, ref: String) {
+        self.kind = kind
+        self.ref = ref
+    }
+
+    public static let embeddedHost = InputAuthSource(kind: .embedded, ref: "host")
+}
+
+/// Whose authority an input carries, captured when it is admitted and checked again before the harness acts on it
+/// with nobody present (a restart continuation, a delayed followup, a wake).
+public struct RequesterCapture: Codable, Sendable, Equatable {
+    public var principal: String
+    /// The trust level the input carried, as the persisted raw trust string. Rank is derived from it plus the verdict.
+    public var trustLevel: String?
+    /// `interactive`, `channel:<kind>`, `trigger:<source>`, `delegate`, or `embedded`.
+    public var originSurface: String
+    public var authSource: InputAuthSource
+    /// The tool-policy sender verdict at admission. Never copied forward: it is resolved again at resume.
+    public var ownerVerdict: Bool?
+    /// The admission origin class, kept so a re-checked capture keeps its steering and listing class.
+    public var origin: InputOrigin
+
+    public init(
+        principal: String,
+        trustLevel: String?,
+        originSurface: String,
+        authSource: InputAuthSource,
+        ownerVerdict: Bool?,
+        origin: InputOrigin
+    ) {
+        self.principal = principal
+        self.trustLevel = trustLevel
+        self.originSurface = originSurface
+        self.authSource = authSource
+        self.ownerVerdict = ownerVerdict
+        self.origin = origin
+    }
+
+    /// Captures a submitter. A submitter that names no grant is the embedded host's own caller.
+    public init(submitter: InputSubmitter, originSurface: String? = nil) {
+        self.init(
+            principal: submitter.principal,
+            trustLevel: submitter.inputTrustRaw,
+            originSurface: Self.originSurface(origin: submitter.origin, surface: originSurface, authSource: submitter.authSource),
+            authSource: submitter.authSource ?? .embeddedHost,
+            ownerVerdict: submitter.senderIsOwner,
+            origin: submitter.origin
+        )
+    }
+
+    /// The capture as a submitter, with `ownerVerdict` replaced by a re-resolved one when given.
+    public func submitter(ownerVerdict resolved: Bool?? = .none) -> InputSubmitter {
+        let verdict: Bool? = switch resolved {
+        case .none: ownerVerdict
+        case .some(let value): value
+        }
+        return InputSubmitter(
+            principal: principal,
+            inputTrustRaw: trustLevel,
+            senderIsOwner: verdict,
+            origin: origin,
+            authSource: authSource
+        )
+    }
+
+    /// Whether this chain belongs to a trigger: its fire is retried by the trigger, never continued as a resume.
+    public var isTriggerChain: Bool {
+        origin == .trigger || authSource.kind == .trigger
+    }
+
+    public var isDelegation: Bool {
+        authSource.kind == .delegation
+    }
+
+    private static func originSurface(origin: InputOrigin, surface: String?, authSource: InputAuthSource?) -> String {
+        if authSource?.kind == .delegation { return "delegate" }
+        switch origin {
+        case .trigger:
+            return "trigger:\(surface?.nilIfBlank ?? "unknown")"
+        case .channel:
+            return "channel:\(surface?.nilIfBlank ?? "unknown")"
+        case .interactive:
+            return authSource?.kind == .embedded || authSource == nil ? "embedded" : "interactive"
+        }
+    }
+}
+
+private extension String {
+    var nilIfBlank: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// How a run was opened.
+public enum InFlightRunOpening: String, Codable, Sendable, Equatable {
+    case input
+    case `continue`
+}
+
+/// Why a `continue` opened a run.
+public enum RunContinueCause: String, Codable, Sendable, Equatable {
+    /// A caller sent it.
+    case request
+    /// Restart recovery sent it.
+    case restart
+}
+
+/// The open run's private recovery state on the conversation's catalog record. Never in `rawEvents`.
+public struct InFlightRunRecord: Codable, Sendable, Equatable {
+    public struct Shutdown: Codable, Sendable, Equatable {
+        public var at: Date
+        public init(at: Date) { self.at = at }
+    }
+
+    public var runId: UUID
+    /// The queue entry (or direct-start input) that opened it. Recovery checks it against `rawEvents`.
+    public var inputId: UUID?
+    /// The process lifetime that opened, last resumed, or last woke the run.
+    public var processEpoch: String
+    /// `nil` for a run opened by a path that recorded no capture; restart recovery refuses those.
+    public var requester: RequesterCapture?
+    public var openedBy: InFlightRunOpening
+    public var continueCause: RunContinueCause?
+    public var continuesRunId: UUID?
+    /// The operator token in force when the run opened.
+    public var resumeScope: String?
+    /// Set by a graceful shutdown; informational. Whether the lifetime closed decides crash vs graceful.
+    public var shutdown: Shutdown?
+    public var openedAt: Date
+    /// While restart recovery is deferred because the requester's authority could not be checked.
+    public var deferral: RecoveryDeferral?
+    /// Run options the run opened with, which a restart continuation inherits.
+    public var runOptions: PendingInputRunOptions?
+    /// Provenance a restart continuation runs under.
+    public var turnProvenance: PendingInputTurnProvenance?
+
+    public init(
+        runId: UUID,
+        inputId: UUID? = nil,
+        processEpoch: String,
+        requester: RequesterCapture?,
+        openedBy: InFlightRunOpening,
+        continueCause: RunContinueCause? = nil,
+        continuesRunId: UUID? = nil,
+        resumeScope: String? = nil,
+        shutdown: Shutdown? = nil,
+        openedAt: Date = Date(),
+        deferral: RecoveryDeferral? = nil,
+        runOptions: PendingInputRunOptions? = nil,
+        turnProvenance: PendingInputTurnProvenance? = nil
+    ) {
+        self.runId = runId
+        self.inputId = inputId
+        self.processEpoch = processEpoch
+        self.requester = requester
+        self.openedBy = openedBy
+        self.continueCause = continueCause
+        self.continuesRunId = continuesRunId
+        self.resumeScope = resumeScope
+        self.shutdown = shutdown
+        self.openedAt = openedAt
+        self.deferral = deferral
+        self.runOptions = runOptions
+        self.turnProvenance = turnProvenance
+    }
+}
+
+/// A restart recovery waiting for the requester's authority service to answer.
+public struct RecoveryDeferral: Codable, Sendable, Equatable {
+    public var reason: String
+    public var since: Date
+    public var nextAttemptAt: Date
+    public var attempts: Int
+
+    public init(reason: String, since: Date, nextAttemptAt: Date, attempts: Int) {
+        self.reason = reason
+        self.since = since
+        self.nextAttemptAt = nextAttemptAt
+        self.attempts = attempts
+    }
+}
+
+/// What restart recovery did with an interrupted run.
+public enum RunRecoveryAction: String, Codable, Sendable, Equatable, CaseIterable {
+    case continued
+    case refused
+    case manual
+    case triggerPolicy = "trigger-policy"
+    case scopeChanged = "scope-changed"
+    case restartLimit = "restart-limit"
+}
+
+/// Why a process lifetime ended while a run was in flight.
+public enum RunInterruptionCause: String, Codable, Sendable, Equatable {
+    case crash
+    case shutdown
+}
+
+/// `Run.recovery`: what restart recovery did, or that it is deferred.
+public struct ConversationRunRecovery: Codable, Sendable, Equatable {
+    public var action: RunRecoveryAction?
+    /// `deferred` while the requester's authority could not be checked yet; absent once decided.
+    public var status: String?
+    public var reason: String?
+    public var continuedRunId: UUID?
+    public var nextAttemptAt: Date?
+
+    public init(
+        action: RunRecoveryAction? = nil,
+        status: String? = nil,
+        reason: String? = nil,
+        continuedRunId: UUID? = nil,
+        nextAttemptAt: Date? = nil
+    ) {
+        self.action = action
+        self.status = status
+        self.reason = reason
+        self.continuedRunId = continuedRunId
+        self.nextAttemptAt = nextAttemptAt
+    }
+
+    public static func deferred(_ deferral: RecoveryDeferral) -> ConversationRunRecovery {
+        ConversationRunRecovery(status: "deferred", reason: deferral.reason, nextAttemptAt: deferral.nextAttemptAt)
+    }
+}
+
+/// Per-conversation restart recovery policy, read from conversation metadata key `restartRecovery` over the host's
+/// defaults.
+public struct RestartRecoveryPolicy: Codable, Sendable, Equatable {
+    public static let metadataKey = "restartRecovery"
+    public static let defaultRestartLimit = 5
+    public static let defaultAuthorityRetryWindow: TimeInterval = 10 * 60
+
+    public var autoContinue: Bool
+    public var restartLimit: Int
+    public var authorityRetryWindow: TimeInterval
+    /// The operator token in force. A run or queue entry stored under a different token is not resumed.
+    public var resumeScope: String?
+
+    public init(
+        autoContinue: Bool = true,
+        restartLimit: Int = RestartRecoveryPolicy.defaultRestartLimit,
+        authorityRetryWindow: TimeInterval = RestartRecoveryPolicy.defaultAuthorityRetryWindow,
+        resumeScope: String? = nil
+    ) {
+        self.autoContinue = autoContinue
+        self.restartLimit = max(1, restartLimit)
+        self.authorityRetryWindow = max(0, authorityRetryWindow)
+        self.resumeScope = resumeScope
+    }
+
+    /// Conversation metadata overrides `base` field by field. The resume scope is the host's alone.
+    public static func resolve(metadata: JSON?, base: RestartRecoveryPolicy = RestartRecoveryPolicy()) -> RestartRecoveryPolicy {
+        var policy = base
+        guard case .object(let root)? = metadata, case .object(let fields)? = root[metadataKey] else {
+            return policy
+        }
+        if case .boolean(let value)? = fields["autoContinue"] {
+            policy.autoContinue = value
+        }
+        switch fields["restartLimit"] {
+        case .integer(let value)?: policy.restartLimit = max(1, value)
+        case .double(let value)?: policy.restartLimit = max(1, Int(value))
+        default: break
+        }
+        switch fields["authorityRetryWindowSeconds"] {
+        case .integer(let value)?: policy.authorityRetryWindow = TimeInterval(max(0, value))
+        case .double(let value)?: policy.authorityRetryWindow = max(0, value)
+        default: break
+        }
+        return policy
+    }
+}
+
+/// The answer to "does this captured authority still hold?".
+public enum RequesterAuthorityVerdict: Sendable, Equatable {
+    /// Continue, acting under `ownerVerdict` as resolved now (`nil` is a definite "no owner claim").
+    case holds(ownerVerdict: Bool?)
+    /// A definite no.
+    case revoked(reason: String)
+    /// The identity service or directory did not answer. Defer, and refuse only when the window runs out.
+    case unavailable(reason: String)
+}

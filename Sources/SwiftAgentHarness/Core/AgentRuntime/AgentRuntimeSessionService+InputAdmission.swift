@@ -76,6 +76,9 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
     // MARK: - appendInput
 
     func appendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        if deps.restartRecovery.isShuttingDown {
+            throw InputAdmissionError.shuttingDown(retryAfterSeconds: RestartRecoveryEnvironment.shutdownRetryAfterSeconds)
+        }
         guard let conversation = await modelConversation(id: command.conversationID) else {
             throw ConversationServiceError.conversationNotFound
         }
@@ -117,7 +120,8 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             policy: InputQueuePolicy.resolve(metadata: conversation.metadata),
             isChannelConversation: TriggerHostConversationMetadata.isChannelTriggerHost(conversation.metadata),
             startTraits: await admissionRunTraits(for: conversation),
-            unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversation.id)
+            unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversation.id),
+            resumeScope: deps.restartRecovery.resumeScope
         )
 
         var decision = try await deps.inputAdmission.admit(request)
@@ -135,9 +139,28 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             throw InputAdmissionError.invalidRequest(reason: "input was not screened")
         case .replay(let body):
             return AppendInputOutcome(response: body)
-        case let .start(inputID, runID):
+        case let .start(inputID, runID, messageID):
             var configuration = command.configuration
             configuration.applyRunOptions(command.runOptions)
+            let response = AppendInputResponseBody(.started(inputID: inputID, runID: runID, messageID: messageID))
+            let durable = DurableRunOpening(
+                inFlight: InFlightRunRecord(
+                    runId: runID,
+                    inputId: inputID,
+                    processEpoch: deps.restartRecovery.epoch,
+                    requester: RequesterCapture(submitter: command.submitter, originSurface: command.configuration.originSurface),
+                    openedBy: .input,
+                    resumeScope: deps.restartRecovery.resumeScope,
+                    openedAt: deps.restartRecovery.now,
+                    runOptions: command.runOptions,
+                    turnProvenance: request.turnProvenance
+                ),
+                request: command.idempotencyKey.map {
+                    RequestIdempotencyBinding(key: $0, principal: command.submitter.principal, bodyDigest: command.bodyDigest ?? "")
+                },
+                response: response,
+                openingMessageID: messageID
+            )
             let stream: ChatStreamResponse
             do {
                 stream = try await sendMessageAndStreamResponse(
@@ -146,7 +169,8 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                     conversationID: conversation.id,
                     configuration: Configuration(runtimeConfiguration: configuration),
                     reservedRunID: runID,
-                    inputMetadata: RunInputMetadata(opening: .input(.start, inputId: inputID))
+                    inputMetadata: RunInputMetadata(opening: .input(.start, inputId: inputID)),
+                    durableOpening: durable
                 )
             } catch {
                 await deps.inputAdmission.abandonReservation(conversationID: conversation.id, runID: runID)
@@ -159,13 +183,6 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 return AppendInputOutcome(response: body, stream: stream)
             }
             let body = AppendInputResponseBody(.started(inputID: inputID, runID: runID, messageID: messageID))
-            await deps.inputAdmission.recordIdempotentResponse(
-                conversationID: conversation.id,
-                principal: command.submitter.principal,
-                key: command.idempotencyKey,
-                bodyDigest: command.bodyDigest,
-                response: body
-            )
             await deps.inputAdmission.noteDelivered(
                 PendingInput(
                     inputId: inputID,
@@ -281,7 +298,14 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
     /// reason instead of dropping the input. Returns the run's stream when it opened one; with `drainStream` it
     /// is consumed here and the caller must not read it.
     @discardableResult
-    func startFollowupRun(conversationID: UUID, start: FollowupRunStart, drainStream: Bool = true) async -> ChatStreamResponse? {
+    func startFollowupRun(
+        conversationID: UUID,
+        start: FollowupRunStart,
+        drainStream: Bool = true,
+        request: RequestIdempotencyBinding? = nil,
+        response: AppendInputResponseBody? = nil,
+        openingMessageID: UUID? = nil
+    ) async -> ChatStreamResponse? {
         guard let head = start.inputs.first else {
             await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
             return nil
@@ -299,6 +323,31 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 holdReason: "conversation_\(conversation.lifecycle.rawValue)"
             )
             return nil
+        }
+        // Being accepted earlier carries no approval forward: the submitter's authority is checked again now.
+        let verdict = await checkRequesterAuthority(head.requester, conversation: conversation)
+        switch verdict {
+        case .revoked(let reason):
+            deps.logger?.info("[InputAdmission] followup withdrawn: submitter authority revoked (\(reason)) conversationID=\(conversationID.uuidString)")
+            await deps.inputAdmission.withdrawForAuthority(
+                conversationID: conversationID,
+                runID: start.runID,
+                inputs: start.inputs,
+                reason: .authorityRevoked
+            )
+            for input in start.inputs { forgetPendingInputImages(inputID: input.inputId) }
+            await startNextFollowupRunIfIdle(conversationID: conversationID)
+            return nil
+        case .unavailable:
+            await deps.inputAdmission.abandonReservation(
+                conversationID: conversationID,
+                runID: start.runID,
+                returning: start.inputs,
+                holdReason: PendingInputHeldReason.authorityUnavailable
+            )
+            return nil
+        case .holds:
+            break
         }
         var metadata = RunInputMetadata(opening: .input(.followup, inputId: head.inputId))
         let additional = start.inputs.dropFirst().map { input in
@@ -318,11 +367,28 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 head.content.text,
                 images: pendingInputImages(for: head),
                 conversationID: conversationID,
-                configuration: Configuration(runtimeConfiguration: Self.turnConfiguration(forQueued: head)),
+                configuration: Configuration(runtimeConfiguration: Self.turnConfiguration(forQueued: head, ownerVerdict: verdict)),
                 reservedRunID: start.runID,
                 additionalUserMessages: additional,
                 inputMetadata: metadata,
-                inboundScreened: true
+                inboundScreened: true,
+                durableOpening: DurableRunOpening(
+                    inFlight: InFlightRunRecord(
+                        runId: start.runID,
+                        inputId: head.inputId,
+                        processEpoch: deps.restartRecovery.epoch,
+                        requester: head.requester,
+                        openedBy: .input,
+                        resumeScope: head.resumeScope ?? deps.restartRecovery.resumeScope,
+                        openedAt: deps.restartRecovery.now,
+                        runOptions: head.runOptions,
+                        turnProvenance: head.turnProvenance
+                    ),
+                    request: request,
+                    response: response,
+                    deliveredInputIDs: start.inputs.map(\.inputId),
+                    openingMessageID: openingMessageID
+                )
             )
         } catch {
             let holdReason = Self.followupHoldReason(for: error)
@@ -342,7 +408,8 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             await deps.inputAdmission.noteDelivered(input, admission: .followup, runID: start.runID)
         }
         guard stream.runID == start.runID else {
-            // A control input answered without opening a run; the queue moves on.
+            // A control input answered without opening a run: it is consumed and the queue moves on.
+            await deps.inputAdmission.confirmDelivered(conversationID: conversationID, inputIDs: start.inputs.map(\.inputId))
             await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
             Self.drain(stream)
             await startNextFollowupRunIfIdle(conversationID: conversationID)
@@ -464,7 +531,8 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         return APILayerImageLoader.loadImages(names: input.content.attachments.map(\.name), logger: logger)
     }
 
-    static func turnConfiguration(forQueued input: PendingInput) -> AgentRuntimeTurnConfiguration {
+    static func turnConfiguration(forQueued input: PendingInput, ownerVerdict: RequesterAuthorityVerdict? = nil) -> AgentRuntimeTurnConfiguration {
+        let senderIsOwner: Bool? = if case .holds(let resolved)? = ownerVerdict { resolved } else { input.submitter.senderIsOwner }
         let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(input.submitter.inputTrustRaw)
         var configuration = MessageOutputTurnConfiguration.forAPISend(
             enableTools: input.turnProvenance.enableTools,
@@ -475,10 +543,60 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             systemReminder: nil,
             originSurface: input.turnProvenance.originSurface,
             originSenderID: input.turnProvenance.originSenderID,
-            originSenderIsOwner: input.submitter.senderIsOwner
+            originSenderIsOwner: senderIsOwner
         )
         configuration.applyRunOptions(input.runOptions)
         return configuration
+    }
+
+    /// Checks a captured requester against current state through the host's authority checker.
+    func checkRequesterAuthority(_ capture: RequesterCapture?, conversation: ModelConversation) async -> RequesterAuthorityVerdict {
+        guard let capture else { return .revoked(reason: "no_requester_capture") }
+        let context = RequesterAuthorityContext(
+            conversationID: conversation.id,
+            ownerAccountID: conversation.ownerAccountID,
+            lifecycle: conversation.lifecycle,
+            parentChainState: capture.isDelegation ? await delegationChainState(parentRef: capture.authSource.ref) : nil
+        )
+        return await deps.restartRecovery.authorityChecker.check(capture, context: context)
+    }
+
+    /// The state of the parent chain a delegated child acts for. The delegation's `ref` is the parent conversation.
+    func delegationChainState(parentRef: String) async -> DelegationChainState? {
+        guard let parentID = UUID(uuidString: parentRef) else { return nil }
+        guard let parent = await modelConversation(id: parentID) else {
+            return .ended(reason: "parent_closed")
+        }
+        guard parent.lifecycle == .active else {
+            return .ended(reason: "parent_\(parent.lifecycle.rawValue)")
+        }
+        if await deps.inputAdmission.inFlightRecord(conversationID: parentID)?.deferral != nil {
+            return .deferred
+        }
+        return .active
+    }
+
+    /// The in-flight record for a run opened without one from admission: its requester is the turn's own provenance.
+    func defaultInFlightRecord(runID: UUID, configuration: Configuration) -> InFlightRunRecord {
+        let turn = AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
+        var submitter = InputSubmitter.inProcess(configuration: turn)
+        if submitter.origin == .trigger {
+            submitter.authSource = InputAuthSource(kind: .trigger, ref: turn.originSurface ?? "unknown")
+        }
+        return InFlightRunRecord(
+            runId: runID,
+            processEpoch: deps.restartRecovery.epoch,
+            requester: RequesterCapture(submitter: submitter, originSurface: turn.originSurface),
+            openedBy: .input,
+            resumeScope: deps.restartRecovery.resumeScope,
+            openedAt: deps.restartRecovery.now,
+            turnProvenance: PendingInputTurnProvenance(
+                originSurface: turn.originSurface,
+                originSenderID: turn.originSenderID,
+                enableTools: turn.enableTools,
+                enableAgents: turn.enableAgents
+            )
+        )
     }
 
     static func fallbackTerminalCategory(_ state: AgentRuntimeTerminalState) -> ConversationRunTerminalCategory {

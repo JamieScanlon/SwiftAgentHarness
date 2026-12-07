@@ -187,7 +187,8 @@ public actor AgentRuntimeSessionService {
         reservedRunID: UUID? = nil,
         additionalUserMessages: [Message] = [],
         inputMetadata: RunInputMetadata = RunInputMetadata(),
-        inboundScreened: Bool = false
+        inboundScreened: Bool = false,
+        durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         guard let conv = await modelConversation(id: conversationID) else {
             throw ConversationServiceError.conversationNotFound
@@ -201,7 +202,8 @@ public actor AgentRuntimeSessionService {
             reservedRunID: reservedRunID,
             additionalUserMessages: additionalUserMessages,
             inputMetadata: inputMetadata,
-            inboundScreened: inboundScreened
+            inboundScreened: inboundScreened,
+            durableOpening: durableOpening
         )
     }
 
@@ -214,7 +216,8 @@ public actor AgentRuntimeSessionService {
         reservedRunID: UUID? = nil,
         additionalUserMessages: [Message] = [],
         inputMetadata: RunInputMetadata = RunInputMetadata(),
-        inboundScreened: Bool = false
+        inboundScreened: Bool = false,
+        durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         let conversation = initial
         let logger = deps.logger
@@ -261,15 +264,17 @@ public actor AgentRuntimeSessionService {
         }
 
         let runID = reservedRunID ?? UUID()
+        let openingMessageID = durableOpening?.openingMessageID ?? UUID()
         return try await openRunAndStream(
             conversation: conversation,
             runID: runID,
             configuration: effectiveConfiguration,
             modelSelectionText: effectiveText,
-            shouldTouchCurrentMessagesProjection: shouldTouchCurrentMessagesProjection
+            shouldTouchCurrentMessagesProjection: shouldTouchCurrentMessagesProjection,
+            durableOpening: durableOpening
         ) { resolvedConfiguration in
             let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(resolvedConfiguration.inputTrustRaw)
-            let newMessage = Message(id: UUID(), role: .user, content: effectiveText, images: images, inputTrustRaw: trustRaw)
+            let newMessage = Message(id: openingMessageID, role: .user, content: effectiveText, images: images, inputTrustRaw: trustRaw)
             _ = try await saveMessageToCache(
                 newMessage,
                 for: conversation.id,
@@ -303,6 +308,18 @@ public actor AgentRuntimeSessionService {
         var messageID: UUID
     }
 
+    /// What makes a run's opening durable before anything is acknowledged: the in-flight record (with its
+    /// requester capture), the request id it answers, and the queue entries it delivers. Written to the catalog
+    /// right before the opening entry is appended; the delivered entries leave the queue right after.
+    struct DurableRunOpening: Sendable {
+        var inFlight: InFlightRunRecord
+        var request: RequestIdempotencyBinding?
+        var response: AppendInputResponseBody?
+        var deliveredInputIDs: [UUID] = []
+        /// The id of the opening entry, chosen before it is written so the response can name it.
+        var openingMessageID: UUID?
+    }
+
     /// Opens a run once its input is accepted: takes the run lane and an orchestrator, writes the opening entries,
     /// marks the conversation generating, and starts the generation task. Anything that fails before generation
     /// starts releases the lane and orchestrator.
@@ -312,6 +329,7 @@ public actor AgentRuntimeSessionService {
         configuration effectiveConfiguration: Configuration,
         modelSelectionText: String,
         shouldTouchCurrentMessagesProjection: Bool,
+        durableOpening: DurableRunOpening? = nil,
         writeOpeningEntries: (Configuration) async throws -> RunOpening
     ) async throws -> ChatStreamResponse {
         let sessionLaneKey = await sessionLaneKey(conversationID: conversation.id)
@@ -341,7 +359,26 @@ public actor AgentRuntimeSessionService {
             }
             await invokeTestingPreRunStateSendHook(for: conversation)
 
-            let opening = try await writeOpeningEntries(resolvedConfiguration)
+            let inFlight = durableOpening?.inFlight ?? defaultInFlightRecord(
+                runID: runID,
+                configuration: resolvedConfiguration
+            )
+            await deps.inputAdmission.recordRunOpening(
+                conversationID: sendingConversationID,
+                inFlight: inFlight,
+                request: durableOpening?.request,
+                response: durableOpening?.response
+            )
+            let opening: RunOpening
+            do {
+                opening = try await writeOpeningEntries(resolvedConfiguration)
+            } catch {
+                await deps.inputAdmission.clearRunOpening(conversationID: sendingConversationID, runID: runID)
+                throw error
+            }
+            if let delivered = durableOpening?.deliveredInputIDs, !delivered.isEmpty {
+                await deps.inputAdmission.confirmDelivered(conversationID: sendingConversationID, inputIDs: delivered)
+            }
             guard var conversation = await modelConversation(id: sendingConversationID) else {
                 throw ConversationServiceError.conversationNotFound
             }

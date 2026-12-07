@@ -59,7 +59,7 @@ enum InputAdmissionTestSupport {
         traits: InputAdmissionRunTraits = .permissive
     ) async throws -> UUID {
         let decision = try await coordinator.admit(request(conversationID: conversationID, submitter: submitter, traits: traits))
-        guard case .start(_, let runID) = decision else {
+        guard case .start(_, let runID, _) = decision else {
             Issue.record("expected a run start, got \(decision)")
             return UUID()
         }
@@ -566,7 +566,7 @@ struct InputAdmissionQueueTests {
         let options = PendingInputRunOptions(modelSlug: "m-1", maxIterations: 4, toolWhitelist: ["read_file"])
         let first = InputAdmissionCoordinator(store: store)
         let decision = try await first.admit(S.request(conversationID: conversationID, submitter: S.bob, runOptions: options))
-        guard case .start(_, let runID) = decision else {
+        guard case .start(_, let runID, _) = decision else {
             Issue.record("expected a run start, got \(decision)")
             return
         }
