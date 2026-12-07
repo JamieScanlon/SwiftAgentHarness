@@ -12,9 +12,10 @@ A tool result is a **list of typed content blocks** (text, image, structured dat
 
 ### A result is typed content blocks
 
-The result shape that generalizes: an ordered list of blocks — `text`, `image { data, mimeType }`, and optionally structured payloads — plus tool-private display data that never reaches the model. Two disciplines:
+The result shape that generalizes: an ordered list of blocks — `text`, `image { data, mimeType }`, and optionally structured payloads — plus tool-private display data that never reaches the model. Three disciplines:
 
 - **Separate the model-facing view from the surface-facing view.** The model needs the observation; the TUI wants the diff widget, the row count, the syntax-highlighted preview. Deriving both from one blob couples prompt content to UI needs — the registry entry renders *for the model* deterministically, and surfaces read the structured side ([interface](../../surfaces/interface/README.md)).
+- **Give programs their own channel.** Tools are also called by other tools and by [code-mode](./code-mode.md) programs, which need data, not prose. A result therefore has three channels: `content` for the model, `structuredOutput` for callers (JSON, validated against the entry's `outputSchema` when one is declared; [schema-and-registration](./schema-and-registration.md)), and `details` for surfaces. A tool without an `outputSchema` gives programmatic callers its bounded output text. A result hook that redacts `content` must redact `structuredOutput` too, or a program can read what the model was not allowed to.
 - **Render deterministically.** Same result → same bytes. Timestamps, randomized ids, or unordered map iteration inside rendered results silently break the prompt-cache prefix and make transcripts non-replayable. (Same rule as catalog ordering on [schema-and-registration](./schema-and-registration.md).)
 
 ### Size discipline in three stages
@@ -71,6 +72,7 @@ Truncate every result at N chars with `...`. Simple, and *irrecoverably lossy* �
 - [parallel-execution](./parallel-execution.md) — the middleware (dispatch) vs. persist (transcript) seams these transforms ride; history may retain more than the model saw.
 - [schema-and-registration](./schema-and-registration.md) — `maxResultSizeChars` and rendering as registry-entry concerns; deterministic-output discipline.
 - [compaction](../context-engine/compaction.md) — the tool-pair invariant; where clearing fits among head/middle/tail strategies.
+- [code-mode](./code-mode.md) — how a program's output becomes one result, and why nested results stay out of history.
 - [providers](../../backends/providers/README.md) — per-provider image caps and payload quirks in the compat table.
 - [observability](../../cross-cutting/observability/README.md) — redaction at the emit boundary; the transform metrics worth logging.
 - [channels](../../surfaces/interface/channels.md) — per-channel media limits on the outbound side of the same discipline.

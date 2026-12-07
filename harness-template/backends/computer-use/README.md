@@ -165,7 +165,7 @@ The contract is deliberately the same for a VM reached over VNC, a managed Chrom
 | 3 | Structured UI: DOM refs (browser), accessibility refs (desktop) | element-level | medium (text tokens) | The UI exposes a usable tree |
 | 4 | Pixels: screenshot + coordinates | approximate | highest (image tokens, latency) | Canvas, games, custom-drawn UI, broken trees, final visual verification |
 
-The ladder appears in the tool description and in the CU sub-agent's system prompt. The Tool System enforces it softly. In the parent, the only computer-use tool is the delegate to the specialist, and it is registered as deferred (searchable) rather than always-on, so a model that has an MCP tool for the job sees that tool first. The `computer_*` family itself is registered only in the specialist. The robust desktop drivers studied follow the same order: they escalate from element action to pixel only when needed.
+The ladder appears in the tool description and in the CU sub-agent's system prompt. The Tool System enforces it softly. In the parent, the only computer-use tool is the delegate to the specialist, and it is registered as [deferred](../../core/tool-system/deferred-tools.md) (searchable) rather than always-on, so a model that has an MCP tool for the job sees that tool first. The `computer_*` family itself is registered only in the specialist. The robust desktop drivers studied follow the same order: they escalate from element action to pixel only when needed.
 
 **Tool names use `computer_` and snake case** (`computer_click`, `computer_open_url`). Major vendors accept only `[a-zA-Z0-9_-]{1,64}` as tool names, so a dotted family name cannot go on the wire.
 

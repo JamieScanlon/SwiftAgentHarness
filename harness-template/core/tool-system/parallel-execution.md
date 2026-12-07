@@ -46,6 +46,10 @@ Two operational details:
 - **Track in-flight call ids as shared state.** The set of in-progress `tool_use` ids drives spinners, cancellation targeting, and the interrupt path (`interruptBehavior: cancel | block` per entry — [schema-and-registration](./schema-and-registration.md)).
 - **Defer shared-context mutation.** Tools may modify the dispatch context (new working directory, mode transition, discovered capability). In a parallel group, applying these mid-flight makes sibling results depend on completion order. Queue context modifiers as they're emitted and apply them *after* the group completes, in call order — deterministic regardless of racing.
 
+### Nested calls: the same rule in issue order
+
+Tools can call other tools, and a [code-mode](./code-mode.md) program calls many of them from one model-emitted call. Those nested calls arrive one at a time as the caller issues them, so there is no batch to partition up front. Apply the partition to **issue order** instead: a nested call whose `isConcurrencySafe(input)` is false waits for every earlier-issued nested call of the same caller to settle and holds every later one until it settles; safe calls between unsafe ones overlap, up to an in-flight cap (~16) with a bounded queue behind it, and a per-caller cap on total nested calls. Nested calls ride the **parent run's lane slot**; they never enqueue as runs of their own. Their results go back to the caller, not to the transcript, so commit ordering applies only to the outer call's result. Steering checkpoints stay between the model's groups: a program is one call, and a steer doesn't reach inside it unless the code-mode entry declares `interruptBehavior: cancel`.
+
 ## Conflict handling: locks, not hope
 
 Parallel groups plus multi-process deployment (a gateway process, node hosts, concurrent CLI invocations) mean durable state needs real mutual exclusion:
@@ -104,6 +108,7 @@ Works exactly until there are two processes. Any harness with a gateway daemon *
 - [agent-runtime](../agent-runtime/README.md) — the dispatch loop that consumes this policy ("the runtime asks; the Tool System decides").
 - [runs](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering) — queue admission, steering boundaries, the skippable tail, followup semantics above the lane layer.
 - [compaction](../context-engine/compaction.md) — the tool-pair invariant that commit ordering protects.
+- [code-mode](./code-mode.md) — programs as the main source of nested calls; journaled replay of their results.
 - [execution-environments](../../backends/execution-environments/README.md) — workspace FS atomicity (queued writer + session lock).
 - [extensibility](../../cross-cutting/extensibility/README.md) — hook typing for `tool_result_persist`; middleware registration surface.
 - [agent-orchestration](../sub-agent-pool/agent-orchestration.md) — sub-agent fan-out, announce queues, completion delivery.

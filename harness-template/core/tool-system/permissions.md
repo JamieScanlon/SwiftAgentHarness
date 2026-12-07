@@ -14,6 +14,8 @@ Permissions are **two planes, both owned by the Tool System**. The *availability
 
 **Gating** is decided when the model actually emits a call. The same tool can be harmless or destructive depending on arguments — a shell tool running `rg -n TODO` versus `rm -rf ~`. So the dispatch pipeline runs a per-call decision (the `before_tool_call` hook seam; see [extensibility](../../cross-cutting/extensibility/README.md)) that returns **allow**, **deny**, or **ask** — the last producing a surface-agnostic approval request that [approval-ux](../../surfaces/interface/approval-ux.md) delivers.
 
+Availability yields the set of tools that exist for the turn. Two presentation steps then split it, and neither can add to it: the registry's `callers` field and [deferral](./deferred-tools.md) decide which of those tools the model is **offered**, and which other tools and [code-mode](./code-mode.md) programs may **call** ([schema-and-registration § Callers](./schema-and-registration.md#callers-who-may-invoke-a-tool)). Gating is the same for both. A nested call, made by a tool or a program rather than emitted by the model, goes through the same per-call decision with the outer call's sender, and its reason records the parent call, so policy can be stricter for programmatic calls through ordinary rules and hooks.
+
 Keep the planes distinct. Folding availability into gating ("register everything, deny at dispatch") wastes context tokens on uncallable tools and leaks their existence to the model. Folding gating into availability ("if it's risky, don't register it") loses argument-level discrimination — you end up denying the whole shell tool because *some* commands are dangerous.
 
 ---
@@ -120,6 +122,7 @@ The floor. It can't express argument dependence (all shell commands equally dang
 - **Allow rules that shadow nothing.** An allowlist entry that a broader deny makes unreachable is a config lie. Detect and warn — the shadowed rule is usually the fossil of a security decision someone thinks is still in force, or the intended fix that never applied.
 - **Approval without binding.** Approving "the command" while executing whatever string the caller holds *now* invites approve-then-swap. Bind argv/cwd/content at approval; reject on drift.
 - **Model-controllable escape flags.** A `dangerously_skip_sandbox: true` tool parameter without sender-allowlist machinery lets the model request its own elevation in-band. Escape hatches are session modes granted out-of-band, or they are holes.
+- **Approving a program instead of its calls.** A whole-script approval can't bind arguments the script computes at run time. Gate each nested call; see [code-mode](./code-mode.md#nested-calls-are-ordinary-dispatches).
 - **Prompt-only enforcement.** "You may not use the browser tool" in the system prompt is guidance, not policy; injection removes it. The Gateway-level allow/deny survives because it never passes through the context window.
 - **Per-tool bespoke approval flags.** Each tool growing its own `requires_approval` + message format fragments classification across the codebase and couples it to surfaces — the same trap as per-tool permission UI components ([approval-ux, cautionary tale](../../surfaces/interface/approval-ux.md)).
 - **Ask-by-default without timeout defaults.** An ask with no `timeoutBehavior` is an unbounded hang on every headless surface.
@@ -132,5 +135,6 @@ The floor. It can't express argument dependence (all shell commands equally dang
 - [extensibility](../../cross-cutting/extensibility/README.md) — the `before_tool_call` hook seam, the `requireApproval` structured return, block-beats-approve, decision-vs-observation hook typing.
 - [execution-environments](../../backends/execution-environments/README.md) — sandbox modes/scopes, elevated mode, exec-approval flow at the exec boundary.
 - [modes](../conversation-manager/modes.md) — the mode's `.tools` slice and intersection with conversation whitelists.
+- [deferred-tools](./deferred-tools.md) and [code-mode](./code-mode.md) — the offered/callable split that runs after availability; nested calls through the gate.
 - [agent-orchestration](../sub-agent-pool/agent-orchestration.md) — structural sub-agent denials by role and depth.
 - [observability](../../cross-cutting/observability/README.md) — where decision reasons land: audit bus, denial telemetry, redaction at the emit boundary.

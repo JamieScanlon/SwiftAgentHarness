@@ -66,7 +66,7 @@ This inverts the usual discovery order. Without expiry inference, the harness le
 Where cache breakpoints land is provider knowledge, not Engine knowledge. The provider binding exposes `cacheTtlEligibility` and its caching model ([providers README](../../backends/providers/README.md)); the Engine supplies the *candidates*, the binding decides. The candidate set that serves explicit-breakpoint providers:
 
 1. **End of the stable system prefix** — at the boundary marker. The big win; shared across every conversation on the same configuration.
-2. **End of the tool schemas** — schemas are large and change only on registration events.
+2. **End of the tool schemas** — schemas are large and change only on registration events, and on [deferred-tool](../tool-system/deferred-tools.md) load events where the binding has no native deferred loading. Those loads are cache-breaking events: batch them (one search loads all its matches) and log them.
 3. **A rolling conversation breakpoint** — near the tail, advanced as history grows, so each iteration re-reads the conversation body and writes only the delta.
 
 For implicit-caching providers (automatic prefix caching, no breakpoint API), the candidate machinery is a no-op and the stability contract *is* the whole optimization. For providers with no caching, all of this quiesces — which is why every piece above is gated on the binding rather than global config. The counter-anti-pattern from the providers page bears repeating from this side of the seam: a runtime that places breakpoints without consulting the binding gets inconsistent savings and misattributes them to the Engine.
