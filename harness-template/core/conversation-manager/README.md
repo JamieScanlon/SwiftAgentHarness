@@ -42,8 +42,10 @@ type Conversation = {
   state: {
     lifecycle: "active" | "suspended" | "archived" | "deleted"
     mode: "chat" | "agent"                      // see "mode" below
-    runStatus: "idle" | "running" | "awaiting-approval" | "cancelled" | "errored"
-    currentRunId?: string                       // if running
+    runStatus: "idle" | "running" | "awaiting-approval" | "parked" | "recovering" | "cancelled" | "errored"
+    currentRunId?: string                       // if a run is in flight (running, awaiting approval, or parked)
+    pauseRequested?: boolean                    // pauseRun accepted; the run parks at its next steering boundary
+    inFlight?: InFlightRun                      // private: the open run's requester capture, process epoch, resume scope. See runs.md § Durable acceptance
   }
 
   prompt: {
@@ -106,7 +108,7 @@ A few notes on the shape:
 
 - **`id` is stable and addressable.** Clients use it to reattach. URLs in the web client use it. Mobile push notifications reference it. Don't make it tied to a connection or session-token; it's a resource id.
 - **`parentId` is set for branched conversations and sub-agent conversations alike.** The conversation tree is the same shape for both; the distinguishing fact is "was this branched from a user gesture or spawned by a delegate."
-- **`state.lifecycle`** is separate from `state.runStatus`. A conversation can be `active` and `idle` (no turn running, but reachable); `active` and `running` (turn in progress); `suspended` (no turn allowed; reattach to resume); `archived` (read-only, hidden from default lists); `deleted` (soft-deleted; gone from UI but recoverable for some window).
+- **`state.lifecycle`** is separate from `state.runStatus`. A conversation can be `active` and `idle` (no turn running, but reachable); `active` and `running` (turn in progress); `active` and `parked` (a run is in flight but waiting on a timer, a signal, its children or a pause, and holds no runtime); `active` and `recovering` (an interrupted run whose restart recovery is deferred because its requester's authority couldn't be checked yet); `suspended` (no turn allowed; reattach to resume); `archived` (read-only, hidden from default lists); `deleted` (soft-deleted; gone from UI but recoverable for some window).
 - **Per-conversation overrides** for prompts, model, tools, and skills are first-class. This is what makes "let me try this conversation with a cheaper model" or "this conversation is for code review only — limit tools to read/search" tractable without touching defaults.
 - **`branches`** is metadata, not the branched conversations themselves; child conversations are full Conversation records with `parentId` set. The `branches` field is a denormalized index for quick "what did this conversation branch into." The branch point is identified by message id, not array index — message ids are stable identifiers across reordering, replay, and storage migrations.
 - **`rawEvents` and `derivedEvents` are deliberately two arrays, not one tagged union.** They have different mutation rules (raw is strictly append-only and never deleted; derived is Engine-owned, supersedable, and prunable), different access patterns (history rendering walks raw; the projection function walks both but treats them differently), different cardinality and growth (raw grows linearly; derived sublinearly), and different storage shapes (two tables / two log files in the backend). Modeling them as one array forces every consumer to filter on a discriminator and forces dynamic-typing patterns (`payload: Any`) in static languages. Keeping them separate is structural — the type system carries the distinction. The temporal correlation between them is preserved by `Checkpoint.basedOnEventId` pointing at a raw `Message.id` — that's a stronger anchor than interleaved insertion order.
@@ -347,13 +349,15 @@ The Manager exposes run operations distinct from conversation operations:
 |---|---|
 | `appendInput(conversationId, input, trustClass, runOptions?)` | Append user/trigger/channel input. If no run is in progress, start one and return its runId. If one is, steer the input into it, queue it as a followup, or reject it, and return the applied mode. Also carries the content-less `continue` input. See [runs.md § Input admission](./runs.md#input-admission-while-a-run-is-in-flight-steering) |
 | `withdrawInput(conversationId, inputId)` | Withdraw a queued input before delivery. See [runs.md § The pending-input queue](./runs.md#the-pending-input-queue) |
-| `cancelRun(conversationId, runId)` | Signal cancellation to the runtime. See [runs.md § Cancellation](./runs.md#cancellation-contract) |
+| `cancelRun(conversationId, runId)` | Signal cancellation to the runtime, or close a parked run directly. See [runs.md § Cancellation](./runs.md#cancellation-contract) |
+| `pauseRun(conversationId, runId)` / `resumeRun(conversationId, runId)` | Park the run at its next steering boundary, and wake it. See [runs.md § Deliberate pause](./runs.md#deliberate-pause) |
+| `signalRun(conversationId, runId, key, value)` | Deliver a signal to a parked call. See [runs.md § Signals](./runs.md#signals) |
 | `getRun(conversationId, runId)` | State of a specific run (derived from `rawEvents` — see [runs.md § Runs as a derived view](./runs.md#runs-as-a-derived-view)) |
 | `listRuns(conversationId)` | Run history for the conversation (derived from `rawEvents`) |
 
-These Manager operations map 1:1 to HTTP control-plane endpoints declared in [runs.md § External HTTP API](./runs.md#external-http-api): `POST /conversations/{id}/messages`, `DELETE /conversations/{id}/inputs/{inputId}`, `POST /conversations/{id}/cancel`, `GET /conversations/{id}/runs/{runId}`, and `GET /conversations/{id}/runs`, plus the read-only `GET /conversations/{id}/inputs`. The endpoint table in the [Communication Layer](../communication-layer/#recommendation) is the authoritative wire reference; precondition semantics, ETag scheme, and error responses are specified there.
+These Manager operations map 1:1 to HTTP control-plane endpoints declared in [runs.md § External HTTP API](./runs.md#external-http-api): `POST /conversations/{id}/messages`, `DELETE /conversations/{id}/inputs/{inputId}`, `POST /conversations/{id}/cancel`, `POST /conversations/{id}/pause` and `/resume`, `POST /conversations/{id}/runs/{runId}/signals/{key}`, `GET /conversations/{id}/runs/{runId}`, and `GET /conversations/{id}/runs`, plus the read-only `GET /conversations/{id}/inputs`. The endpoint table in the [Communication Layer](../communication-layer/#recommendation) is the authoritative wire reference; precondition semantics, ETag scheme, and error responses are specified there.
 
-**No `pauseRun` / `resumeRun`.** Deliberate user-driven run-pause is out of scope; `cancelRun` plus `appendInput` against the same `rawEvents` covers the use cases at much lower implementation cost. Pause-flavored mechanisms that *do* need first-class treatment — permission-gate pause/resume and crash/orphan recovery — are handled at the layers that own them. See [runs.md § Why deliberate pause/resume is out of scope](./runs.md#why-deliberate-pauseresume-is-out-of-scope) for the reasoning and OSS-corpus survey.
+**Restart recovery and parked runs.** A process restart doesn't strand work. An interrupted run is closed and continued once by the harness, under the authority of whoever asked for it, captured when the run opened and checked again at startup. If that authority no longer holds, the continuation is refused, never re-run as the owner, and a crash-loop limit stops a run that keeps killing the process. A run that waits on the outside world parks instead of holding a runtime, and a parked run survives restarts. Approval waits and deliberate pauses are parks. See [runs.md § Restart recovery](./runs.md#restart-recovery) and [§ Parked runs](./runs.md#parked-runs-durable-waits).
 
 Distinguishing these from CRUD on the conversation itself keeps the lifecycles clean: CRUD operations are on the long-lived resource; run operations are on a specific in-flight execution.
 

@@ -67,6 +67,8 @@ Persist to one JSON file per project. The load-bearing detail is how next-fire s
 
 This scheme is exactly right. A never-fired pinned cron like `30 14 27 2 *` anchors from `createdAt`, so its next-from-now correctly lands next year rather than firing immediately on first load. A previously-fired recurring job reconstructs the same in-memory `nextFireAt` the prior process held, so a restart is a no-op rather than an extra fire. Without this anchor, every process restart either double-fires recently-fired jobs or skips jobs whose window opened during downtime — both are silent correctness bugs.
 
+**A fire's run interrupted by a restart belongs to the scheduler, not to an operator.** The Conversation Manager's restart recovery closes a trigger-opened run with recovery action `trigger-policy` and does not continue it ([runs § Which interrupted runs are continued](../../core/conversation-manager/runs.md#which-interrupted-runs-are-continued)). The scheduler then applies its own policy, which is the catch-up rule above: re-fire the occurrence if it is still inside its window, otherwise wait for the next tick. Either way the work runs under the trigger's own authority, never as an operator's resume or under the operator's tool access. The re-fire uses the same request id, `(triggerId, scheduledFireTime)`, so a fire that did get through before the crash isn't admitted twice. A trigger whose fires keep crashing the process falls under the [consecutive-failure breaker](./cost-ceilings.md), alongside the Manager's crash-loop limit.
+
 ### The scheduler lock: one firer per tick
 
 When two REPL sessions (or a daemon and a REPL) share the task file, only one may fire each tick — otherwise every job fires N times. Use a **PID-based lock with a takeover probe**:

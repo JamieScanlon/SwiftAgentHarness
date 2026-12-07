@@ -435,7 +435,7 @@ After a process restart, sub-agent registry state is reloaded from disk. Don't t
 
 Implement a **stale-run window**: unended runs older than the window stop counting as active in `subagents list`, status summaries, descendant completion gating, and per-session concurrency checks. After restart, prune stale unended runs unless the child session is marked `abortedLastRun: true`.
 
-Aborted child sessions remain recoverable through an **orphan recovery flow**: send a synthetic resume message to the child before clearing the aborted marker. This lets long-running agents survive a brief gateway restart without losing state.
+Interrupted child sessions are recovered by the Conversation Manager's [restart recovery](../conversation-manager/runs.md#restart-recovery), not by a synthetic resume message. The child gets a content-less `continue` under its parent's delegation, subject to the authority check and the crash-loop limit, or it stops and its parent is told once. See [sub-agent-pool § Orphan recovery](./README.md#orphan-recovery-after-gateway-restart). A parent waiting on its children should **park** on their settlement instead of holding a process ([runs § Parked runs](../conversation-manager/runs.md#parked-runs-durable-waits)), so its wait survives the same restart.
 
 ### Cleanup of side effects
 

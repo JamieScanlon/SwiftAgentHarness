@@ -31,6 +31,11 @@ The eight inner-ring layers, the surfaces (triggers / channels), and the auxilia
 | Scheduled task definition | catalog | Triggers / scheduling | row in `tasks` |
 | Cron run history (per job) | adjacent JSONL | Triggers / scheduling | `cron/runs/<jobId>.jsonl` |
 | Inbound idempotency dedupe | TTL cache | Comm Layer + channel surfaces | `cache/dedupe.sqlite` (or in-memory in embedded mode) |
+| Pending-input queue + admission request ids | catalog | Conversation Manager | rows in `pending_inputs` and `input_requests`, committed with the input's effect |
+| In-flight run record (requester capture, process epoch, resume scope) | catalog | Conversation Manager | columns on `conversations` (`in_flight` JSON) |
+| Process lifetimes | catalog | Conversation Manager (restart recovery) | rows in `process_lifetimes` |
+| Background task rows (id, conversation, run, command) | catalog | Execution Environments | rows in `background_tasks`; startup reports dead ones as `lost` |
+| Park records + delivered signals | catalog | Conversation Manager (Tool System and permission gate park through it) | rows in `parks` and `park_signals` |
 | Per-agent auth profiles | per-agent file | Conversation Manager (per-agent isolation boundary) | `agents/<agentId>/auth-profiles.json` |
 | Subscription seq numbers / replay window | catalog or in-memory | Comm Layer | derived from transcript offsets |
 | Token / cost rollups | catalog | Model Pool (writes), Conversation Manager (reads) | columns on `conversations` + `messages` |
@@ -407,15 +412,28 @@ for task in backend.list_tasks(agent_id=agent.id):
         deliver(task, last)             # complete the missed delivery.
 ```
 
-**Conversation Manager** — startup orphan scan. The Manager's restart contract walks the catalog for conversations whose `runStatus` is non-terminal and reconciles them per [conversation-manager/runs.md § Resumption after restart](../../core/conversation-manager/runs.md#resumption-after-restart). Persistence's role is to make this scan cheap (the catalog query is `WHERE run_status IN ('running','awaiting-approval','cancelling')`) and to provide the append path for the `run_orphaned` marker the Manager writes. The scan happens once on Manager startup; sub-agent orphans are picked up by the same scan because nested conversations are stored identically. Reference: [sub-agent-pool § Orphan recovery after gateway restart](../../core/sub-agent-pool/#orphan-recovery-after-gateway-restart).
+**Conversation Manager** — startup restart recovery. The Manager walks the catalog for conversations with an in-flight record from an ended process lifetime and recovers them per [conversation-manager/runs.md § Restart recovery](../../core/conversation-manager/runs.md#restart-recovery). Parked runs stay parked. Interrupted runs are closed with `run_orphaned` and, where policy, the crash-loop limit and the captured requester's authority allow, continued. Persistence's role is to make this scan cheap (an index on the in-flight record's process epoch), to append the markers, and to make "close with `run_orphaned`, append `run_continued`, swap the in-flight record" one locked step, so a second restart can't continue the same run twice. The scan happens once on Manager startup; sub-agent orphans are picked up by the same scan because nested conversations are stored identically. Reference: [sub-agent-pool § Orphan recovery after gateway restart](../../core/sub-agent-pool/#orphan-recovery-after-gateway-restart).
 
 ```python
 # Manager startup
-for conv in backend.list_conversations(lifecycle_state="open"):
-    if conv.run_status in ("running", "awaiting-approval", "cancelling"):
-        with backend.acquire_write_lock(conv.id):
-            backend.append_entry(conv.id, run_orphaned_entry(conv.current_run_id))
-        backend.update_conversation(conv.id, run_status="idle", current_run_id=None)
+ended = backend.ended_process_epochs()                      # unclosed predecessors = crashes; closed = graceful
+for conv in backend.list_conversations(in_flight_epoch_in=ended):
+    rec = conv.in_flight
+    if conv.run_status in ("parked", "awaiting-approval"):
+        rearm_park(conv); continue                          # durable wait: nothing to recover
+    with backend.acquire_write_lock(conv.id):
+        if rec.input_id and not backend.has_entry_with_input_id(conv.id, rec.input_id):
+            backend.clear_in_flight(conv.id); continue      # run never opened; input still queued
+        if conv.run_status == "cancelling":
+            finish_cancel(conv); continue
+        action = decide_recovery(conv, rec, crash=rec.epoch not in backend.closed_epochs())
+        backend.append_entries(conv.id, interrupted_results(conv) + [run_orphaned_entry(rec, action)])
+        if action.kind == "continued":
+            backend.append_entry(conv.id, run_continued_entry(rec, cause="restart"))
+            backend.set_in_flight(conv.id, rec.for_continuation(current_epoch))   # same locked step
+        else:
+            backend.update_conversation(conv.id, run_status="idle", current_run_id=None, in_flight=None)
+            apply_queue_disposition(conv, action)
 ```
 
 **Memory ingestion (read-only consumer)** — Memory is a peer subsystem, not a dependent. The "dreaming" path uses the read-side API only:
@@ -544,6 +562,10 @@ One `catalog.sqlite` per harness install (or per-agent if your isolation model d
 - `messages` — id, conversation_id, role, content, tool_call_id, tool_calls (JSON), tool_name, timestamp, token_count, finish_reason, reasoning, reasoning_details, sequence (monotonically increasing per conversation, used by Comm Layer replay). Index on `(conversation_id, sequence)`.
 - `messages_fts` — FTS5 virtual table over `messages.content`, kept in sync via INSERT / UPDATE / DELETE triggers.
 - `tasks` — scheduled task registry.
+- `pending_inputs` — the per-conversation input queue ([runs § The pending-input queue](../../core/conversation-manager/runs.md#the-pending-input-queue)): content references, requester capture, request id, resume-scope token, state.
+- `input_requests` — `(conversation_id, principal, request_id)` → the original admission response, kept while the input is pending plus the retention window. Written in the same transaction as the input's effect ([runs § Request ids](../../core/conversation-manager/runs.md#request-ids-deduplicate-submissions-across-restarts)).
+- `process_lifetimes` — one row per process start (`epoch`, `started_at`, `version`, `lease_expires_at`, `closed_at`). A lifetime that is unclosed with an expired lease is a crash. A single-process host can skip the lease.
+- `parks` — one row per parked call: run id, tool call id, arguments, wake sources, deadline, checkpoint, signal authorizations. `park_signals` holds delivered values by `(park, key)`; a unique key per row makes `duplicate` a constraint, not a race.
 - `schema_version` — single-row integer.
 - `state_meta` — single-row key/value table for installation-wide flags.
 
@@ -676,6 +698,8 @@ Side-effecting Comm Layer methods (`send`, `agent`, channel inbound dispatch) re
 **Key shape:** `(channel, account, peer, session_id, message_id)`. **TTL:** minutes, not hours — the cost of a stale-cache miss is one duplicate run; the cost of a never-evicted cache is unbounded growth.
 
 **Storage:** a separate `cache/dedupe.sqlite` with TTL-driven cleanup, *not* the catalog. Different retention class, different lock contention profile. In embedded mode an in-memory map with disk overflow is fine.
+
+This cache sits **in front of** admission and only absorbs transport redelivery. It is not the request-id record. The Conversation Manager's admission dedupe lives in the catalog (`input_requests`), committed in the same transaction as the queue entry or the opening entry, and kept for hours, because it has to answer correctly after a restart. A cache that a restart or an eviction empties can't do that. Channel surfaces pass their platform message id as the request id, so a redelivery that slips past the short cache is still caught at admission.
 
 ### Engine artifacts cache
 

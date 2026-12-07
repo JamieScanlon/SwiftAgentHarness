@@ -270,7 +270,7 @@ manager.update(conversationId, { state: { mode: "plan" } })
 The Manager:
 
 1. Validates the mode id against the registry. Unknown mode → reject.
-2. Checks `state.runStatus`. If `running`, **reject by default** — same family as the mid-run prompt-override anti-pattern. Optionally queue the change to take effect on the next turn (mark `state.pendingMode`; clear and apply it on `runStatus → idle`).
+2. Checks `state.runStatus`. If a run is in flight (`running`, `awaiting-approval` or `parked`, including a paused run), **reject by default**. A parked run is still mid-run, and its mode was resolved when it opened — same family as the mid-run prompt-override anti-pattern. Optionally queue the change to take effect on the next turn (mark `state.pendingMode`; clear and apply it on `runStatus → idle`).
 3. Runs the transition hooks per the sequence above.
 4. Appends a `ModeChangeMessage` to `rawEvents` so the switch is part of conversation history and survives branching.
 5. Emits `modeChanged` on `conversation/{id}/state` with both old and new mode for diffing.
@@ -430,7 +430,7 @@ The recommendation here is "extend the permission-only pattern to all slices," n
 
 - **Mode as a hard-coded enum read via `switch` in every consuming layer.** Every new mode requires touching every layer. Generalizes badly. Use a registry of profiles whose slices each layer reads.
 - **Per-layer mode-name checks (`if (mode === 'plan') { ... }`) anywhere outside the registry resolution path.** The point of profiles is that layers don't know mode names. If you're string-comparing the mode id outside the Manager's hooks, you're undoing the abstraction.
-- **Mid-run mode change applied mid-stream.** Reject during `runStatus: running`, or queue for the next turn. Don't swap the system prompt or tool list while the model is generating. Same family as the prompt-override anti-pattern in the README.
+- **Mid-run mode change applied mid-stream.** Reject while a run is in flight (`running`, `awaiting-approval`, `parked`), or queue for the next turn. Don't swap the system prompt or tool list while the model is generating. Same family as the prompt-override anti-pattern in the README.
 - **Mode emits a synthetic "user message" instead of changing the system prompt.** Inserting `[user]: switching to plan mode now` into the conversation and hoping the model honors it. The model is much more likely to comply with a real system-prompt directive than a turn buried in history.
 - **Blob-prepending the system prompt.** Mode dumps a long string in front of whatever the harness already produced. Loses composition with memory, skills, and per-conversation overrides; the dump can contradict or override defaults silently. Use sectioned assembly with a Mode directive section and explicit suppressions.
 - **Mode change with no `ModeChangeMessage` in `rawEvents`.** History becomes opaque. Branching from before the change replays under the wrong mode. Auditing "when did this conversation switch to plan?" requires log-scraping. Persist the transition as a real event.

@@ -44,7 +44,9 @@ Use plain HTTP for operations that are inherently request/response and don't str
 | `DELETE /conversations/{id}/inputs/{inputId}` | withdraw a queued input before delivery | none; submitter or owner only |
 | `POST /conversations/{id}/checkpoints` | Engine append to `derivedEvents` (internal) | **`If-Match` required** on last-checkpoint-id of the same kind |
 | `POST /conversations/{id}/branch` | branch from a point | `If-Match` on parent's last-message-id (recommended) |
-| `POST /conversations/{id}/cancel` | cancel an in-flight turn | `If-Match` on `currentRunId` (recommended; idempotent without it) |
+| `POST /conversations/{id}/cancel` | cancel an in-flight turn, including a parked one | `If-Match` on `currentRunId` (recommended; idempotent without it) |
+| `POST /conversations/{id}/pause` / `POST /conversations/{id}/resume` | park the in-flight run at its next steering boundary / wake it ([runs § Deliberate pause](../conversation-manager/runs.md#deliberate-pause)) | `If-Match` on `currentRunId` (recommended); request id |
+| `POST /conversations/{id}/runs/{runId}/signals/{key}` | deliver a signal to a parked call ([runs § Signals](../conversation-manager/runs.md#signals)) | none; per-key sender authorization; request id |
 | `GET /conversations/{id}/runs` | list runs (derived from `rawEvents`) | `If-None-Match` → 304 |
 | `GET /conversations/{id}/runs/{runId}` | fetch a single run record (derived from `rawEvents`; use for reconnect / polling after WebSocket drop — prefer the data plane for live progress) | `If-None-Match` → 304; ETag is stable once run reaches a terminal outcome |
 | `GET /conversations/{id}/events?since=N` | history backfill | `If-None-Match` → 304 |
@@ -114,7 +116,7 @@ The server makes no state modification on a 412; the client can safely fetch fre
 | Conversation header | `"conv-v<state-version>"` | every `PATCH` / lifecycle transition |
 | Message log | `"msg-<lastMessageId>"` | every append to `rawEvents` |
 | Checkpoint log (per kind) | `"ckpt-<kind>-<lastCheckpointId>"` | every append to `derivedEvents` of that kind |
-| Run (single and list) | `"run-<sha-of-serialized-representation>"` | any change to any representation input: log append, `state.runStatus` / `state.currentRunId` transition, orphan reconciliation |
+| Run (single and list) | `"run-<sha-of-serialized-representation>"` | any change to any representation input: log append, `state.runStatus` / `state.currentRunId` transition (including park and wake), orphan reconciliation |
 | Registry (tools, skills, sub-agents, models) | `"reg-<sha-of-serialized-contents>"` | every register / unregister / capability update |
 
 Runs are *derived* resources whose representation depends on more than the log — see [conversation-manager/runs.md § Cache validators for derived run resources](../conversation-manager/runs.md#cache-validators-for-derived-run-resources) for the invariant and the two validator schemes that get this wrong (identity tags, log-position proxies). The identity form `"run-<runId>"` survives in exactly one role: as the synthetic `If-Match` precondition token on run mutations, meaning cancel and mid-run `appendInput`. It is never a cache validator, and the two token families are not interchangeable.
@@ -142,7 +144,7 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | Topic | Carries |
 |---|---|
 | `conversation/{id}/events` | combined feed: persisted Message envelopes (from `rawEvents`), persisted Checkpoint envelopes (from `derivedEvents`), and transient runtime progress; see "Conversation events: persisted arrays vs transient progress" below |
-| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase, pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
+| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with a park summary: what it waits on and its deadline, and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
 | `model/{id}/state` | derived state (idle / thinking / generating / queued), in-flight count, rate-limit window, latency window |
 | `subagent/{conversationId}/{path}/events` | nested-agent activity addressable by parent conversation + path within fan-out tree |
 
@@ -194,6 +196,8 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 |---|---|
 | `input.queued` | Mid-run input accepted into the pending queue: `inputId`, applied `delivery` (`steer` \| `followup`), `targetRunId`, queue position |
 | `input.received` | Input appended to `rawEvents` (run start, delivered steer, or started followup); trust class set; carries `inputId` and `admission` (`start` \| `steer` \| `followup`) |
+| `run.recovered` | Restart recovery closed an interrupted run: `runId`, `action` (`continued` \| `refused` \| `manual` \| `trigger-policy` \| `scope-changed` \| `restart-limit`), `reason`, `continuedRunId`. See [runs § Restart recovery](../conversation-manager/runs.md#restart-recovery) |
+| `run.parked` / `run.woken` | The run parked (tool wait, approval, pause: `toolCallIds`, wake summary, deadline) or woke (`reason`: signal, timer, children, deadline, `source_lost`). Mirrors the `run_parked` / `run_woken` log entries |
 | `input.withdrawn` / `input.converted` / `input.held` | Queue transitions: withdrawn by the client or returned on cancel (with content), steer converted to followup, queue held after a failed run. See [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue) |
 | `turn.started` | Turn id, selected model id, projected cost ceiling |
 | `loop.iterationStarted` | Iteration counter, current message count |
