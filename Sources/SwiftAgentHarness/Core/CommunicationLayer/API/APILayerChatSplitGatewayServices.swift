@@ -404,6 +404,27 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
         await backend.apiCancelMessageStream()
     }
 
+    func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        try await backend.apiAppendInput(command)
+    }
+
+    func apiListPendingInputs(conversationID: UUID) async -> [PendingInput] {
+        await backend.apiListPendingInputs(conversationID: conversationID)
+    }
+
+    func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        try await backend.apiWithdrawPendingInput(conversationID: conversationID, inputID: inputID, requester: requester)
+    }
+
+    func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        try await backend.apiCancelRun(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
+    }
+
     func apiSetOrchestrationStateTopicRefreshHandler(
         _ handler: @escaping @Sendable (UUID, ConversationOrchestrationState) async -> Void
     ) async {

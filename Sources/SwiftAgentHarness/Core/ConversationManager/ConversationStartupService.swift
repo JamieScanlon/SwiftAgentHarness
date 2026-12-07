@@ -111,6 +111,7 @@ public actor ConversationStartupService: StartupServicing {
             SessionTranscriptIntegrityMaintenance.logReport(report, phase: "boot", logger: deps.logger)
         }
         try await deps.persistenceDomain.resetConversationsFromCatalog(availableModels: availableModels)
+        await deps.inputAdmission.installStore(await deps.persistenceDomain.pendingInputQueueStore())
         await durablyRepairOrphanedRunsAfterReset()
         await installedSpawn.rebuildSubAgentLifecycleFromPersistedConversations()
         var projectedByConversationID: [UUID: [Message]] = [:]
@@ -248,6 +249,8 @@ public actor ConversationStartupService: StartupServicing {
     private func durablyRepairOrphanedRunsAfterReset() async {
         let infos = await deps.persistenceDomain.listConversationInfo()
         for info in infos {
+            // Queued input survived in the catalog; nothing starts on its own after a restart.
+            await deps.inputAdmission.hold(conversationID: info.id, reason: PendingInputHeldReason.restart)
             let lifecycle = await orchestrationCore.currentLifecycleSnapshot(for: info.id)
             let orphanRunIDs = await deps.persistenceDomain.runIDsRequiringDurableOrphanRepair(
                 conversationID: info.id,

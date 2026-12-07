@@ -44,6 +44,8 @@ struct ConversationRuntimeDependencies {
     let decisionConsumers: DecisionConsumers
     /// Model Pool per-turn selection for the `main` role. `nil` = every turn uses the conversation's model.
     let turnModelSelector: ModelPoolTurnSelector?
+    /// Admission, the pending-input queue, and end-of-run dispositions for every conversation in the session.
+    let inputAdmission: InputAdmissionCoordinator
     let logger: Logger?
 
     init(
@@ -74,6 +76,7 @@ struct ConversationRuntimeDependencies {
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil,
+        inputAdmission: InputAdmissionCoordinator = InputAdmissionCoordinator(),
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
@@ -103,6 +106,7 @@ struct ConversationRuntimeDependencies {
         self.toolApprovalClassifierGate = toolApprovalClassifierGate
         self.decisionConsumers = decisionConsumers
         self.turnModelSelector = turnModelSelector
+        self.inputAdmission = inputAdmission
         self.logger = logger
     }
 }

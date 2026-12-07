@@ -26,6 +26,13 @@ public struct EmbeddedSendMessageRequest: Sendable {
     /// conversation owner. Deliberately negative-only — this value crosses an unauthenticated
     /// request body, so a caller may only ever lower its own privilege, never claim ownership.
     public var originSenderIsNonOwner: Bool?
+    /// Surface-class self-restriction: trigger fires send `trigger`, channel arrivals `channel`.
+    public var inputOrigin: InputOrigin?
+    /// How to admit the input if a run is in flight; `nil` uses the conversation's policy.
+    public var delivery: InputDelivery?
+    public var kind: InputKind
+    /// Sent as the `Idempotency-Key` header.
+    public var idempotencyKey: String?
 
     public init(
         message: String,
@@ -37,7 +44,11 @@ public struct EmbeddedSendMessageRequest: Sendable {
         ifMatch: String? = nil,
         originSurface: String? = nil,
         originSenderID: String? = nil,
-        originSenderIsNonOwner: Bool? = nil
+        originSenderIsNonOwner: Bool? = nil,
+        inputOrigin: InputOrigin? = nil,
+        delivery: InputDelivery? = nil,
+        kind: InputKind = .message,
+        idempotencyKey: String? = nil
     ) {
         self.message = message
         self.imageNames = imageNames
@@ -49,17 +60,41 @@ public struct EmbeddedSendMessageRequest: Sendable {
         self.originSurface = originSurface
         self.originSenderID = originSenderID
         self.originSenderIsNonOwner = originSenderIsNonOwner
+        self.inputOrigin = inputOrigin
+        self.delivery = delivery
+        self.kind = kind
+        self.idempotencyKey = idempotencyKey
     }
 }
 
+/// What `POST /messages` did: `started` (`201`, with run and message ids) or `steer`/`followup` (`202`, queued).
 public struct EmbeddedSendMessageResult: Sendable, Equatable {
-    public var runID: UUID
-    public var messageID: UUID
+    public var disposition: String
+    public var inputID: UUID?
+    public var runID: UUID?
+    public var messageID: UUID?
+    public var targetRunID: UUID?
+    public var position: Int?
 
-    public init(runID: UUID, messageID: UUID) {
+    public init(runID: UUID, messageID: UUID, inputID: UUID? = nil) {
+        self.disposition = "started"
+        self.inputID = inputID
         self.runID = runID
         self.messageID = messageID
+        self.targetRunID = nil
+        self.position = nil
     }
+
+    public init(queued delivery: InputDelivery, inputID: UUID, targetRunID: UUID?, position: Int) {
+        self.disposition = delivery.rawValue
+        self.inputID = inputID
+        self.runID = nil
+        self.messageID = nil
+        self.targetRunID = targetRunID
+        self.position = position
+    }
+
+    public var isQueued: Bool { disposition != "started" }
 }
 
 public struct EmbeddedCreateConversationRequest: Sendable {

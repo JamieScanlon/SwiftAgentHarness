@@ -144,11 +144,6 @@ private struct CompletionAnnounceTriggerResponse: Content {
     let status: String
 }
 
-private struct AppendInputResponse: Content {
-    let runId: UUID
-    let messageId: UUID
-}
-
 protocol APILayerRESTEndpointModule {
     var moduleName: String { get }
     func registerRoutes(on api: RoutesBuilder, dependencies: APILayerRouteDependencies)
@@ -1588,9 +1583,14 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
 
             if conversation.currentRunID == runID {
                 do {
-                    try await dependencies.runtime.apiCancelRun(conversationID: uuid, runID: runID)
+                    let returned = try await dependencies.runtime.apiCancelRun(
+                        conversationID: uuid,
+                        runID: runID,
+                        canceller: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                        pending: .return
+                    )
                     await dependencies.notifyConversationStateChanged(uuid)
-                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled))
+                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled, returnedInputIds: returned))
                 } catch {
                     if !APILayerConversationRouteError.representsCancelRunNotActive(error) {
                         dependencies.logger.error("cancel run failed: \(error)")
@@ -1662,9 +1662,14 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
 
             if conversation.currentRunID == runID {
                 do {
-                    try await dependencies.runtime.apiCancelRun(conversationID: uuid, runID: runID)
+                    let returned = try await dependencies.runtime.apiCancelRun(
+                        conversationID: uuid,
+                        runID: runID,
+                        canceller: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                        pending: requestBody.pending ?? .return
+                    )
                     await dependencies.notifyConversationStateChanged(uuid)
-                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled))
+                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled, returnedInputIds: returned))
                 } catch {
                     if !APILayerConversationRouteError.representsCancelRunNotActive(error) {
                         dependencies.logger.error("cancel current run failed: \(error)")
@@ -2138,6 +2143,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 forcedConversationID: conversationID
             )
         }
+        APIInputAdmissionHTTP.registerInputRoutes(on: conversationsPath, dependencies: dependencies)
     }
 }
 
@@ -2235,13 +2241,26 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         if dependencies.httpPreconditions.strictMode, ifMatch == nil {
             return APILayer.preconditionRequiredResponse(resourceUrl: resourceURL, currentETag: currentETag)
         }
-        if let ifMatch,
+        // `run-<id>` asserts which run is in flight (checked under admission); `msg-<id>` asserts the log tail.
+        let expectedRunID = APILayer.parseRunIfMatch(ifMatch)
+        if let ifMatch, expectedRunID == nil,
            !APILayer.ifMatchSatisfied(currentETag: currentETag, headerValue: ifMatch) {
             return APILayer.preconditionFailedResponse(
                 currentETag: currentETag,
                 yourVersion: ifMatch,
                 resourceUrl: resourceURL
             )
+        }
+
+        let kind = chatRequest.kind ?? .message
+        let hasContent = !chatRequest.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chatRequest.imageNames.isEmpty
+        switch kind {
+        case .message where !hasContent:
+            return APILayerRESTErrorResponse.error(status: .badRequest, message: "message input requires content")
+        case .continue where hasContent:
+            return APILayerRESTErrorResponse.error(status: .badRequest, message: "continue input carries no content")
+        default:
+            break
         }
 
         let images = APILayerImageLoader.loadImages(names: chatRequest.imageNames, logger: dependencies.logger)
@@ -2263,22 +2282,11 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         // header for every trigger fire, so reading a missing principal as "not the owner" would
         // stamp `false` on the owner's own cron jobs and channel messages and then deny them their
         // `schedule_*` tools. Absent principal means absent claim, which is what `nil` encodes.
-        let senderPrincipal = APISessionContext.authenticatedOwnerAccountID
-        var ownershipConversation: ModelConversation?
-        if senderPrincipal != nil {
-            ownershipConversation = await dependencies.conversation.apiGetConversation(id: routingConversationID)
-        }
-        let authenticatedVerdict: Bool? = ownershipConversation.map {
-            ConversationOwnerResolution.isOwner(
-                conversationOwnerAccountID: $0.ownerAccountID,
-                authenticatedOwnerAccountID: senderPrincipal
-            )
-        }
-        // The body may only ever *lower* the sender's privilege. A channel message from a non-owner
-        // crosses this route inside the harness's own loopback POST, where the principal check above
-        // cannot see the human who actually spoke — the self-restriction is how that fact survives
-        // the hop. Any other caller setting it merely restricts itself.
-        let senderIsOwner: Bool? = chatRequest.originSenderIsNonOwner == true ? false : authenticatedVerdict
+        let senderIsOwner = await APIInputAdmissionHTTP.senderOwnershipVerdict(
+            conversationID: routingConversationID,
+            originSenderIsNonOwner: chatRequest.originSenderIsNonOwner,
+            dependencies: dependencies
+        )
         let configuration = MessageOutputTurnConfiguration.forRESTSend(
             enableTools: chatRequest.includeTools != false,
             enableAgents: chatRequest.includeAgents != false,
@@ -2289,68 +2297,69 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             originSenderID: chatRequest.originSenderID,
             originSenderIsOwner: senderIsOwner
         )
+        let submitter = InputSubmitter(
+            principal: APIInputAdmissionHTTP.principal(originSenderID: chatRequest.originSenderID),
+            inputTrustRaw: inputTrustRaw,
+            senderIsOwner: senderIsOwner,
+            origin: APIInputAdmissionHTTP.origin(requested: chatRequest.inputOrigin, inputTrustRaw: inputTrustRaw)
+        )
+        let command = AppendInputCommand(
+            conversationID: routingConversationID,
+            kind: kind,
+            text: chatRequest.message,
+            images: images,
+            imageNames: chatRequest.imageNames,
+            delivery: chatRequest.delivery,
+            runOptions: chatRequest.runOptions?.pendingInputRunOptions,
+            submitter: submitter,
+            idempotencyKey: APIInputAdmissionHTTP.idempotencyKey(from: req.headers),
+            bodyDigest: APIInputAdmissionHTTP.bodyDigest(req.body.data),
+            configuration: configuration,
+            expectedRunID: expectedRunID
+        )
         do {
-            let stream = try await APILayer.acquireChatStream(
-                message: chatRequest.message,
-                images: images,
-                chatRuntime: dependencies.runtime,
-                conversationID: routingConversationID,
-                configuration: configuration
-            )
-            let runID = stream.runID ?? UUID()
-            let messageID = stream.messageID ?? UUID()
-            // Canonical append route returns anchors immediately; drain the stream so runtime
-            // completion side-effects (message persistence/topic fanout) are not gated on an HTTP consumer.
-            Task {
-                var chunkCount = 0
-                var textChunkCount = 0
-                var textChars = 0
-                for await partial in stream.partialContent {
-                    chunkCount += 1
-                    switch partial {
-                    case .text(let text):
-                        textChunkCount += 1
-                        textChars += text.count
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=text chars=\(text.count)"
-                        )
-                    case .reasoning(let text, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=reasoning chars=\(text.count) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCall(let toolName, let toolCallId, let argumentsFragment, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCall toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") argumentChars=\(argumentsFragment?.count ?? 0) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCallStarted(let toolName, let toolCallId, let contentIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCallStarted toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") contentIndex=\(contentIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCallCompleted(let toolName, let toolCallId, let arguments, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCallCompleted toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") argumentChars=\(arguments.count) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .surfaceIntent(let intent):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=surfaceIntent filePath=\(intent.filePath)"
-                        )
-                    }
-                }
-                dependencies.logger.debug(
-                    "appendInput drain complete conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) chunks=\(chunkCount) textChunks=\(textChunkCount) textChars=\(textChars)"
-                )
+            let outcome = try await dependencies.runtime.apiAppendInput(command)
+            if let stream = outcome.stream {
+                // Canonical append route returns anchors immediately; drain the stream so runtime
+                // completion side-effects (message persistence/topic fanout) are not gated on an HTTP consumer.
+                drainAppendInputStream(stream, conversationID: routingConversationID, logger: dependencies.logger)
             }
-            let payload = AppendInputResponse(runId: runID, messageId: messageID)
-            let data = try JSONEncoder().encode(payload)
-            var headers = HTTPHeaders()
-            headers.add(name: .contentType, value: "application/json")
-            return Response(status: .created, headers: headers, body: .init(data: data))
+            if outcome.response.disposition != "started" {
+                await dependencies.notifyConversationStateChanged(routingConversationID)
+            }
+            let status: HTTPStatus = outcome.response.disposition == "started" ? .created : .accepted
+            return APIInputAdmissionHTTP.json(status, outcome.response)
         } catch {
+            if let response = APIInputAdmissionHTTP.errorResponse(
+                for: error,
+                conversationID: routingConversationID,
+                resourceURL: resourceURL,
+                ifMatch: ifMatch
+            ) {
+                return response
+            }
             if let conflict = APILayer.restConflictResponse(for: error) {
                 return conflict
             }
             dependencies.logger.error("send message failed: \(error)")
             return APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
+        }
+    }
+
+    private static func drainAppendInputStream(_ stream: ChatStreamResponse, conversationID: UUID, logger: Logger) {
+        let runID = stream.runID
+        Task {
+            var chunkCount = 0
+            var textChars = 0
+            for await partial in stream.partialContent {
+                chunkCount += 1
+                if case .text(let text) = partial {
+                    textChars += text.count
+                }
+            }
+            logger.debug(
+                "appendInput drain complete conversationID=\(conversationID.uuidString) runID=\(runID?.uuidString ?? "nil") chunks=\(chunkCount) textChars=\(textChars)"
+            )
         }
     }
 

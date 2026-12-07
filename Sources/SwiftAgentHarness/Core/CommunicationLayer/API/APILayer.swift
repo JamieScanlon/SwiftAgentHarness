@@ -274,9 +274,69 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
     func apiListConversationRuns(conversationID: UUID, filter: ConversationRunListFilter) async -> ConversationRunListResponse
     /// Lookup one run by id within transcript-derived run history.
     func apiGetConversationRun(conversationID: UUID, runID: UUID, includeProjectionDetail: Bool) async -> ConversationRunInfo?
+    /// `appendInput`: starts a run, queues the input as a steer or followup, or rejects it, per input admission.
+    func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome
+    /// The conversation's pending queue in delivery order.
+    func apiListPendingInputs(conversationID: UUID) async -> [PendingInput]
+    /// Withdraws a queued or held input before delivery.
+    func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput
+    /// Cancels the in-flight run and applies the cancel disposition to the queue. Returns the canceller's returned input ids.
+    func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID]
 }
 
 extension APILayerChatRuntimeManaging {
+    /// Default for runtimes without input admission: every input starts a run or is refused with `RunInProgress`.
+    public func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        guard command.kind == .message else {
+            throw APILayerConversationAPIError.unsupported
+        }
+        let configuration = command.configuration
+        let stream = try await apiSendMessageAndStreamResponse(
+            conversationID: command.conversationID,
+            command.text,
+            images: command.images,
+            enableTools: configuration.enableTools,
+            enableAgents: configuration.enableAgents,
+            expectedPreviousTailHarnessMessageID: configuration.expectedPreviousTailHarnessMessageID,
+            inputTrustRaw: configuration.inputTrustRaw,
+            resolvedInputTrustClass: configuration.resolvedInputTrustClass,
+            systemReminder: configuration.ephemeralSystemReminder,
+            originSurface: configuration.originSurface,
+            originSenderID: configuration.originSenderID,
+            originSenderIsOwner: configuration.originSenderIsOwner
+        )
+        let body = AppendInputResponseBody(
+            .started(inputID: UUID(), runID: stream.runID ?? UUID(), messageID: stream.messageID ?? UUID())
+        )
+        return AppendInputOutcome(response: body, stream: stream)
+    }
+
+    public func apiListPendingInputs(conversationID: UUID) async -> [PendingInput] {
+        _ = conversationID
+        return []
+    }
+
+    public func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        _ = (conversationID, requester)
+        throw InputAdmissionError.inputNotFound(inputID: inputID)
+    }
+
+    public func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        _ = (canceller, pending)
+        try await apiCancelRun(conversationID: conversationID, runID: runID)
+        return []
+    }
+
     /// Default: omit transcript-derived rollups (same as ``includeProjectionDetail: false``).
     func apiGetConversationRun(conversationID: UUID, runID: UUID) async -> ConversationRunInfo? {
         await apiGetConversationRun(conversationID: conversationID, runID: runID, includeProjectionDetail: false)

@@ -313,6 +313,11 @@ public actor ConversationPersistenceDomain {
         stack.conversationManager.listConversationSummaries(query: query)
     }
 
+    /// The catalog-backed home of every conversation's pending-input queue.
+    func pendingInputQueueStore() -> CatalogPendingInputQueueStore {
+        CatalogPendingInputQueueStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
     func searchConversations(request: ConversationSearchRequest) -> ConversationSearchResponse {
         stack.conversationManager.searchConversations(request: request)
     }

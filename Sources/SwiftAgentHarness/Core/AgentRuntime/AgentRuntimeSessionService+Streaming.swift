@@ -88,6 +88,13 @@ extension AgentRuntimeSessionService {
         let stagedContentStreamingActive = runtimeLifecycle.isContentStreamingActive
         let stagedActiveAnchorUserMessageID = runtimeLifecycle.activeAnchorUserMessageID
         let stagedActiveStreamingConversationID = runtimeLifecycle.activeStreamingConversationID
+        if let capturedRunID {
+            await registerRunWithInputAdmission(
+                conversationID: sendingConversationID,
+                runID: capturedRunID,
+                configuration: AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
+            )
+        }
         let generationTask: Task<Void, Error> = Task { [weak self, logger, orchestrator, sendingConversationID, turnLoopAnchorUserMessageID, configuration, capturedRunID, generationToken] in
             guard let self else { return }
             let streamTransportAdapter = RuntimeTurnStreamTransportAdapter(logger: logger) { [self] payload in
@@ -212,6 +219,11 @@ extension AgentRuntimeSessionService {
             await clearActiveTurnConfiguration(runID: capturedRunID)
             if let runID = capturedRunID {
                 await self.releaseRunOrchestrator(runID: runID)
+                await self.inputAdmissionRunDidEnd(
+                    conversationID: sendingConversationID,
+                    runID: runID,
+                    result: runtimeResult
+                )
             }
         }
         runtimeLifecycle.generationTask = generationTask

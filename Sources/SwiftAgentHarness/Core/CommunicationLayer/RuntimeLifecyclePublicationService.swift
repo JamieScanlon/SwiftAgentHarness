@@ -203,7 +203,8 @@ actor RuntimeLifecyclePublicationService {
             projectionSnapshot.llmRequestPhase = .idle
             projectionSnapshot.currentRunID = nil
             didMutate = true
-        case .loopIterationStarted, .toolUsageSummary, .toolApprovalResolved, .toolElevatedExecuted, .subagentOrphaned:
+        case .loopIterationStarted, .toolUsageSummary, .toolApprovalResolved, .toolElevatedExecuted, .subagentOrphaned,
+             .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld:
             didMutate = false
         }
         guard didMutate else { return }

@@ -78,6 +78,10 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
     public var originSenderIsOwner: Bool?
     public var turnThinkingOverride: ThinkingConfig?
     public var turnModelSlug: String?
+    /// Per-run iteration cap from `runOptions.maxIterations`; tightens the mode's cap, never loosens it.
+    public var turnMaxIterations: Int?
+    /// Per-run tool restriction from `runOptions.toolWhitelist`, intersected with what the turn would offer.
+    public var turnToolAllowlist: Set<String>?
     public var runLaneOrigin: RunLaneOriginKind
 
     public init(
@@ -96,6 +100,8 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
         originSenderIsOwner: Bool? = nil,
         turnThinkingOverride: ThinkingConfig? = nil,
         turnModelSlug: String? = nil,
+        turnMaxIterations: Int? = nil,
+        turnToolAllowlist: Set<String>? = nil,
         runLaneOrigin: RunLaneOriginKind = .interactive
     ) {
         self.enableTools = enableTools
@@ -113,6 +119,8 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
         self.originSenderIsOwner = originSenderIsOwner
         self.turnThinkingOverride = turnThinkingOverride
         self.turnModelSlug = turnModelSlug
+        self.turnMaxIterations = turnMaxIterations
+        self.turnToolAllowlist = turnToolAllowlist
         self.runLaneOrigin = runLaneOrigin
     }
 }

@@ -214,9 +214,12 @@ public struct ConversationRunListResponse: Codable, Sendable, Equatable {
 /// Request body for canonical `POST /conversations/{id}/cancel`.
 public struct CancelConversationRunRequest: Codable, Sendable, Equatable {
     public let runId: UUID
+    /// The caller's own queued inputs: `return` them (default) or `keep` them as followups.
+    public let pending: CancelPendingInputs?
 
-    public init(runId: UUID) {
+    public init(runId: UUID, pending: CancelPendingInputs? = nil) {
         self.runId = runId
+        self.pending = pending
     }
 }
 
@@ -224,10 +227,24 @@ public struct CancelConversationRunRequest: Codable, Sendable, Equatable {
 public struct CancelConversationRunResponse: Codable, Sendable, Equatable {
     public let runId: UUID
     public let outcome: ConversationRunOutcome
+    /// The caller's queued inputs this cancel withdrew. Their content arrives on `input.withdrawn` events.
+    public let returnedInputIds: [UUID]
 
-    public init(runId: UUID, outcome: ConversationRunOutcome = .cancelled) {
+    public init(runId: UUID, outcome: ConversationRunOutcome = .cancelled, returnedInputIds: [UUID] = []) {
         self.runId = runId
         self.outcome = outcome
+        self.returnedInputIds = returnedInputIds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case runId, outcome, returnedInputIds
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runId = try container.decode(UUID.self, forKey: .runId)
+        outcome = try container.decode(ConversationRunOutcome.self, forKey: .outcome)
+        returnedInputIds = try container.decodeIfPresent([UUID].self, forKey: .returnedInputIds) ?? []
     }
 }
 

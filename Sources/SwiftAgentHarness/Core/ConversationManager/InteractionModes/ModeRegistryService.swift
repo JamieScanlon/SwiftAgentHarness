@@ -456,6 +456,13 @@ public actor ModeRegistryService {
                 )
             }
         }
+        if o.keys.contains("acceptsSteering") {
+            if let b = o.optionalBool(for: "acceptsSteering") {
+                copy.acceptsSteering = b
+            } else {
+                diagnostics.append("modeProfiles[\(profileID)].runtime.acceptsSteering must be a boolean")
+            }
+        }
         if let terminationOverlay = o["termination"]?.objectFields {
             copy.termination = mergeTerminationSlice(
                 parent: copy.termination,

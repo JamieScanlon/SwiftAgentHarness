@@ -61,7 +61,8 @@ enum HarnessEmbeddedMutation {
                 ifMatch: ifMatch,
                 originSurface: originSurface,
                 originSenderID: originSenderID,
-                originSenderIsNonOwner: senderIsNonOwner
+                originSenderIsNonOwner: senderIsNonOwner,
+                inputOrigin: InputOrigin.forTriggerDispatch(originSurface: originSurface)
             )
         )
             return
@@ -69,22 +70,34 @@ enum HarnessEmbeddedMutation {
         guard let fallbackRuntime else {
             throw HarnessMutationTransportError.notConfigured
         }
-        _ = try await fallbackRuntime.apiSendMessageAndStreamResponse(
-            conversationID: conversationID,
-            text,
-            images: [],
-            enableTools: enableTools,
-            enableAgents: enableAgents,
-            expectedPreviousTailHarnessMessageID: nil,
-            inputTrustRaw: inputTrustRaw,
-            resolvedInputTrustClass: resolvedInputTrustClass,
-            systemReminder: systemReminder,
-            originSurface: originSurface,
-            originSenderID: originSenderID,
-            // In-process: nothing is serialized, so the verdict travels intact rather than being
-            // narrowed to a self-restriction.
-            originSenderIsOwner: originSenderIsOwner
+        let sanitizedTrust = MessageInputTrustCodec.sanitizedInputTrustRaw(inputTrustRaw)
+        let outcome = try await fallbackRuntime.apiAppendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: text,
+                submitter: InputSubmitter(
+                    principal: APIInputAdmissionHTTP.principal(originSenderID: originSenderID),
+                    inputTrustRaw: sanitizedTrust,
+                    senderIsOwner: originSenderIsOwner,
+                    origin: InputOrigin.forTriggerDispatch(originSurface: originSurface)
+                ),
+                configuration: AgentRuntimeTurnConfiguration(
+                    enableTools: enableTools,
+                    enableAgents: enableAgents,
+                    inputTrustRaw: sanitizedTrust,
+                    resolvedInputTrustClass: resolvedInputTrustClass,
+                    ephemeralSystemReminder: systemReminder,
+                    originSurface: originSurface,
+                    originSenderID: originSenderID,
+                    // In-process: nothing is serialized, so the verdict travels intact rather than being
+                    // narrowed to a self-restriction.
+                    originSenderIsOwner: originSenderIsOwner
+                )
+            )
         )
+        if let stream = outcome.stream {
+            Task { for await _ in stream.partialContent {} }
+        }
     }
 
     static func sendMessageAndDrain(

@@ -244,6 +244,14 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 conversationID: conversationID,
                 lifecycle: life
             )
+            switch life {
+            case .archived, .deleted:
+                await deps.inputAdmission.conversationClosed(conversationID: conversationID)
+            case .suspended:
+                await deps.inputAdmission.conversationSuspended(conversationID: conversationID)
+            case .active:
+                break
+            }
             if life == .archived {
                 try await deps.persistenceDomain.routingAppendCheckpointInvalidationAsync(
                     conversationID: conversationID,

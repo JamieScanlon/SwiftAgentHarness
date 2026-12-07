@@ -56,6 +56,7 @@ enum ConversationStateSnapshotBuilder {
         let projectedCostUSD = await projectedCostProvider?(conversationID)
         let projectionBudget = await projectionBudgetProvider?(conversationID)
         let pendingApprovals = await pendingApprovalsProvider?(conversationID) ?? []
+        let pendingInputs = PendingInputCounts(queue: await runtime?.apiListPendingInputs(conversationID: conversationID) ?? [])
         let contextBudget = makeContextBudget(
             projectionBudget: projectionBudget,
             orchestration: orchestration
@@ -87,7 +88,8 @@ enum ConversationStateSnapshotBuilder {
             resourceRunStatus: row.resourceRunStatus,
             currentRunID: row.currentRunID,
             attachmentsCatalog: row.attachmentsCatalog.isEmpty ? nil : row.attachmentsCatalog,
-            pendingApprovals: pendingApprovals.isEmpty ? nil : pendingApprovals
+            pendingApprovals: pendingApprovals.isEmpty ? nil : pendingApprovals,
+            pendingInputs: pendingInputs
         )
     }
 

@@ -102,6 +102,14 @@ extension APILayer {
         return UUID(uuidString: String(normalized.dropFirst("msg-".count)))
     }
 
+    /// `If-Match: "run-<runId>"`, the synthetic identity of the run in flight. `nil` for any other form.
+    static func parseRunIfMatch(_ headerValue: String?) -> UUID? {
+        guard let normalized = normalizedETagToken(headerValue),
+              normalized.hasPrefix("run-")
+        else { return nil }
+        return UUID(uuidString: String(normalized.dropFirst("run-".count)))
+    }
+
     static func parseCheckpointIfMatch(_ headerValue: String?) -> (kind: String, eventID: Int?)? {
         guard let normalized = normalizedETagToken(headerValue),
               normalized.hasPrefix("ckpt-")

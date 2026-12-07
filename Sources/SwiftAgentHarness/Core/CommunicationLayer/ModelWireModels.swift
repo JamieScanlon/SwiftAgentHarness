@@ -1403,6 +1403,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
     /// Approvals still waiting on the user, oldest first, so a client that connects after one was raised can show and
     /// resolve it. Omitted when none are waiting.
     public var pendingApprovals: [PendingApprovalSummary]?
+    /// Pending-input queue sizes, so a client can badge the queue from the snapshot it already watches.
+    public var pendingInputs: PendingInputCounts?
 
     public init(
         schemaVersion: Int = ConversationStatePayload.schemaVersionV2,
@@ -1431,7 +1433,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         resourceRunStatus: ConversationResourceRunStatus? = nil,
         currentRunID: UUID? = nil,
         attachmentsCatalog: [ConversationAttachmentDescriptor]? = nil,
-        pendingApprovals: [PendingApprovalSummary]? = nil
+        pendingApprovals: [PendingApprovalSummary]? = nil,
+        pendingInputs: PendingInputCounts? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.conversationID = conversationID
@@ -1460,6 +1463,7 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         self.currentRunID = currentRunID
         self.attachmentsCatalog = attachmentsCatalog
         self.pendingApprovals = pendingApprovals
+        self.pendingInputs = pendingInputs
     }
 
     /// After ``ConversationStateTopicHub`` broadcasts a tombstone for a deleted conversation.
@@ -1575,6 +1579,11 @@ public enum RuntimeLifecycleEventName: String, Codable, Sendable, Equatable {
     case turnCancelled = "turn.cancelled"
     case turnBounded = "turn.bounded"
     case subagentOrphaned = "subagent.orphaned"
+    case inputQueued = "input.queued"
+    case inputReceived = "input.received"
+    case inputWithdrawn = "input.withdrawn"
+    case inputConverted = "input.converted"
+    case inputHeld = "input.held"
 }
 
 public enum RuntimeLifecycleApprovalState: String, Codable, Sendable, Equatable {
@@ -1634,6 +1643,22 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var mcpServerName: String?
     public var terminalReason: ConversationRunTerminalReason?
     public var source: String?
+    /// Pending-input id on `input.*` events, and the triggering steer on a skipped `tool.callCompleted`.
+    public var inputID: UUID?
+    /// Applied mode on `input.queued` and `input.converted`.
+    public var delivery: InputDelivery?
+    /// The live run a queued steer will be delivered into.
+    public var targetRunID: UUID?
+    /// 0-based place in the pending queue on `input.queued`.
+    public var position: Int?
+    /// How the input entered `rawEvents` on `input.received`.
+    public var admission: InputAdmissionKind?
+    /// `input.withdrawn` reason (`client`, `run_cancelled`, `conversation_closed`) or `input.held` reason.
+    public var reason: String?
+    /// Input content returned to its submitter on `input.withdrawn`.
+    public var inputContent: PendingInputContent?
+    /// `skipped` on a `tool.callCompleted` for a call a steer skipped; absent otherwise.
+    public var outcome: String?
     public var updatedAt: Date
 
     public init(
@@ -1681,6 +1706,14 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         mcpServerName: String? = nil,
         terminalReason: ConversationRunTerminalReason? = nil,
         source: String? = nil,
+        inputID: UUID? = nil,
+        delivery: InputDelivery? = nil,
+        targetRunID: UUID? = nil,
+        position: Int? = nil,
+        admission: InputAdmissionKind? = nil,
+        reason: String? = nil,
+        inputContent: PendingInputContent? = nil,
+        outcome: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.schemaVersion = schemaVersion
@@ -1727,6 +1760,14 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         self.mcpServerName = mcpServerName
         self.terminalReason = terminalReason
         self.source = source
+        self.inputID = inputID
+        self.delivery = delivery
+        self.targetRunID = targetRunID
+        self.position = position
+        self.admission = admission
+        self.reason = reason
+        self.inputContent = inputContent
+        self.outcome = outcome
         self.updatedAt = updatedAt
     }
 }

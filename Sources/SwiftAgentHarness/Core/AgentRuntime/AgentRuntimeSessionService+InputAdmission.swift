@@ -1,0 +1,536 @@
+import Foundation
+import SwiftAgentKit
+
+/// One `appendInput` call as the runtime sees it, after the transport resolved trust and the principal.
+public struct AppendInputCommand: Sendable {
+    public var conversationID: UUID
+    public var kind: InputKind
+    public var text: String
+    public var images: [Message.Image]
+    /// Names the images were submitted under; persisted so a queued input can reload them after a restart.
+    public var imageNames: [String]
+    public var delivery: InputDelivery?
+    public var runOptions: PendingInputRunOptions?
+    public var submitter: InputSubmitter
+    public var idempotencyKey: String?
+    public var bodyDigest: String?
+    /// Turn configuration the input runs under if it opens a run.
+    public var configuration: AgentRuntimeTurnConfiguration
+    /// `If-Match: "run-<runId>"`: holds only while that run is the one in flight.
+    public var expectedRunID: UUID?
+
+    public init(
+        conversationID: UUID,
+        kind: InputKind = .message,
+        text: String,
+        images: [Message.Image] = [],
+        imageNames: [String] = [],
+        delivery: InputDelivery? = nil,
+        runOptions: PendingInputRunOptions? = nil,
+        submitter: InputSubmitter,
+        idempotencyKey: String? = nil,
+        bodyDigest: String? = nil,
+        configuration: AgentRuntimeTurnConfiguration = .init(),
+        expectedRunID: UUID? = nil
+    ) {
+        self.conversationID = conversationID
+        self.kind = kind
+        self.text = text
+        self.images = images
+        self.imageNames = imageNames
+        self.delivery = delivery
+        self.runOptions = runOptions
+        self.submitter = submitter
+        self.idempotencyKey = idempotencyKey
+        self.bodyDigest = bodyDigest
+        self.configuration = configuration
+        self.expectedRunID = expectedRunID
+    }
+}
+
+/// What `appendInput` did, plus the run's streams when it started one.
+public struct AppendInputOutcome: Sendable {
+    public var response: AppendInputResponseBody
+    public var stream: ChatStreamResponse?
+
+    public init(response: AppendInputResponseBody, stream: ChatStreamResponse? = nil) {
+        self.response = response
+        self.stream = stream
+    }
+}
+
+/// Runtime entry points for admission-aware input, cancel, and the pending queue.
+protocol AgentRuntimeInputAdmissionServicing: Sendable {
+    func appendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome
+    func pendingInputsForAPI(conversationID: UUID) async -> [PendingInput]
+    func withdrawPendingInputForAPI(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput
+    func cancelActiveRunForAPI(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID]
+}
+
+extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
+    // MARK: - appendInput
+
+    func appendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        guard let conversation = await modelConversation(id: command.conversationID) else {
+            throw ConversationServiceError.conversationNotFound
+        }
+        guard conversation.lifecycle == .active else {
+            throw InputAdmissionError.conversationNotActive(lifecycle: conversation.lifecycle)
+        }
+        if let expectedRunID = command.expectedRunID {
+            let current = await inFlightRunID(conversationID: conversation.id)
+            guard current == expectedRunID else {
+                throw InputAdmissionError.runPreconditionFailed(currentRunID: current)
+            }
+        }
+        switch command.kind {
+        case .continue:
+            return try await continueRun(command, conversation: conversation)
+        case .message:
+            guard !command.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !command.images.isEmpty else {
+                throw InputAdmissionError.invalidRequest(reason: "message input requires content")
+            }
+        }
+
+        let request = InputAdmissionRequest(
+            conversationID: conversation.id,
+            content: PendingInputContent(
+                text: command.text,
+                attachments: command.imageNames.map { PendingInputAttachment(blobId: $0, name: $0) }
+            ),
+            requestedDelivery: command.delivery,
+            submitter: command.submitter,
+            runOptions: command.runOptions,
+            turnProvenance: PendingInputTurnProvenance(
+                originSurface: command.configuration.originSurface,
+                originSenderID: command.configuration.originSenderID,
+                enableTools: command.configuration.enableTools,
+                enableAgents: command.configuration.enableAgents
+            ),
+            idempotencyKey: command.idempotencyKey,
+            bodyDigest: command.bodyDigest,
+            policy: InputQueuePolicy.resolve(metadata: conversation.metadata),
+            isChannelConversation: TriggerHostConversationMetadata.isChannelTriggerHost(conversation.metadata),
+            startTraits: await admissionRunTraits(for: conversation),
+            unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversation.id)
+        )
+
+        switch try await deps.inputAdmission.admit(request) {
+        case .replay(let body):
+            return AppendInputOutcome(response: body)
+        case let .start(inputID, runID):
+            var configuration = command.configuration
+            configuration.applyRunOptions(command.runOptions)
+            let stream: ChatStreamResponse
+            do {
+                stream = try await sendMessageAndStreamResponse(
+                    command.text,
+                    images: command.images,
+                    conversationID: conversation.id,
+                    configuration: Configuration(runtimeConfiguration: configuration),
+                    reservedRunID: runID
+                )
+            } catch {
+                await deps.inputAdmission.abandonReservation(conversationID: conversation.id, runID: runID)
+                throw Self.admissionError(for: error)
+            }
+            guard stream.runID == runID, let messageID = stream.messageID else {
+                // A control input or a guardrail answered without opening a run.
+                await deps.inputAdmission.abandonReservation(conversationID: conversation.id, runID: runID)
+                let body = AppendInputResponseBody(.started(inputID: inputID, runID: stream.runID ?? runID, messageID: stream.messageID ?? UUID()))
+                return AppendInputOutcome(response: body, stream: stream)
+            }
+            let body = AppendInputResponseBody(.started(inputID: inputID, runID: runID, messageID: messageID))
+            await deps.inputAdmission.recordIdempotentResponse(
+                conversationID: conversation.id,
+                principal: command.submitter.principal,
+                key: command.idempotencyKey,
+                bodyDigest: command.bodyDigest,
+                response: body
+            )
+            await deps.inputAdmission.noteDelivered(
+                PendingInput(
+                    inputId: inputID,
+                    conversationId: conversation.id,
+                    delivery: .followup,
+                    content: request.content,
+                    submitter: command.submitter,
+                    turnProvenance: request.turnProvenance
+                ),
+                admission: .start,
+                runID: runID
+            )
+            return AppendInputOutcome(response: body, stream: stream)
+        case let .queued(input, position, startDrain):
+            if !command.images.isEmpty {
+                rememberPendingInputImages(command.images, inputID: input.inputId)
+            }
+            if startDrain {
+                await startNextFollowupRunIfIdle(conversationID: conversation.id)
+            }
+            return AppendInputOutcome(
+                response: AppendInputResponseBody(
+                    .queued(delivery: input.delivery, inputID: input.inputId, targetRunID: input.targetRunId, position: position)
+                )
+            )
+        }
+    }
+
+    // MARK: - Queue reads and withdraw
+
+    func pendingInputsForAPI(conversationID: UUID) async -> [PendingInput] {
+        await deps.inputAdmission.pendingInputs(conversationID: conversationID)
+    }
+
+    func pendingInputCounts(conversationID: UUID) async -> PendingInputCounts {
+        await deps.inputAdmission.counts(conversationID: conversationID)
+    }
+
+    func withdrawPendingInputForAPI(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        let withdrawn = try await deps.inputAdmission.withdraw(conversationID: conversationID, inputID: inputID, requester: requester)
+        forgetPendingInputImages(inputID: inputID)
+        return withdrawn
+    }
+
+    // MARK: - Cancel
+
+    func cancelActiveRunForAPI(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        guard await modelConversation(id: conversationID) != nil else {
+            throw ConversationServiceError.conversationNotFound
+        }
+        let runtimeLifecycle = await currentLifecycleSnapshot(for: conversationID)
+        guard runID == runtimeLifecycle.currentStreamingRunID,
+              conversationID == runtimeLifecycle.activeStreamingConversationID else {
+            throw ConversationServiceError.cancelRunNotActive
+        }
+        let returned = await deps.inputAdmission.applyCancel(
+            conversationID: conversationID,
+            runID: runID,
+            canceller: canceller,
+            pending: pending
+        )
+        for input in returned {
+            forgetPendingInputImages(inputID: input.inputId)
+        }
+        try await cancelActiveRunForAPI(conversationID: conversationID, runID: runID)
+        return returned.map(\.inputId)
+    }
+
+    // MARK: - Run lifecycle hooks
+
+    /// Records a run that just opened so admission knows who opened it and whether it takes steers.
+    func registerRunWithInputAdmission(conversationID: UUID, runID: UUID, configuration: AgentRuntimeTurnConfiguration) async {
+        guard let conversation = await modelConversation(id: conversationID) else { return }
+        await deps.inputAdmission.registerRun(
+            conversationID: conversationID,
+            runID: runID,
+            opener: InputSubmitter.inProcess(configuration: configuration),
+            traits: await admissionRunTraits(for: conversation)
+        )
+    }
+
+    /// Applies the end-of-run queue disposition and starts the next followup when the outcome allows one.
+    func inputAdmissionRunDidEnd(conversationID: UUID, runID: UUID, result: AgentRuntimeRunResult) async {
+        let category = result.terminalReason?.category ?? Self.fallbackTerminalCategory(result.terminalState)
+        let disposition = RunEndDisposition(terminalCategory: category, canceller: nil, pending: .return)
+        let policy = await currentInputQueuePolicy(conversationID: conversationID)
+        guard let next = await deps.inputAdmission.runEnded(
+            conversationID: conversationID,
+            runID: runID,
+            disposition: disposition,
+            followupDrain: policy.followupDrain
+        ) else { return }
+        // Detached so the next run is not a child of (or cancelled with) the generation task that just ended.
+        Task.detached { [weak self] in
+            await self?.startFollowupRun(conversationID: conversationID, start: next)
+        }
+    }
+
+    func startNextFollowupRunIfIdle(conversationID: UUID) async {
+        let policy = await currentInputQueuePolicy(conversationID: conversationID)
+        guard await unregisteredActiveRunID(conversationID: conversationID) == nil,
+              let next = await deps.inputAdmission.reserveNextFollowupRun(conversationID: conversationID, drain: policy.followupDrain)
+        else { return }
+        await startFollowupRun(conversationID: conversationID, start: next)
+    }
+
+    /// Starts a followup through every gate a fresh `appendInput` passes. A refusing gate holds the queue with its
+    /// reason instead of dropping the input.
+    func startFollowupRun(conversationID: UUID, start: FollowupRunStart) async {
+        guard let head = start.inputs.first else {
+            await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
+            return
+        }
+        guard let conversation = await modelConversation(id: conversationID) else {
+            await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
+            await deps.inputAdmission.conversationClosed(conversationID: conversationID)
+            return
+        }
+        guard conversation.lifecycle == .active else {
+            await deps.inputAdmission.abandonReservation(
+                conversationID: conversationID,
+                runID: start.runID,
+                returning: start.inputs,
+                holdReason: "conversation_\(conversation.lifecycle.rawValue)"
+            )
+            return
+        }
+        let additional = start.inputs.dropFirst().map { input in
+            Message(
+                id: UUID(),
+                role: .user,
+                content: input.content.text,
+                images: pendingInputImages(for: input),
+                inputTrustRaw: MessageInputTrustCodec.sanitizedInputTrustRaw(input.submitter.inputTrustRaw)
+            )
+        }
+        let stream: ChatStreamResponse
+        do {
+            stream = try await sendMessageAndStreamResponse(
+                head.content.text,
+                images: pendingInputImages(for: head),
+                conversationID: conversationID,
+                configuration: Configuration(runtimeConfiguration: Self.turnConfiguration(forQueued: head)),
+                reservedRunID: start.runID,
+                additionalUserMessages: additional
+            )
+        } catch {
+            let holdReason = Self.followupHoldReason(for: error)
+            await deps.inputAdmission.abandonReservation(
+                conversationID: conversationID,
+                runID: start.runID,
+                returning: start.inputs,
+                holdReason: holdReason
+            )
+            deps.logger?.warning(
+                "[InputAdmission] followup start refused conversationID=\(conversationID.uuidString) runID=\(start.runID.uuidString) hold=\(holdReason ?? "none"): \(error)"
+            )
+            return
+        }
+        for input in start.inputs {
+            forgetPendingInputImages(inputID: input.inputId)
+            await deps.inputAdmission.noteDelivered(input, admission: .followup, runID: start.runID)
+        }
+        guard stream.runID == start.runID else {
+            // A control input answered without opening a run; the queue moves on.
+            await deps.inputAdmission.abandonReservation(conversationID: conversationID, runID: start.runID)
+            Self.drain(stream)
+            await startNextFollowupRunIfIdle(conversationID: conversationID)
+            return
+        }
+        Self.drain(stream)
+    }
+
+    // MARK: - Events
+
+    func publishInputQueueEvent(_ event: InputQueueEvent) async {
+        await publishRuntimeLifecycleEventIfBound(Self.lifecyclePayload(for: event))
+        // Queued, withdrawn, and delivered inputs already ride a state refresh from the request or run start that
+        // caused them; a hold happens after the run ended and nothing else republishes the counts.
+        if event.kind == .held {
+            await refreshPendingInputsOnConversationStateTopic(conversationID: event.conversationID)
+        }
+    }
+
+    func refreshPendingInputsOnConversationStateTopic(conversationID: UUID) async {
+        guard let refreshHandler = orchestrationStateTopicRefreshHandler() else { return }
+        let isTerminal = await isTerminalSnapshot(conversationID: conversationID)
+        guard let snapshot = await buildOrchestrationStateSnapshotFromSwiftAgentKit(
+            forStreamingConversation: conversationID,
+            isTerminalSnapshotAfterCompletion: isTerminal,
+            forceStreamingPhases: false
+        ) else { return }
+        await refreshHandler(conversationID, snapshot)
+    }
+
+    static func lifecyclePayload(for event: InputQueueEvent) -> RuntimeLifecycleEventPayload {
+        let input = event.input
+        let name: RuntimeLifecycleEventName
+        var reason: String?
+        var content: PendingInputContent?
+        switch event.kind {
+        case .queued:
+            name = .inputQueued
+        case .received:
+            name = .inputReceived
+        case .withdrawn:
+            name = .inputWithdrawn
+            reason = event.withdrawReason?.rawValue
+            content = input.content
+        case .converted:
+            name = .inputConverted
+        case .held:
+            name = .inputHeld
+            reason = input.heldReason
+        }
+        return RuntimeLifecycleEventPayload(
+            name: name,
+            conversationID: event.conversationID,
+            runID: event.runID,
+            originTrustLevel: event.kind == .received ? input.submitter.inputTrustRaw : nil,
+            inputID: input.inputId,
+            delivery: event.kind == .queued || event.kind == .converted ? input.delivery : nil,
+            targetRunID: event.kind == .queued ? input.targetRunId : nil,
+            position: event.position,
+            admission: event.admission,
+            reason: reason,
+            inputContent: content
+        )
+    }
+
+    // MARK: - Helpers
+
+    func admissionRunTraits(for conversation: ModelConversation) async -> InputAdmissionRunTraits {
+        let profile = await ContextEngineProjectionPolicyBuilder.resolvedModeProfile(
+            for: conversation,
+            modeRegistry: deps.modeRegistry,
+            logger: deps.logger
+        )
+        return InputAdmissionRunTraits(acceptsSteering: profile.runtime.acceptsSteering ?? true, acceptsImages: true)
+    }
+
+    func currentInputQueuePolicy(conversationID: UUID) async -> InputQueuePolicy {
+        InputQueuePolicy.resolve(metadata: await modelConversation(id: conversationID)?.metadata)
+    }
+
+    /// The run in flight for `conversationID`, whether admission reserved it or the runtime is streaming it.
+    func inFlightRunID(conversationID: UUID) async -> UUID? {
+        if let live = await deps.inputAdmission.liveRun(conversationID: conversationID) {
+            return live.runID
+        }
+        return await unregisteredActiveRunID(conversationID: conversationID)
+    }
+
+    /// A run the runtime is streaming that admission has no record of.
+    func unregisteredActiveRunID(conversationID: UUID) async -> UUID? {
+        let lifecycle = await currentLifecycleSnapshot(for: conversationID)
+        guard lifecycle.generationTask != nil,
+              lifecycle.activeStreamingConversationID == conversationID,
+              let runID = lifecycle.currentStreamingRunID
+        else { return nil }
+        if let live = await deps.inputAdmission.liveRun(conversationID: conversationID), live.runID == runID {
+            return nil
+        }
+        return runID
+    }
+
+    func rememberPendingInputImages(_ images: [Message.Image], inputID: UUID) {
+        sessionState.pendingInputImagesByInputID[inputID] = images
+    }
+
+    func forgetPendingInputImages(inputID: UUID) {
+        sessionState.pendingInputImagesByInputID.removeValue(forKey: inputID)
+    }
+
+    /// Images for a queued input: the in-memory copy from admission, else reloaded from the names it was sent with.
+    func pendingInputImages(for input: PendingInput) -> [Message.Image] {
+        if let cached = sessionState.pendingInputImagesByInputID[input.inputId] {
+            return cached
+        }
+        guard !input.content.attachments.isEmpty, let logger = deps.logger else { return [] }
+        return APILayerImageLoader.loadImages(names: input.content.attachments.map(\.name), logger: logger)
+    }
+
+    static func turnConfiguration(forQueued input: PendingInput) -> AgentRuntimeTurnConfiguration {
+        let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(input.submitter.inputTrustRaw)
+        var configuration = MessageOutputTurnConfiguration.forAPISend(
+            enableTools: input.turnProvenance.enableTools,
+            enableAgents: input.turnProvenance.enableAgents,
+            expectedPreviousTailHarnessMessageID: nil,
+            inputTrustRaw: trustRaw,
+            resolvedInputTrustClass: MessageInputTrustCodec.safePolicyClass(raw: trustRaw),
+            systemReminder: nil,
+            originSurface: input.turnProvenance.originSurface,
+            originSenderID: input.turnProvenance.originSenderID,
+            originSenderIsOwner: input.submitter.senderIsOwner
+        )
+        configuration.applyRunOptions(input.runOptions)
+        return configuration
+    }
+
+    static func fallbackTerminalCategory(_ state: AgentRuntimeTerminalState) -> ConversationRunTerminalCategory {
+        switch state {
+        case .completed: .naturalStop
+        case .cancelled: .externalCancellation
+        case .failed: .failure
+        }
+    }
+
+    /// `nil` puts the inputs back without holding them: another run owns the conversation and its end drains them.
+    static func followupHoldReason(for error: Error) -> String? {
+        switch error {
+        case ConversationServiceError.conversationRunInProgress:
+            return nil
+        case ConversationServiceError.modelUnavailable:
+            return "model_unavailable"
+        case ConversationServiceError.runtimeLaneUnavailable:
+            return "lane_admission"
+        case ConversationServiceError.harnessWorkspaceNotRecorded:
+            return "workspace_not_recorded"
+        default:
+            return "start_failed"
+        }
+    }
+
+    static func admissionError(for error: Error) -> Error {
+        if case let ConversationServiceError.conversationRunInProgress(_, activeRunID) = error {
+            return InputAdmissionError.runInProgress(activeRunID: activeRunID)
+        }
+        return error
+    }
+
+    static func drain(_ stream: ChatStreamResponse) {
+        Task {
+            for await _ in stream.partialContent {}
+        }
+    }
+}
+
+extension InputSubmitter {
+    /// The opener of a run started outside admission, from the turn's own provenance.
+    static func inProcess(configuration: AgentRuntimeTurnConfiguration) -> InputSubmitter {
+        let senderID = configuration.originSenderID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let principal = senderID.flatMap { $0.isEmpty || $0 == "*" ? nil : "sender:\($0)" } ?? InputSubmitter.localPrincipal
+        let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(configuration.inputTrustRaw)
+        return InputSubmitter(
+            principal: principal,
+            inputTrustRaw: trustRaw,
+            senderIsOwner: configuration.originSenderIsOwner,
+            origin: configuration.runLaneOrigin.isTrigger ? .trigger : .interactive
+        )
+    }
+}
+
+extension RunLaneOriginKind {
+    var isTrigger: Bool {
+        if case .trigger = self { return true }
+        return false
+    }
+}
+
+extension AgentRuntimeTurnConfiguration {
+    /// Applies a request's per-run overrides.
+    mutating func applyRunOptions(_ options: PendingInputRunOptions?) {
+        guard let options else { return }
+        if let modelSlug = options.modelSlug, !modelSlug.isEmpty {
+            turnModelSlug = modelSlug
+        }
+        if let maxIterations = options.maxIterations {
+            turnMaxIterations = max(1, maxIterations)
+        }
+        if let toolWhitelist = options.toolWhitelist {
+            let narrowed = Set(toolWhitelist)
+            turnToolAllowlist = turnToolAllowlist.map { $0.intersection(narrowed) } ?? narrowed
+        }
+    }
+}

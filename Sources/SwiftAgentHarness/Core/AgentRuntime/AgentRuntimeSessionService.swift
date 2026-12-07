@@ -51,6 +51,9 @@ public actor AgentRuntimeSessionService {
         self.outbound = outbound
         self.orchestrationCore = orchestrationCore
         self.toolSystemGateway = DefaultToolSystemGateway(visibilityGrants: deps.visibilityGrants)
+        deps.inputAdmission.installPublisher { [weak self] event in
+            await self?.publishInputQueueEvent(event)
+        }
     }
 
     nonisolated func installSubAgentSpawnService(_ spawnService: SubAgentSpawnService) {
@@ -173,11 +176,15 @@ public actor AgentRuntimeSessionService {
         )
     }
 
+    /// Starts a run for `text`. `reservedRunID` is the id input admission reserved for it; `additionalUserMessages`
+    /// are coalesced followups appended after the opening message, each its own user message.
     func sendMessageAndStreamResponse(
         _ text: String,
         images: [Message.Image],
         conversationID: UUID,
-        configuration: Configuration = .init()
+        configuration: Configuration = .init(),
+        reservedRunID: UUID? = nil,
+        additionalUserMessages: [Message] = []
     ) async throws -> ChatStreamResponse {
         guard let conv = await modelConversation(id: conversationID) else {
             throw ConversationServiceError.conversationNotFound
@@ -187,7 +194,9 @@ public actor AgentRuntimeSessionService {
             images: images,
             forConversation: conv,
             shouldTouchCurrentMessagesProjection: false,
-            configuration: configuration
+            configuration: configuration,
+            reservedRunID: reservedRunID,
+            additionalUserMessages: additionalUserMessages
         )
     }
 
@@ -196,7 +205,9 @@ public actor AgentRuntimeSessionService {
         images: [Message.Image],
         forConversation initial: ModelConversation,
         shouldTouchCurrentMessagesProjection: Bool,
-        configuration: Configuration = .init()
+        configuration: Configuration = .init(),
+        reservedRunID: UUID? = nil,
+        additionalUserMessages: [Message] = []
     ) async throws -> ChatStreamResponse {
         let conversation = initial
         let logger = deps.logger
@@ -211,6 +222,10 @@ public actor AgentRuntimeSessionService {
            runtimeLifecycle.activeStreamingConversationID == conversation.id,
            let busyRun = runtimeLifecycle.currentStreamingRunID {
             throw ConversationServiceError.conversationRunInProgress(conversationID: conversation.id, activeRunID: busyRun)
+        }
+        if let admitted = await deps.inputAdmission.liveRun(conversationID: conversation.id),
+           admitted.runID != reservedRunID {
+            throw ConversationServiceError.conversationRunInProgress(conversationID: conversation.id, activeRunID: admitted.runID)
         }
 
         var effectiveText = text
@@ -238,7 +253,7 @@ public actor AgentRuntimeSessionService {
             return blocked
         }
 
-        let runID = UUID()
+        let runID = reservedRunID ?? UUID()
         let sessionLaneKey = await sessionLaneKey(conversationID: conversation.id)
         if let admission = await acquireRunLane(
             sessionKey: sessionLaneKey,
@@ -274,6 +289,14 @@ public actor AgentRuntimeSessionService {
                 expectedPreviousTailHarnessMessageID: resolvedConfiguration.expectedPreviousTailHarnessMessageID,
                 transcriptRunID: runID
             )
+            for additional in additionalUserMessages {
+                _ = try await saveMessageToCache(
+                    additional,
+                    for: conversation.id,
+                    expectedPreviousTailHarnessMessageID: nil,
+                    transcriptRunID: runID
+                )
+            }
             guard var conversation = await modelConversation(id: sendingConversationID) else {
                 throw ConversationServiceError.conversationNotFound
             }

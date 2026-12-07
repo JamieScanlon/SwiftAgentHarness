@@ -47,6 +47,45 @@ enum MessageOutputTurnConfiguration {
         return out
     }
 
+    /// The configuration the API runtime boundary hands the session service for one append: interactive
+    /// surfaces get output-verb guidance and first-party trust stamping, surface-less callers get CLI defaults.
+    static func forAPISend(
+        enableTools: Bool,
+        enableAgents: Bool,
+        expectedPreviousTailHarnessMessageID: UUID?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        systemReminder: String?,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        harness: AgentHarnessConfiguration = AgentHarnessConfiguration.default
+    ) -> AgentRuntimeTurnConfiguration {
+        let base = AgentRuntimeTurnConfiguration(
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            ephemeralSystemReminder: systemReminder,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            runLaneOrigin: RunLaneResolver.runLaneOrigin(originSurface: originSurface)
+        )
+        if let originSurface, !originSurface.isEmpty {
+            return applyingDirectUserEntryTrustWhenEligible(
+                to: forInteractiveSend(
+                    base: base,
+                    originSurface: originSurface,
+                    originSenderID: originSenderID ?? "*",
+                    harness: harness
+                )
+            )
+        }
+        return forCLISend(base: base, originSenderID: originSenderID, harness: harness)
+    }
+
     /// REST append-message defaults.
     static func forRESTSend(
         enableTools: Bool,

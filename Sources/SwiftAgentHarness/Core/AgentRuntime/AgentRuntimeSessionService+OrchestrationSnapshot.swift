@@ -226,7 +226,7 @@ extension AgentRuntimeSessionService {
         await recordContextSnapshot(for: conversationID, from: response, requestConfig: requestConfig)
     }
 
-    private func isTerminalSnapshot(conversationID: UUID) async -> Bool {
+    func isTerminalSnapshot(conversationID: UUID) async -> Bool {
         let runtimeLifecycle = await currentLifecycleSnapshot(for: conversationID)
         if let runID = runtimeLifecycle.currentStreamingRunID,
            pendingTerminalReasonForSnapshot(conversationID: conversationID, runID: runID) != nil {
