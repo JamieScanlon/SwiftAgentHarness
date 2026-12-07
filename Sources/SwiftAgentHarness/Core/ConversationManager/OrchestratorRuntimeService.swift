@@ -20,7 +20,7 @@ public actor OrchestratorRuntimeService {
     private let orchestrationCore: AgentRuntimeOrchestrationCore
     nonisolated(unsafe) private var startup: ConversationStartupService!
     private let skillActivation: SkillActivationService
-    private let contextProjection: ContextProjectionService
+    let contextProjection: ContextProjectionService
     nonisolated(unsafe) private var spawn: (any SubAgentSpawnLifecycleServicing)!
     private let selection: ConversationSelectionAccessing
     nonisolated(unsafe) internal var modePolicy: (any OrchestratorModePolicyProviding)!
@@ -775,8 +775,8 @@ public actor OrchestratorRuntimeService {
             ToolSearchToolProvider(
                 resolveConversationID: { ConversationScope.current?.selfID ?? searchConv?.id },
                 catalog: deps.deferredTools,
-                load: { [weak self] conversationID, names in
-                    await self?.persistLoadedDeferredTools(names, conversationID: conversationID)
+                load: { [weak self] conversationID, names, queries in
+                    await self?.persistLoadedDeferredTools(names, conversationID: conversationID, trigger: .search, queries: queries)
                 }
             )
         )

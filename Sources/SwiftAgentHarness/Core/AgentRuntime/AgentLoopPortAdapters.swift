@@ -505,8 +505,11 @@ enum AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
-        spawnService: SubAgentSpawnService? = nil
+        spawnService: SubAgentSpawnService? = nil,
+        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil
     ) async -> ToolDispatchOutcome {
+        let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
+        if !admitted.isEmpty { await loadDeferredTools?(admitted) }
         let nested = nestedDispatcher(
             conversationID: conversationID,
             runID: runID,
@@ -590,12 +593,7 @@ enum AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings = .disabled
     ) async -> ToolDispatchOutcome {
         guard snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries) != nil else {
-            return .denied(
-                toolResultMessage(
-                    toolCallId: call.id,
-                    content: "Tool dispatch denied: tool not in effective allow-list."
-                )
-            )
+            return .denied(toolResultMessage(toolCallId: call.id, content: unknownToolText(snapshot: snapshot)))
         }
         let bindingPreApproved = ToolCallApprovalPolicy.isBindingPreApproved(
             call: call,
@@ -706,6 +704,14 @@ enum AgentLoopToolDispatch {
         }
     }
 
+    static let notInAllowListText = "Tool dispatch denied: tool not in effective allow-list."
+
+    /// A call to a tool the model wasn't offered. When deferred tools can still be loaded, point at the search.
+    static func unknownToolText(snapshot: RuntimeToolTurnPolicySnapshot) -> String {
+        guard snapshot.offersToolSearch else { return notInAllowListText }
+        return notInAllowListText + " Some tools must be loaded first: call \(DeferredToolLoading.searchToolName) to find and load them."
+    }
+
     /// Returns true when any call in the batch should force serial per-call dispatch
     /// (approval-gated, deny-gated, or sub-agent delegate).
     static func batchRequiresSerialFallback(
@@ -760,9 +766,12 @@ enum AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
-        spawnService: SubAgentSpawnService? = nil
+        spawnService: SubAgentSpawnService? = nil,
+        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil
     ) async -> [ToolDispatchOutcome] {
         guard !calls.isEmpty else { return [] }
+        let (snapshot, admitted) = snapshot.admittingDeferredTools(named: calls.map(\.name))
+        if !admitted.isEmpty { await loadDeferredTools?(admitted) }
         if calls.count == 1 {
             return [
                 await dispatch(

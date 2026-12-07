@@ -68,7 +68,7 @@ struct ToolCallersTests {
             entry("read_file"),
             entry("lookup", tags: [ToolCallers.tag([.tools])]),
             entry("ask_user"),
-            entry("cold", tags: [DeferredToolLoading.deferLoadingTag]),
+            entry("cold", tags: [DeferredToolLoading.loadingTag(.deferred)]),
             entry(DeferredToolLoading.searchToolName),
         ]
         let decisions = entries.map { (entry: $0, decision: ToolAvailabilityDecision.allowedDefault) }

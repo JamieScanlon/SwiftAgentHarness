@@ -35,6 +35,27 @@ extension ConversationManager {
         )
     }
 
+    /// The deferred tools the parent had loaded at the split anchor, rebuilt from its journal. Nil when the parent
+    /// never journaled a load, in which case the child keeps the metadata it was copied with.
+    func inheritedDeferredToolNamesForSplitAnchor(parentConversationID: UUID, anchorMessageID: UUID) -> Set<String>? {
+        guard let transcript = try? harnessSessionPersistence.readTranscriptEntries(conversationID: parentConversationID, request: .full),
+              let anchorSequence = try? harnessSessionPersistence.transcriptEntry(
+                  conversationID: parentConversationID,
+                  messageID: anchorMessageID
+              ).sequence
+        else { return nil }
+        let loads = transcript.compactMap { entry -> (sequence: Int, names: [String])? in
+            guard entry.type == .conversationJournal,
+                  let envelope = try? SessionTranscriptJournalEnvelopeCodec.decode(entry.payloadJSON),
+                  envelope.kind == ConversationEventKind.deferredToolsLoaded.rawValue,
+                  let payload = ConversationEventCodec.decode(DeferredToolsLoadedEventPayload.self, from: envelope.innerPayloadJSON)
+            else { return nil }
+            return (entry.sequence, payload.toolNames)
+        }
+        guard !loads.isEmpty else { return nil }
+        return Set(loads.filter { $0.sequence <= anchorSequence }.flatMap(\.names))
+    }
+
     func resolveInheritedModeSnapshotForSplitAnchor(
         parentConversationID: UUID,
         anchorMessageID: UUID,

@@ -188,8 +188,16 @@ extension AgentRuntimeSessionService {
             parentLookup: { [deps] id in
                 await deps.persistenceDomain.modelConversation(id: id)
             },
-            spawnService: subAgentSpawnServiceForRuntime()
+            spawnService: subAgentSpawnServiceForRuntime(),
+            loadDeferredTools: deferredToolLoader(conversationID: conversationID)
         )
+    }
+
+    /// Loads deferred tools the model called directly, so later requests offer them.
+    func deferredToolLoader(conversationID: UUID) -> @Sendable ([String]) async -> Void {
+        { [orchestratorRuntime] names in
+            await orchestratorRuntime.persistLoadedDeferredTools(names, conversationID: conversationID, trigger: .directCall, queries: [])
+        }
     }
 
     func waitForToolApprovalResolution(
@@ -449,7 +457,8 @@ extension AgentRuntimeSessionService {
                     parentLookup: { [deps = self.deps] id in
                         await deps.persistenceDomain.modelConversation(id: id)
                     },
-                    spawnService: self.subAgentSpawnServiceForRuntime()
+                    spawnService: self.subAgentSpawnServiceForRuntime(),
+                    loadDeferredTools: self.deferredToolLoader(conversationID: conversationID)
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {
                     return initial
@@ -650,7 +659,8 @@ extension AgentRuntimeSessionService {
                     parentLookup: { [deps = self.deps] id in
                         await deps.persistenceDomain.modelConversation(id: id)
                     },
-                    spawnService: self.subAgentSpawnServiceForRuntime()
+                    spawnService: self.subAgentSpawnServiceForRuntime(),
+                    loadDeferredTools: self.deferredToolLoader(conversationID: conversationID)
                 )
             },
             dispatchApprovalFn: { [self] call, snapshot, conversationID, runID, iteration, modelID, lifecycleEmitter in

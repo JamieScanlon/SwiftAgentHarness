@@ -110,6 +110,13 @@ protocol OrchestratorRuntimeToolPolicyServicing: Sendable {
         model: Model,
         conversation: ModelConversation?
     ) async -> SwiftAgentKitOrchestrator?
+    /// Adds deferred tools to the conversation's loaded set.
+    func persistLoadedDeferredTools(
+        _ names: [String],
+        conversationID: UUID,
+        trigger: DeferredToolLoadTrigger,
+        queries: [String]
+    ) async
 }
 
 protocol ContextProjectionTransformServicing: Sendable {
@@ -298,6 +305,13 @@ extension OrchestratorRuntimeToolPolicyServicing {
     func skillCandidates(for conversation: ModelConversation) async -> [SkillCandidate] {
         []
     }
+
+    func persistLoadedDeferredTools(
+        _ names: [String],
+        conversationID: UUID,
+        trigger: DeferredToolLoadTrigger,
+        queries: [String]
+    ) async {}
 }
 
 extension ToolApprovalRuntimeServicing {

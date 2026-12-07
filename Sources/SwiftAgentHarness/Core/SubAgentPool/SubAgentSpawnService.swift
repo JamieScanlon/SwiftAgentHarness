@@ -315,8 +315,9 @@ public actor SubAgentSpawnService {
                 selectionBehavior: selectionBehavior,
                 childLineageKind: .subAgent
             )
+            // A child loads its own deferred tools: the parent's loaded set says nothing about the child's task.
             let meta = metadataBySettingSubAgentDepth(
-                launchPlan.request.metadata ?? parentConversation.metadata,
+                DeferredToolLoading.replacingLoadedToolNames([], in: launchPlan.request.metadata ?? parentConversation.metadata),
                 depth: parentDepth + 1,
                 lifecycleID: lifecycleID,
                 delegateToolName: launchPlan.delegationContext.delegateToolName,

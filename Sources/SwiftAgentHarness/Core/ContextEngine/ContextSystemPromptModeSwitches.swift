@@ -60,7 +60,8 @@ enum ContextSystemPromptModeSwitches {
             subAgentContextPrompt: subAgentPrompt,
             registryProfileID: resolvedProfile.id,
             modeCompactionLevel: compactionLevel,
-            workspaceRoot: conversation.harnessPersistenceCwd?.trimmedOrNil
+            workspaceRoot: conversation.harnessPersistenceCwd?.trimmedOrNil,
+            deferredToolDirectory: DeferredToolDirectory.text(from: conversation.metadata)
         )
 
         var modeContribution = SystemPromptContribution(source: .mode)

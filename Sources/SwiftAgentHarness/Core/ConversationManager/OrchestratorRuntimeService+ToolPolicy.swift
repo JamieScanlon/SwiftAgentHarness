@@ -292,7 +292,11 @@ extension OrchestratorRuntimeService {
         allEntries: [ToolRegistryEntry],
         conversation: ModelConversation,
         configuration: HarnessRuntimeSession.Configuration
-    ) async -> (offered: [RuntimeToolAvailabilitySnapshot], callable: [RuntimeToolAvailabilitySnapshot]) {
+    ) async -> (
+        offered: [RuntimeToolAvailabilitySnapshot],
+        callable: [RuntimeToolAvailabilitySnapshot],
+        deferred: [RuntimeToolAvailabilitySnapshot]
+    ) {
         let modeCtx = await installedModePolicy.modePolicyContext(for: conversation)
         let runtimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
         let groupIndex = ToolPolicyGroupIndex.build(from: allEntries)
@@ -313,29 +317,81 @@ extension OrchestratorRuntimeService {
                 )
             }
         let resolved = ToolOfferResolution.offered(decisions, conversation: conversation)
-        await deps.deferredTools.setCandidates(DeferredToolLoading.candidates(resolved), for: conversation.id)
+        let candidates = DeferredToolLoading.candidates(resolved)
+        await deps.deferredTools.setCandidates(candidates, for: conversation.id)
+        await persistDeferredToolDirectoryIfChanged(candidates, conversation: conversation)
+        let unfitPins = DeferredToolPlacement.place(
+            decisions.filter { $0.decision.isAdvertisedToModel }.map(\.entry)
+        ).unfitPins
+        for name in await deps.deferredTools.newlyUnfitPins(unfitPins) {
+            deps.logger?.warning("[ToolSearch] pinned tool \(name) doesn't fit the pinned-tool budget and stays deferred")
+        }
         let offered = resolved
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
         let callable = ToolOfferResolution.callable(decisions)
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
-        return (offered, callable)
+        let deferredNames = Set(DeferredToolLoading.candidates(resolved).map(\.name))
+        let deferred = decisions
+            .filter { deferredNames.contains($0.entry.name) }
+            .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
+            .sorted { $0.entry.name < $1.entry.name }
+        return (offered, callable, deferred)
     }
 
-    /// Records tools `tool_search` loaded, so the conversation's next turn snapshot offers them.
-    func persistLoadedDeferredTools(_ names: [String], conversationID: UUID) async {
-        guard !names.isEmpty, var conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        conversation.metadata = DeferredToolLoading.mergingLoadedToolNames(Set(names), into: conversation.metadata)
+    /// Keeps the directory of loadable tools in conversation metadata, where prompt assembly (and its replay) reads
+    /// it. Written only when the policy-filtered catalog changes, so the cached prefix stays byte-stable.
+    private func persistDeferredToolDirectoryIfChanged(_ candidates: [DeferredToolCandidate], conversation: ModelConversation) async {
+        let rendered = DeferredToolDirectory.render(candidates)
+        guard rendered?.text != DeferredToolDirectory.text(from: conversation.metadata),
+              var latest = await deps.persistenceDomain.modelConversation(id: conversation.id)
+        else { return }
+        latest.metadata = DeferredToolDirectory.replacingText(rendered?.text, in: latest.metadata)
+        await persistConversationMetadata(latest)
+        if let rendered {
+            deps.logger?.info("[ToolSearch] directory conversation=\(conversation.id) tier=\(rendered.tier.rawValue) tools=\(candidates.count)")
+        }
+    }
+
+    private func persistConversationMetadata(_ conversation: ModelConversation) async {
+        var conversation = conversation
         conversation.updatedAt = Date()
         await deps.persistenceDomain.replaceConversationInRegistry(conversation)
-        if let metadata = conversation.metadata {
-            do {
-                try await deps.persistenceDomain.persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
-            } catch {
-                deps.logger?.warning("[ToolSearch] Failed to persist loaded tools for \(conversationID): \(error)")
-            }
+        guard let metadata = conversation.metadata else { return }
+        do {
+            try await deps.persistenceDomain.persistConversationMetadataToCache(conversationID: conversation.id, metadata: metadata)
+        } catch {
+            deps.logger?.warning("[ToolSearch] Failed to persist conversation metadata for \(conversation.id): \(error)")
         }
+    }
+
+    /// Records loaded deferred tools, so the conversation's next model request offers them. The loaded set lives in
+    /// conversation metadata; each load is also journaled, so a branch can rebuild the set as of its fork point, and
+    /// logged as a cache-breaking event, because it rewrites the cached tool block.
+    func persistLoadedDeferredTools(
+        _ names: [String],
+        conversationID: UUID,
+        trigger: DeferredToolLoadTrigger,
+        queries: [String] = []
+    ) async {
+        guard !names.isEmpty, var conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
+        let newlyLoaded = Set(names).subtracting(DeferredToolLoading.loadedToolNames(from: conversation.metadata))
+        guard !newlyLoaded.isEmpty else { return }
+        do {
+            try await deps.persistenceDomain.appendDeferredToolsLoadedEvent(
+                conversationID: conversationID,
+                payload: DeferredToolsLoadedEventPayload(toolNames: newlyLoaded.sorted(), trigger: trigger.rawValue, queries: queries)
+            )
+        } catch {
+            deps.logger?.warning("[ToolSearch] Failed to journal loaded tools for \(conversationID): \(error)")
+        }
+        await contextProjection.recordCacheBreakEvent(conversationID: conversationID, reason: .deferredToolLoad)
+        deps.logger?.info(
+            "[ToolSearch] loaded conversation=\(conversationID) trigger=\(trigger.rawValue) tools=\(newlyLoaded.sorted().joined(separator: ",")) queries=\(queries.joined(separator: " | "))"
+        )
+        conversation.metadata = DeferredToolLoading.mergingLoadedToolNames(newlyLoaded, into: conversation.metadata)
+        await persistConversationMetadata(conversation)
     }
 
     func buildToolTurnPolicySnapshot(
@@ -385,6 +441,7 @@ extension OrchestratorRuntimeService {
             availabilitySnapshots: availabilitySnapshots,
             effectiveEntries: effectiveEntries,
             callableSnapshots: resolvedAvailability.callable,
+            deferredSnapshots: resolvedAvailability.deferred,
             dispatchContract: dispatchContract,
             groupIndex: ToolPolicyGroupIndex.build(from: allEntries),
             nameIndex: nameIndexBuild.index,

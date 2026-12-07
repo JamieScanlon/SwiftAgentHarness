@@ -7,6 +7,9 @@ enum ConversationEventKind: String {
     case messageAppended = "message_appended"
     /// Raw-stream durability marker when interaction mode / phase changes (harness mode history).
     case interactionModeChanged = "interaction_mode_changed"
+    /// Deferred tools loaded into the conversation (`DeferredToolsLoadedEventPayload`). Branches rebuild their loaded
+    /// set from these, up to the fork point.
+    case deferredToolsLoaded = "deferred_tools_loaded"
     /// Turn summary for UI projection (`SummaryCreatedEventPayload`).
     case turnSummaryEvent = "turn_summary_event"
     case turnFinalized = "turn_finalized"
@@ -218,6 +221,13 @@ struct CompletionAnnounceEventPayload: Codable, Sendable {
         self.pendingNotification = pendingNotification
         self.createdAt = createdAt
     }
+}
+
+struct DeferredToolsLoadedEventPayload: Codable, Sendable, Equatable {
+    var toolNames: [String]
+    /// `search` or `direct_call`.
+    var trigger: String
+    var queries: [String]
 }
 
 struct InteractionModeChangedEventPayload: Codable, Sendable, Equatable {

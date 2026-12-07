@@ -171,6 +171,11 @@ public struct SystemPrompt: Sendable {
             assemblyKind: assemblyKind,
             strictAgentHarnessPrompts: strictAgentHarnessPrompts
         )
+        if let directory = assemblyContext.deferredToolDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !directory.isEmpty {
+            let capabilities = sections[.capabilities]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            sections[.capabilities] = capabilities.isEmpty ? directory : capabilities + "\n\n" + directory
+        }
         Self.applySectionProvenanceTags(
             sections: &sections,
             resolved: resolved,

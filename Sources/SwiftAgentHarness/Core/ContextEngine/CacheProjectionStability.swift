@@ -17,6 +17,8 @@ public enum CacheBreakEventReason: String, Sendable, Equatable, Codable {
   case memorySnapshotRefresh
   case manualCompaction
   case cacheExpiry
+  /// Deferred tools were loaded into the model's tool list.
+  case deferredToolLoad
 }
 
 public enum ProjectionStabilityContract {

@@ -875,6 +875,12 @@ final class ConversationManager {
             let splitMode = InteractionMode(rawValue: inheritedModeSnapshot.interactionModeRaw) ?? .chat
             newConversation.interactionMode = splitMode
             newConversation.modeProfileID = inheritedModeSnapshot.modeProfileID
+            if let inheritedLoads = inheritedDeferredToolNamesForSplitAnchor(
+                parentConversationID: sourceConversationID,
+                anchorMessageID: messageID
+            ) {
+                newConversation.metadata = DeferredToolLoading.replacingLoadedToolNames(inheritedLoads, in: newConversation.metadata)
+            }
             try copyInheritedJournalTranscriptEntriesForBranch(
                 parentConversationID: sourceConversationID,
                 childConversationID: newConversationID,

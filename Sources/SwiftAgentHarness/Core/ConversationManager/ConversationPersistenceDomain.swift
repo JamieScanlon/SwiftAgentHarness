@@ -179,6 +179,17 @@ public actor ConversationPersistenceDomain {
         )
     }
 
+    func appendDeferredToolsLoadedEvent(conversationID: UUID, payload: DeferredToolsLoadedEventPayload) throws {
+        try TranscriptConversationJournalWriter.appendRawJournalEntry(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID,
+            kind: .deferredToolsLoaded,
+            innerPayloadJSON: ConversationEventCodec.encode(payload),
+            createdAt: Date(),
+            expectedRawSequence: nil
+        )
+    }
+
     func routingAppendInteractionModeChangedEvent(
         conversationID: UUID,
         payload: InteractionModeChangedEventPayload,

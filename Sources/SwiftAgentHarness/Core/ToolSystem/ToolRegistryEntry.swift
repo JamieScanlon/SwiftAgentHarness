@@ -32,8 +32,6 @@ struct ToolRegistryEntry: Sendable {
         case compactionProtected = "compaction-protected"
         /// Images whose coordinates are mapped back through recorded geometry; resizing them misplaces every click.
         case geometryBoundImages = "geometry-bound-images"
-        /// Kept out of the model's tool list until `tool_search` loads it for the conversation.
-        case deferLoading = "defer-loading"
         /// A failure stops the rest of the model's batch, as vendor computer-use toolsets require.
         case haltsBatchOnFailure = "halts-batch-on-failure"
         /// Enforces its own wall-clock budget, such as a sub-agent's run timeout, so the per-call tool timeout
@@ -90,6 +88,13 @@ struct ToolRegistryEntry: Sendable {
     let searchHint: String?
     /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
     let callers: Set<ToolCaller>
+    /// The `loading` the provider declared; nil takes the source default.
+    let declaredLoading: ToolLoading?
+
+    /// Whether the schema is offered up front or held back until a search loads it.
+    var loading: ToolLoading {
+        declaredLoading ?? DeferredToolLoading.defaultLoading(transportKind: transportKind, source: source)
+    }
 
     var name: String { definition.name }
     var description: String { definition.description }
@@ -114,10 +119,12 @@ struct ToolRegistryEntry: Sendable {
         maxResultSizeBeforeSpill: Int? = nil,
         spillExempt: Bool? = nil,
         searchHint: String? = nil,
-        callers: Set<ToolCaller>? = nil
+        callers: Set<ToolCaller>? = nil,
+        loading: ToolLoading? = nil
     ) {
         self.definition = definition
         self.searchHint = searchHint
+        self.declaredLoading = loading
         self.callers = callers.flatMap { $0.isEmpty ? nil : $0 }
             ?? ToolCallers.defaultCallers(definition: definition, transportKind: transportKind, source: source)
         self.source = source
@@ -161,7 +168,8 @@ struct ToolRegistryEntry: Sendable {
         normalizedPropertyCount: Int? = nil,
         canonicalParametersSchema: JSON? = nil,
         aliases: [String]? = nil,
-        callers: Set<ToolCaller>? = nil
+        callers: Set<ToolCaller>? = nil,
+        loading: ToolLoading? = nil
     ) {
         let transportKind: TransportKind
         switch source {
@@ -191,7 +199,8 @@ struct ToolRegistryEntry: Sendable {
             normalizedPropertyCount: normalizedPropertyCount,
             canonicalParametersSchema: canonicalParametersSchema,
             aliases: aliases,
-            callers: callers
+            callers: callers,
+            loading: loading
         )
     }
 
@@ -278,7 +287,8 @@ struct ToolRegistryEntry: Sendable {
             maxResultSizeBeforeSpill: nil,
             spillExempt: ToolRegistrySpillPolicy.isSpillExempt(toolName: descriptor.definition.name),
             searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
-            callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags)
+            callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
+            loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags)
         )
     }
 
@@ -305,7 +315,8 @@ struct ToolRegistryEntry: Sendable {
             maxResultSizeBeforeSpill: maxResultSizeBeforeSpill,
             spillExempt: spillExempt,
             searchHint: searchHint,
-            callers: callers
+            callers: callers,
+            loading: declaredLoading
         )
     }
 

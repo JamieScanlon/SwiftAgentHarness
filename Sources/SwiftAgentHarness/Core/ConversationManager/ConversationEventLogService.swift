@@ -103,7 +103,7 @@ struct ConversationEventLogService: Sendable {
 extension ConversationEventKind {
     var journalStream: ConversationJournalStream {
         switch self {
-        case .messageAppended, .interactionModeChanged:
+        case .messageAppended, .interactionModeChanged, .deferredToolsLoaded:
             return .raw
         case .turnSummaryEvent, .turnFinalized, .compactionApplied, .contextCompactionCheckpoint, .memoryInjectionSnapshotCheckpoint, .toolResultTrimCheckpoint, .systemPromptAssemblyCheckpoint, .attachmentProjectionCheckpoint, .attachmentDigestCheckpoint, .runLifecycleEvent, .toolAuditLifecycleEvent, .toolUsageSummaryEvent, .checkpointInvalidated, .completionAnnounceEvent:
             return .derived
