@@ -38,15 +38,18 @@ extension AgentRuntimeSessionService {
             return try await releaseHeldInputsForContinue(command, conversationID: conversationID)
         }
 
-        let chainOpener = await admission.chainOpener(conversationID: conversationID, runID: latest.id)
+        let chain = await admission.runChain(conversationID: conversationID, runID: latest.id)
+        let chainOpener = chain?.chainOpener
             ?? InputSubmitter(principal: InputSubmitter.localPrincipal, inputTrustRaw: nil, senderIsOwner: nil, origin: .interactive)
         guard command.submitter.isOwner || command.submitter.principal == chainOpener.principal else {
             throw InputAdmissionError.continueForbidden
         }
 
+        let runOptions = PendingInputRunOptions(continuing: chain?.runOptions, override: command.runOptions)
         let runID = try await admission.reserveContinue(
             conversationID: conversationID,
             chainOpener: chainOpener,
+            runOptions: runOptions,
             traits: await admissionRunTraits(for: conversation),
             unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversationID)
         )
@@ -58,7 +61,7 @@ extension AgentRuntimeSessionService {
         // Run start is the continued run's first steering boundary: held steers meant for this work land here.
         let heldSteers = await admission.drainSteering(conversationID: conversationID, runID: runID, closeIfEmpty: false)
 
-        let configuration = Self.turnConfiguration(continuing: chainOpener, request: command)
+        let configuration = Self.turnConfiguration(continuing: chainOpener, runOptions: runOptions, request: command)
         let markerID = UUID()
         let interruptedResults = Self.interruptedToolResults(for: conversation.messages)
         let steerMessages = heldSteers.map { steer in
@@ -186,9 +189,13 @@ extension AgentRuntimeSessionService {
         }
     }
 
-    /// A continued run acts with its chain opener's trust and principal. The caller may switch the model and narrow
-    /// the tool whitelist, never anything else.
-    static func turnConfiguration(continuing chainOpener: InputSubmitter, request: AppendInputCommand) -> AgentRuntimeTurnConfiguration {
+    /// A continued run acts with its chain opener's trust and principal, and with `runOptions` as resolved by
+    /// ``PendingInputRunOptions/init(continuing:override:)``.
+    static func turnConfiguration(
+        continuing chainOpener: InputSubmitter,
+        runOptions: PendingInputRunOptions?,
+        request: AppendInputCommand
+    ) -> AgentRuntimeTurnConfiguration {
         let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(chainOpener.inputTrustRaw)
         let senderID = chainOpener.principal.hasPrefix("sender:")
             ? String(chainOpener.principal.dropFirst("sender:".count))
@@ -204,9 +211,7 @@ extension AgentRuntimeSessionService {
             originSenderID: senderID,
             originSenderIsOwner: chainOpener.senderIsOwner
         )
-        if let options = request.runOptions {
-            configuration.applyRunOptions(PendingInputRunOptions(modelSlug: options.modelSlug, toolWhitelist: options.toolWhitelist))
-        }
+        configuration.applyRunOptions(runOptions)
         return configuration
     }
 }

@@ -93,7 +93,7 @@ actor InputAdmissionCoordinator {
     private var records: [UUID: PendingInputQueueRecord] = [:]
     private var liveRuns: [UUID: LiveRun] = [:]
     /// Original opener per run id, kept after the run ends so a `continue` can find its chain's authority.
-    private var chainOpenersByRunID: [UUID: InputSubmitter] = [:]
+    private var chainsByRunID: [UUID: PendingInputRunChain] = [:]
 
     init(
         store: any PendingInputQueueStoring = InMemoryPendingInputQueueStore(),
@@ -146,7 +146,7 @@ actor InputAdmissionCoordinator {
         }
         let chain = chainOpener ?? opener
         liveRuns[conversationID] = LiveRun(runID: runID, opener: opener, traits: traits, chainOpener: chain)
-        rememberChain(conversationID: conversationID, runID: runID, chainOpener: chain)
+        rememberChain(PendingInputRunChain(runId: runID, chainOpener: chain), conversationID: conversationID)
     }
 
     /// Drops a reservation whose run never started. Inputs the caller had already taken off the queue go back in
@@ -180,16 +180,20 @@ actor InputAdmissionCoordinator {
         }
     }
 
-    /// The original opener of `runID`'s chain, from memory or the durable record.
-    func chainOpener(conversationID: UUID, runID: UUID) -> InputSubmitter? {
-        chainOpenersByRunID[runID]
-            ?? loadRecord(conversationID).runChains.last { $0.runId == runID }?.chainOpener
+    /// `runID`'s chain opener and run options, from memory or the durable record.
+    func runChain(conversationID: UUID, runID: UUID) -> PendingInputRunChain? {
+        chainsByRunID[runID] ?? loadRecord(conversationID).runChains.last { $0.runId == runID }
     }
 
-    private func rememberChain(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter) {
-        chainOpenersByRunID[runID] = chainOpener
+    /// The original opener of `runID`'s chain, from memory or the durable record.
+    func chainOpener(conversationID: UUID, runID: UUID) -> InputSubmitter? {
+        runChain(conversationID: conversationID, runID: runID)?.chainOpener
+    }
+
+    private func rememberChain(_ chain: PendingInputRunChain, conversationID: UUID) {
+        chainsByRunID[chain.runId] = chain
         var record = loadRecord(conversationID)
-        record.rememberRunChain(runID: runID, chainOpener: chainOpener)
+        record.rememberRunChain(chain)
         saveRecord(record)
     }
 
@@ -225,7 +229,10 @@ actor InputAdmissionCoordinator {
                     traits: request.startTraits,
                     chainOpener: request.submitter
                 )
-                rememberChain(conversationID: conversationID, runID: runID, chainOpener: request.submitter)
+                rememberChain(
+                    PendingInputRunChain(runId: runID, chainOpener: request.submitter, runOptions: request.runOptions),
+                    conversationID: conversationID
+                )
                 return .start(inputID: inputID, runID: runID)
             }
             // Held or still-waiting inputs drain first; the new input queues behind them whatever it asked for.
@@ -279,9 +286,11 @@ actor InputAdmissionCoordinator {
     }
 
     /// Reserves a run for a `continue`. Throws `RunInProgress` when a run is in flight; a continue is never a steer.
+    /// `runOptions` are the continued run's effective options, which a later `continue` of it inherits.
     func reserveContinue(
         conversationID: UUID,
         chainOpener: InputSubmitter,
+        runOptions: PendingInputRunOptions? = nil,
         traits: InputAdmissionRunTraits,
         unregisteredActiveRunID: UUID?
     ) throws -> UUID {
@@ -290,7 +299,10 @@ actor InputAdmissionCoordinator {
         }
         let runID = UUID()
         liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
-        rememberChain(conversationID: conversationID, runID: runID, chainOpener: chainOpener)
+        rememberChain(
+            PendingInputRunChain(runId: runID, chainOpener: chainOpener, runOptions: runOptions),
+            conversationID: conversationID
+        )
         return runID
     }
 
@@ -461,7 +473,8 @@ actor InputAdmissionCoordinator {
         let batchIDs = Set(batch.map(\.inputId))
         record.inputs.removeAll { batchIDs.contains($0.inputId) }
         let runID = UUID()
-        record.rememberRunChain(runID: runID, chainOpener: head.submitter)
+        let chain = PendingInputRunChain(runId: runID, chainOpener: head.submitter, runOptions: head.runOptions)
+        record.rememberRunChain(chain)
         saveRecord(record)
         liveRuns[conversationID] = LiveRun(
             runID: runID,
@@ -469,7 +482,7 @@ actor InputAdmissionCoordinator {
             traits: .permissive,
             chainOpener: head.submitter
         )
-        chainOpenersByRunID[runID] = head.submitter
+        chainsByRunID[runID] = chain
         return FollowupRunStart(runID: runID, inputs: batch)
     }
 

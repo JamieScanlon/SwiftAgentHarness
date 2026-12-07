@@ -470,6 +470,41 @@ struct AgentRuntimeAdmissionScreeningTests {
     }
 }
 
+@Suite("Continued run options")
+struct ContinuedRunOptionsTests {
+    @Test("a continued run inherits the resumed run's options; the caller swaps the model and can only narrow tools")
+    func inheritance() {
+        let inherited = PendingInputRunOptions(modelSlug: "m-1", maxIterations: 4, toolWhitelist: ["read_file", "grep", "edit"])
+        #expect(PendingInputRunOptions(continuing: inherited, override: nil) == inherited)
+        #expect(
+            PendingInputRunOptions(
+                continuing: inherited,
+                override: PendingInputRunOptions(modelSlug: "m-2", maxIterations: 99, toolWhitelist: ["edit", "read_file", "shell"])
+            ) == PendingInputRunOptions(modelSlug: "m-2", maxIterations: 4, toolWhitelist: ["read_file", "edit"])
+        )
+        #expect(
+            PendingInputRunOptions(continuing: nil, override: PendingInputRunOptions(maxIterations: 9, toolWhitelist: ["grep"]))
+                == PendingInputRunOptions(toolWhitelist: ["grep"])
+        )
+        #expect(PendingInputRunOptions(continuing: nil, override: PendingInputRunOptions(maxIterations: 9)) == nil)
+    }
+
+    @Test("the continued turn applies the resolved options with the chain opener's trust")
+    func turnConfiguration() {
+        let opener = InputSubmitter(principal: "sender:u-1", inputTrustRaw: "channel-trusted", senderIsOwner: false, origin: .channel)
+        let configuration = AgentRuntimeSessionService.turnConfiguration(
+            continuing: opener,
+            runOptions: PendingInputRunOptions(modelSlug: "m-2", maxIterations: 4, toolWhitelist: ["read_file"]),
+            request: AppendInputCommand(conversationID: UUID(), kind: .continue, text: "", submitter: opener)
+        )
+        #expect(configuration.turnModelSlug == "m-2")
+        #expect(configuration.turnMaxIterations == 4)
+        #expect(configuration.turnToolAllowlist == ["read_file"])
+        #expect(configuration.originSenderID == "u-1")
+        #expect(configuration.originSenderIsOwner == false)
+    }
+}
+
 @Suite("Continue through the agent runtime")
 struct AgentRuntimeContinueTests {
     @Test("continue resumes an errored run in a new linked run, then drains the held followups after it")

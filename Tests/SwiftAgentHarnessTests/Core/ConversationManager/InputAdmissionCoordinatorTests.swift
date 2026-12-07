@@ -559,6 +559,35 @@ struct InputAdmissionQueueTests {
         #expect(await second.pendingInputs(conversationID: conversationID).map(\.content.text) == ["survives"])
     }
 
+    @Test("A run's chain opener and run options outlive the coordinator, so a later continue inherits them")
+    func runChainIsDurable() async throws {
+        let store = InMemoryPendingInputQueueStore()
+        let conversationID = UUID()
+        let options = PendingInputRunOptions(modelSlug: "m-1", maxIterations: 4, toolWhitelist: ["read_file"])
+        let first = InputAdmissionCoordinator(store: store)
+        let decision = try await first.admit(S.request(conversationID: conversationID, submitter: S.bob, runOptions: options))
+        guard case .start(_, let runID) = decision else {
+            Issue.record("expected a run start, got \(decision)")
+            return
+        }
+
+        let second = InputAdmissionCoordinator(store: store)
+        let chain = try #require(await second.runChain(conversationID: conversationID, runID: runID))
+        #expect(chain.chainOpener.principal == "bob")
+        #expect(chain.runOptions == options)
+    }
+
+    @Test("A queued followup's run options travel to the run it opens")
+    func followupRunChainKeepsOptions() async throws {
+        let coordinator = InputAdmissionCoordinator(store: InMemoryPendingInputQueueStore())
+        let conversationID = UUID()
+        let options = PendingInputRunOptions(maxIterations: 2)
+        let runID = try await S.startRun(coordinator, conversationID: conversationID)
+        _ = try await coordinator.admit(S.request(conversationID: conversationID, delivery: .followup, runOptions: options))
+        let next = try #require(await coordinator.runEnded(conversationID: conversationID, runID: runID, disposition: .completed))
+        #expect(await coordinator.runChain(conversationID: conversationID, runID: next.runID)?.runOptions == options)
+    }
+
     @Test("The catalog store round-trips a record through state_meta")
     func catalogStoreRoundTrip() throws {
         let backing = StateMetaBacking()

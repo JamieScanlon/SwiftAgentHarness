@@ -208,6 +208,24 @@ public struct PendingInputRunOptions: Codable, Sendable, Equatable {
     public var isEmpty: Bool {
         modelSlug == nil && maxIterations == nil && toolWhitelist == nil
     }
+
+    /// A continued run's options: those of the run it resumes, with the caller's model override and a whitelist
+    /// that can only narrow the inherited one. The caller can't change the iteration cap. `nil` when nothing is set.
+    public init?(continuing inherited: PendingInputRunOptions?, override: PendingInputRunOptions?) {
+        let toolWhitelist: [String]? = switch (inherited?.toolWhitelist, override?.toolWhitelist) {
+        case let (inherited?, narrowing?): inherited.filter(Set(narrowing).contains)
+        case let (inherited?, nil): inherited
+        case let (nil, narrowing?): narrowing
+        case (nil, nil): nil
+        }
+        let options = PendingInputRunOptions(
+            modelSlug: override?.modelSlug ?? inherited?.modelSlug,
+            maxIterations: inherited?.maxIterations,
+            toolWhitelist: toolWhitelist
+        )
+        guard !options.isEmpty else { return nil }
+        self = options
+    }
 }
 
 /// Who sent an input, as admission and tool policy see it.

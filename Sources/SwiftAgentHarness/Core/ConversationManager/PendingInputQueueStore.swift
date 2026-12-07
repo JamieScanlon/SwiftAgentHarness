@@ -14,6 +14,8 @@ struct PendingInputIdempotencyRecord: Codable, Sendable, Equatable {
 struct PendingInputRunChain: Codable, Sendable, Equatable {
     var runId: UUID
     var chainOpener: InputSubmitter
+    /// The run options the run opened with, which a `continue` of it inherits.
+    var runOptions: PendingInputRunOptions?
 }
 
 /// One conversation's durable admission state: the pending queue, retained idempotency keys, and the chain openers
@@ -48,9 +50,9 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
 
     var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty }
 
-    mutating func rememberRunChain(runID: UUID, chainOpener: InputSubmitter) {
-        runChains.removeAll { $0.runId == runID }
-        runChains.append(PendingInputRunChain(runId: runID, chainOpener: chainOpener))
+    mutating func rememberRunChain(_ chain: PendingInputRunChain) {
+        runChains.removeAll { $0.runId == chain.runId }
+        runChains.append(chain)
         if runChains.count > Self.retainedRunChains {
             runChains.removeFirst(runChains.count - Self.retainedRunChains)
         }
