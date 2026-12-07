@@ -23,9 +23,8 @@ let package = Package(
         ),
     ],
     dependencies: [
-        // Pinned to the 0.25.0 tag's revision so SPM can resolve transitive prerelease deps (swift-sdk).
-        .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", revision: "487ef280c43c6117e8117612acf64eefe0a2e212"),
-        // .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", from: "0.25.0"),
+        // .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", revision: "6a5c5b642273da98c7a995015f84c81fd58196c8"),
+        .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", from: "0.26.0"),
         // .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", revision: "59f20badfafea33a71150445e6e1e55f273eca93"),
         .package(url: "https://github.com/JamieScanlon/OllamaKit.git", from: "1.0.8"),
     //    .package(url: "https://github.com/JamieScanlon/OllamaKit.git", revision: "56f78f94c1684bffd2bf61d62f4eb539cd04645f"),
