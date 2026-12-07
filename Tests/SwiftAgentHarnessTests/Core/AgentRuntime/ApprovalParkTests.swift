@@ -86,6 +86,8 @@ struct ApprovalParkTests {
         #expect(park.toolCallIds == [model.toolCallID])
         #expect(park.wake.signals == [ParkRecord.approvalSignalKey(toolCallID: model.toolCallID)])
         #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" && $0.runId == runID })
+        // The event follows the park record.
+        await waitUntil(timeoutMS: 10_000) { !(await host.lifecycleEvents(conversationID, .runParked)).isEmpty }
         #expect((await host.lifecycleEvents(conversationID, .runParked)).count == 1)
 
         try await Self.resolve(host, conversationID, runID: runID, .approved)

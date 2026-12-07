@@ -9,14 +9,34 @@ actor ParkingToolLog {
     private(set) var executions = 0
     private(set) var wakes: [ToolParkWake] = []
     private(set) var cancels: [ParkWakeReason] = []
+    /// Cancel hooks that ran inside a cancelled task, where stopping external work would fail at its first await.
+    private(set) var hooksInCancelledTask = 0
+
+    private var wakesHeld: Bool
+
+    init(gateWakes: Bool = false) {
+        wakesHeld = gateWakes
+    }
+
+    /// With `gateWakes`, a woken execution waits here, so the run stays open while a test probes it.
+    func awaitWakeRelease() async {
+        while wakesHeld {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func releaseWakes() {
+        wakesHeld = false
+    }
 
     func executed(wake: ToolParkWake?) {
         executions += 1
         if let wake { wakes.append(wake) }
     }
 
-    func cancelled(_ reason: ParkWakeReason) {
+    func cancelled(_ reason: ParkWakeReason, inCancelledTask: Bool = false) {
         cancels.append(reason)
+        if inCancelledTask { hooksInCancelledTask += 1 }
     }
 }
 
@@ -29,6 +49,8 @@ struct ParkingTool: ToolProvider {
     var until: TimeInterval?
     var onInput: ParkInputPolicy = .wait
     var rule: SignalAuthorizationRule?
+    /// Holds each first execution until released, before it parks.
+    var gate: PauseGate?
 
     var name: String { "parking-tool" }
 
@@ -40,7 +62,13 @@ struct ParkingTool: ToolProvider {
 
     func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
         let wake = ToolParkWake.current
+        if wake == nil, let gate {
+            try await gate.enter()
+        }
         await log.executed(wake: wake)
+        if wake != nil {
+            await log.awaitWakeRelease()
+        }
         let callID = toolCall.id ?? "call"
         if let wake, let signal = wake.signal, case .string(let value) = signal.value {
             return ToolResult(success: true, content: "job finished: \(value)", metadata: .object([:]), toolCallId: toolCall.id)
@@ -65,11 +93,13 @@ struct ToolParkTests {
         _ store: RestartRecoveryStore,
         model: ApprovalScriptedLLM,
         tool: ParkingTool,
-        createConversation: Bool = false
+        createConversation: Bool = false,
+        authority: (any RequesterAuthorityChecking)? = nil
     ) async throws -> RestartHost {
-        let host = try await store.boot(createConversation: createConversation, model: model, tools: [tool])
+        let host = try await store.boot(authority: authority, createConversation: createConversation, model: model, tools: [tool])
         await host.host.setToolParkCancelHook(toolName: ParkingTool.toolName) { _, _, reason in
-            await tool.log.cancelled(reason)
+            let inCancelledTask = Task.isCancelled
+            await tool.log.cancelled(reason, inCancelledTask: inCancelledTask)
         }
         return host
     }
@@ -232,6 +262,7 @@ struct ToolParkTests {
         await waitUntil(timeoutMS: 10_000) { !(await log.cancels).isEmpty }
 
         #expect(await log.cancels == [.cancelled])
+        #expect(await log.hooksInCancelledTask == 0)
         #expect(await log.executions == 1)
         #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_cancelled" && $0.runId == runID })
         let record = try #require(await host.admissionRecord(conversationID))
@@ -303,5 +334,86 @@ struct ToolParkTests {
         #expect(await log.executions == 1)
         let messages = try await host.host.listMessages(conversationID: conversationID)
         #expect(messages.contains { $0.role == .user && $0.content == "never mind the job" })
+    }
+
+    @Test("a wake in process is admitted like any wake: a revoked requester ends the run failed and the tool never reruns")
+    func inProcessWakeRefused() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let authority = ScriptedAuthorityChecker()
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true, authority: authority)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+
+        authority.set(.revoked(reason: "key_revoked"), for: Self.requester.principal)
+        #expect(await Self.signal(host, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .delivered)
+        await host.awaitIdle(conversationID)
+
+        #expect(await log.executions == 1)
+        #expect(await log.cancels == [.cancelled])
+        let result = try #require(try await Self.result(host, conversationID, model.toolCallID))
+        #expect(result.content.contains("wake_refused"), "\(result.content)")
+        let errored = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_errored" })
+        #expect(errored.runId == runID)
+        #expect(errored.terminalReasonDetail == "wake_refused")
+        #expect(await model.toolResults.isEmpty)
+    }
+
+    @Test("a steer already waiting when a park that yields to input is stored supersedes it at once")
+    func steerBeforeParkSupersedes() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let gate = PauseGate()
+        let tool = ParkingTool(log: log, onInput: .supersede, gate: gate)
+        let host = try await Self.boot(store, model: model, tool: tool, createConversation: true)
+        let conversationID = try await host.conversationID()
+        _ = try await host.append("run the job", conversationID: conversationID, from: Self.requester)
+        await waitUntil(timeoutMS: 10_000) { await gate.entered == 1 }
+
+        _ = try await host.runtime.appendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: "never mind the job",
+                delivery: .steer,
+                submitter: Self.requester,
+                configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+            )
+        )
+        await gate.release()
+        await waitUntil(timeoutMS: 10_000) {
+            (try? await Self.result(host, conversationID, model.toolCallID)) != nil
+        }
+        await host.awaitIdle(conversationID)
+
+        let result = try #require(try await Self.result(host, conversationID, model.toolCallID))
+        #expect(result.content.localizedCaseInsensitiveContains("superseded"), "\(result.content)")
+        #expect(await log.cancels == [.superseded])
+    }
+
+    @Test("a signal retried under the request id that delivered it is answered delivered again")
+    func signalRetryUnderRequestID() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog(gateWakes: true)
+        let host = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, model: model)
+        let key = ParkingTool.key(model.toolCallID, 0)
+
+        let send = { (requestID: String) in
+            await host.host.signalRun(
+                conversationID: conversationID,
+                runID: runID,
+                key: key,
+                value: .string("ok"),
+                sender: .submitter(Self.requester),
+                requestId: requestID
+            )
+        }
+        #expect(await send("req-1") == .delivered)
+        #expect(await send("req-1") == .delivered)
+        #expect(await send("req-2") == .duplicate)
+        await log.releaseWakes()
+        await host.awaitIdle(conversationID)
     }
 }

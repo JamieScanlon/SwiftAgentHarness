@@ -147,6 +147,9 @@ struct SessionRuntimeToolPort: RuntimeToolPort {
     let batchHaltedFn: (@Sendable (String) async -> Bool)?
     var parkAndWaitFn: (@Sendable (ToolCallRequest, ToolPark, UUID, UUID?) async -> ParkWaitOutcome)?
     var takeResumedWakeFn: (@Sendable (UUID, UUID?, String?) async -> ParkWaitOutcome?)?
+    var waitForStoredParkFn: (@Sendable (ToolCallRequest, UUID, UUID?) async -> ParkWaitOutcome?)?
+    var storedParkToolCallIDsFn: (@Sendable (UUID, UUID?) async -> Set<String>)?
+    var takeRunFailureFn: (@Sendable (UUID, UUID?) async -> String?)?
 
     init(
         consumeApprovalTimeoutsFn: @escaping @Sendable (
@@ -215,6 +218,18 @@ struct SessionRuntimeToolPort: RuntimeToolPort {
 
     func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome? {
         await takeResumedWakeFn?(conversationID, runID, toolCallID)
+    }
+
+    func waitForStoredPark(call: ToolCallRequest, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome? {
+        await waitForStoredParkFn?(call, conversationID, runID)
+    }
+
+    func storedParkToolCallIDs(conversationID: UUID, runID: UUID?) async -> Set<String> {
+        await storedParkToolCallIDsFn?(conversationID, runID) ?? []
+    }
+
+    func takeRunFailure(conversationID: UUID, runID: UUID?) async -> String? {
+        await takeRunFailureFn?(conversationID, runID)
     }
 
     func consumeApprovalTimeouts(

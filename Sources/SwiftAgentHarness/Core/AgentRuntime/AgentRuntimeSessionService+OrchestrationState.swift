@@ -57,7 +57,18 @@ extension AgentRuntimeSessionService {
             do {
                 switch terminalStatus {
                 case .completed:
-                    if terminalReason?.category == .boundedStop {
+                    if terminalReason?.category == .failure {
+                        // The loop ended the run on a failure of its own (a tool timeout, a refused wake).
+                        try await routingPersistRunLifecycleTranscriptMarker(
+                            conversationID: cid,
+                            payload: RunLifecycleTranscriptMarkerPayload(
+                                kind: .run_errored,
+                                runId: rid,
+                                reason: terminalReason?.detail,
+                                terminalReason: terminalReason
+                            )
+                        )
+                    } else if terminalReason?.category == .boundedStop {
                         try await routingPersistRunLifecycleTranscriptMarker(
                             conversationID: cid,
                             payload: RunLifecycleTranscriptMarkerPayload(

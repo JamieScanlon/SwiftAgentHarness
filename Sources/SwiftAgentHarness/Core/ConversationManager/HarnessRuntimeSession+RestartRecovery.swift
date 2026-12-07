@@ -27,9 +27,17 @@ extension HarnessRuntimeSession {
         runID: UUID,
         key: String,
         value: JSON,
-        sender: SignalSender
+        sender: SignalSender,
+        requestId: String? = nil
     ) async -> SignalDeliveryResult {
-        await agentRuntimeSessionService.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender)
+        await agentRuntimeSessionService.signalRun(
+            conversationID: conversationID,
+            runID: runID,
+            key: key,
+            value: value,
+            sender: sender,
+            requestId: requestId
+        )
     }
 
     /// Plugs in the check a captured requester's authority goes through before the harness acts for them with nobody

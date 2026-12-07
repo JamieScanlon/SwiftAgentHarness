@@ -173,6 +173,12 @@ protocol RuntimeToolPort: Sendable {
     func parkAndWait(call: ToolCallRequest, park: ToolPark, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome
     /// The wake a run reopened by a parked call's wake carries for that call, taken once.
     func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome?
+    /// Waits on the park an earlier process stored for this call; `nil` when it has none.
+    func waitForStoredPark(call: ToolCallRequest, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome?
+    /// The run's calls whose parks are stored.
+    func storedParkToolCallIDs(conversationID: UUID, runID: UUID?) async -> Set<String>
+    /// A failure a wake noted for the run (`wake_refused`), taken once; the loop ends the run with it.
+    func takeRunFailure(conversationID: UUID, runID: UUID?) async -> String?
 }
 
 extension RuntimeToolPort {
@@ -184,6 +190,12 @@ extension RuntimeToolPort {
     }
 
     func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) async -> ParkWaitOutcome? { nil }
+
+    func waitForStoredPark(call: ToolCallRequest, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome? { nil }
+
+    func storedParkToolCallIDs(conversationID: UUID, runID: UUID?) async -> Set<String> { [] }
+
+    func takeRunFailure(conversationID: UUID, runID: UUID?) async -> String? { nil }
 }
 
 protocol RuntimeConversationPort: Sendable {

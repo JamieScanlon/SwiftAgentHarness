@@ -1639,8 +1639,9 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             guard let body = try? req.content.decode(SignalRunRequest.self) else {
                 return Response(status: .badRequest)
             }
+            let requestID: String?
             do {
-                _ = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
             } catch {
                 return Response(status: .badRequest)
             }
@@ -1650,7 +1651,8 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 runID: runID,
                 key: key,
                 value: body.value,
-                sender: sender
+                sender: sender,
+                requestId: requestID
             )
             func jsonResponse<T: Encodable>(_ status: HTTPStatus, _ payload: T) -> Response {
                 guard let data = try? JSONEncoder().encode(payload) else { return Response(status: .internalServerError) }

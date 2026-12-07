@@ -63,6 +63,8 @@ extension AgentRuntimeSessionService {
         "Not completed: this call tried to wait with nothing that could wake it (no signal and no time)."
     static let parkNotStoredText = "Not completed: this call's wait could not be stored."
 
+    static let notRunAfterRunFailureText = "Not run: the run ended before this call started."
+
     // MARK: - Parking a tool call in process
 
     /// Stores the call's park and waits for its wake. The runtime stays with the run while this process lives; a
@@ -80,23 +82,86 @@ extension AgentRuntimeSessionService {
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkWithoutWakeSourceText))
         }
         let key = ParkWaiters.key(runID: runID, toolCallID: toolCallID)
-        let waiters = parkWaiters
-        await waiters.open(key)
+        await parkWaiters.open(key)
         guard let record = await storeToolPark(park, call: call, conversationID: conversationID, runID: runID) else {
-            await waiters.close(key)
+            await parkWaiters.close(key)
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkNotStoredText))
         }
-        let event = await withTaskCancellationHandler {
+        if record.onInput == .supersede {
+            await supersedeParksForPendingSteers(conversationID: conversationID, runID: runID)
+        }
+        return await awaitToolPark(record, toolCallID: toolCallID, conversationID: conversationID)
+    }
+
+    /// Waits on a park an earlier process stored, for a run woken in this one. `nil` when the call has no stored park.
+    func waitForStoredToolPark(call: ToolCallRequest, conversationID: UUID, runID: UUID?) async -> ParkWaitOutcome? {
+        guard let runID, let toolCallID = call.id else { return nil }
+        let stored = { [deps] in
+            await deps.inputAdmission.parks(conversationID: conversationID).first {
+                $0.runId == runID && $0.kind == .tool && $0.toolCallIds.contains(toolCallID)
+            }
+        }
+        guard await stored() != nil else { return nil }
+        let key = ParkWaiters.key(runID: runID, toolCallID: toolCallID)
+        await parkWaiters.open(key)
+        // Opening the slot first means a wake from here on is kept; one that came before it finds the park again.
+        guard let record = await stored() else {
+            await parkWaiters.close(key)
+            return nil
+        }
+        if let signal = await committedSignal(for: record, conversationID: conversationID) {
+            await parkWaiters.fire(key, ParkWakeEvent(reason: .signal, signal: signal))
+        }
+        return await awaitToolPark(record, toolCallID: toolCallID, conversationID: conversationID)
+    }
+
+    /// Tool calls of `runID` whose parks are stored.
+    func storedToolParkCallIDs(conversationID: UUID, runID: UUID?) async -> Set<String> {
+        guard let runID else { return [] }
+        return Set(
+            await deps.inputAdmission.parks(conversationID: conversationID)
+                .filter { $0.runId == runID && $0.kind == .tool }
+                .flatMap(\.toolCallIds)
+        )
+    }
+
+    /// The slot stays woken until the park is consumed, so a second wake source arriving meanwhile is absorbed rather
+    /// than taken for a run with no runtime.
+    private func awaitToolPark(_ record: ParkRecord, toolCallID: String, conversationID: UUID) async -> ParkWaitOutcome {
+        let runID = record.runId
+        let key = ParkWaiters.key(runID: runID, toolCallID: toolCallID)
+        let waiters = parkWaiters
+        var event = await withTaskCancellationHandler {
             await waiters.wait(key)
         } onCancel: {
             Task { await waiters.fire(key, ParkWakeEvent(reason: .cancelled)) }
         }
+        if event.reason == .signal, event.signal == nil {
+            event.signal = await committedSignal(for: record, conversationID: conversationID)
+        }
+        let wake = await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: event.reason)
         await waiters.close(key)
-        guard await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: event.reason) else {
+        switch wake {
+        case .abortedByShutdown:
             // Shutdown kept the park for the next process; this result is never written.
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.cancelledToolResultText))
+        case .refused:
+            await runParkCancelHook(record, reason: .cancelled)
+            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.wakeRefusedToolResultText))
+        case .proceed:
+            return await outcome(of: event, park: record, toolCallID: toolCallID)
         }
-        return await outcome(of: event, park: record, toolCallID: toolCallID)
+    }
+
+    /// The value committed for one of the park's keys since it parked.
+    private func committedSignal(for park: ParkRecord, conversationID: UUID) async -> ToolParkSignal? {
+        for key in park.wake.signals {
+            if let stored = await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key),
+               let valueJSON = stored.valueJSON, stored.at >= park.parkedAt {
+                return ToolParkSignal(key: key, value: Self.decodedArguments(valueJSON))
+            }
+        }
+        return nil
     }
 
     /// What a woken tool park does next: run the tool again, or (cancelled, superseded) settle without running it.
@@ -190,16 +255,7 @@ extension AgentRuntimeSessionService {
     /// The wake a run reopened for a parked tool call carries for it: the signal value committed for one of the
     /// park's keys, and the checkpoint. Stored for the turn loop to take when it reruns the call.
     func stageResumedWake(_ park: ParkRecord, toolCallID: String, reason: ParkWakeReason, conversationID: UUID) async {
-        var signal: ToolParkSignal?
-        if reason == .signal {
-            for key in park.wake.signals {
-                if let stored = await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key),
-                   let valueJSON = stored.valueJSON {
-                    signal = ToolParkSignal(key: key, value: Self.decodedArguments(valueJSON))
-                    break
-                }
-            }
-        }
+        let signal = reason == .signal ? await committedSignal(for: park, conversationID: conversationID) : nil
         let wakeKey = ParkWaiters.key(runID: park.runId, toolCallID: toolCallID)
         resumedWakes[wakeKey] = await outcome(of: ParkWakeEvent(reason: reason, signal: signal), park: park, toolCallID: toolCallID)
     }
@@ -246,14 +302,16 @@ extension AgentRuntimeSessionService {
         runID: UUID,
         key: String,
         value: JSON,
-        sender: SignalSender
+        sender: SignalSender,
+        requestId: String? = nil
     ) async -> SignalDeliveryResult {
         let admission = deps.inputAdmission
         guard let park = await admission.parks(conversationID: conversationID).first(where: {
             $0.runId == runID && $0.kind == .tool && $0.wake.signals.contains(key)
         }) else {
             if let stored = await admission.storedSignal(conversationID: conversationID, runID: runID, key: key) {
-                return stored.valueJSON == nil ? .closed : .duplicate
+                if stored.valueJSON == nil { return .closed }
+                return requestId != nil && stored.requestId == requestId ? .delivered : .duplicate
             }
             return .notFound
         }
@@ -266,9 +324,12 @@ extension AgentRuntimeSessionService {
             conversationID: conversationID,
             runID: runID,
             key: key,
-            valueJSON: Self.encodedArguments(value)
+            valueJSON: Self.encodedArguments(value),
+            requestId: requestId
         )
-        guard delivered.result == .delivered, let toolCallID = park.toolCallIds.first else { return delivered.result }
+        guard delivered.result == .delivered, delivered.park != nil, let toolCallID = park.toolCallIds.first else {
+            return delivered.result
+        }
         let event = ParkWakeEvent(reason: .signal, signal: ToolParkSignal(key: key, value: value))
         if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID), event) { return .delivered }
         Task.detached { [weak self] in
@@ -312,7 +373,9 @@ extension AgentRuntimeSessionService {
         guard park.kind == .tool, let toolName = park.toolName, let toolCallID = park.toolCallIds.first,
               let hook = deps.restartRecovery.parkCancelHook(toolName: toolName)
         else { return }
-        await hook(toolCallID, park.checkpointJSON.map(Self.decodedArguments), reason)
+        let checkpoint = park.checkpointJSON.map(Self.decodedArguments)
+        // Often reached from a cancelled run's task; the hook stops external work, which mustn't inherit that.
+        await Task.detached { await hook(toolCallID, checkpoint, reason) }.value
     }
 
     /// Runs the cancel hooks of a run's parked tool calls; the run itself is closed by the caller.
@@ -342,5 +405,25 @@ extension AgentRuntimeSessionService {
                 )
             }
         }
+    }
+
+    /// Steers that were already waiting when a park that yields to input was stored supersede it now.
+    func supersedeParksForPendingSteers(conversationID: UUID, runID: UUID) async {
+        for steer in await deps.inputAdmission.pendingSteers(conversationID: conversationID, runID: runID) {
+            await supersedeApprovalParkIfAuthorized(conversationID: conversationID, steerBy: steer.submitter)
+            await supersedeToolParksIfAuthorized(conversationID: conversationID, steerBy: steer.submitter)
+        }
+    }
+
+    // MARK: - Run failures noted outside the loop
+
+    /// Ends the run as failed with `detail` at the loop's next check, after the current call's result is written.
+    func noteRunFailure(_ detail: String, runID: UUID) {
+        runFailures[runID] = detail
+    }
+
+    func takeRunFailure(runID: UUID?) -> String? {
+        guard let runID else { return nil }
+        return runFailures.removeValue(forKey: runID)
     }
 }

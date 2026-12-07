@@ -289,3 +289,20 @@ actor ApprovalScriptedLLM: LLMProtocol {
         throw LLMError.unsupportedCapability(.imageGeneration)
     }
 }
+
+/// Holds each call of the gated tool until `release()`, so a test can act while the run is mid-batch.
+actor PauseGate {
+    private(set) var entered = 0
+    private var isOpen = false
+
+    func enter() async throws {
+        entered += 1
+        while !isOpen {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    func release() {
+        isOpen = true
+    }
+}

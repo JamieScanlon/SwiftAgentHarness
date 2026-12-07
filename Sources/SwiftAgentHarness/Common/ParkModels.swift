@@ -225,4 +225,6 @@ struct StoredSignal: Codable, Sendable, Equatable {
     /// The delivered value, encoded; `nil` for a key that closed before any value arrived.
     var valueJSON: String?
     var at: Date
+    /// The request id the value was delivered under, so a retry of that request gets its original answer.
+    var requestId: String?
 }

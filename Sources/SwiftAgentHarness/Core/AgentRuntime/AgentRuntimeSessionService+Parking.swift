@@ -103,16 +103,51 @@ extension AgentRuntimeSessionService {
         }
     }
 
-    /// The in-process side of a wake: the waiting call got its decision. Consumes the park and appends `run_woken`.
-    /// Returns `false` for a run a graceful shutdown is aborting: it keeps its park, so the next process asks again,
-    /// and the call must not run now.
-    func wakeInProcessPark(conversationID: UUID, runID: UUID, toolCallID: String, reason: ParkWakeReason) async -> Bool {
-        if await isAbortedByShutdown(conversationID: conversationID, runID: runID) { return false }
-        let removed = await deps.inputAdmission.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID])
-        guard !removed.isEmpty else { return true }
-        await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID], reason: reason)
-        await setResourceRunStatus(.running, conversationID: conversationID)
-        return true
+    enum InProcessWake: Sendable, Equatable {
+        case proceed
+        /// A graceful shutdown is aborting the run: it keeps its park, so the next process asks again, and the call
+        /// must not run now.
+        case abortedByShutdown
+        /// The requester's authority no longer holds. The park is consumed and the run ends failed once the call's
+        /// result is written.
+        case refused
+    }
+
+    /// The in-process side of a wake: admitted like any wake (except a cancel or a supersede, which act for whoever
+    /// sent them), then the park is consumed and `run_woken` appended.
+    func wakeInProcessPark(conversationID: UUID, runID: UUID?, toolCallID: String?, reason: ParkWakeReason) async -> InProcessWake {
+        guard let runID else { return .proceed }
+        if await isAbortedByShutdown(conversationID: conversationID, runID: runID) { return .abortedByShutdown }
+        let toolCallIDs = toolCallID.map { [$0] }
+        if reason != .cancelled, reason != .superseded,
+           let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
+           let conversation = await modelConversation(id: conversationID) {
+            switch await wakeAuthority(inFlight, conversation: conversation) {
+            case .admitted:
+                break
+            case .stayParked:
+                return .abortedByShutdown
+            case .refused(let detail):
+                deps.logger?.info("[Park] in-process wake refused conversationID=\(conversationID.uuidString) runID=\(runID.uuidString): \(detail)")
+                noteRunFailure("wake_refused", runID: runID)
+                await deps.inputAdmission.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: toolCallIDs, kind: toolCallID == nil ? .pause : nil)
+                await cancelSiblingParks(conversationID: conversationID, runID: runID)
+                return .refused
+            }
+        }
+        let removed = await deps.inputAdmission.removeParks(
+            conversationID: conversationID,
+            runID: runID,
+            toolCallIDs: toolCallIDs,
+            kind: toolCallID == nil ? .pause : nil
+        )
+        guard !removed.isEmpty else { return .proceed }
+        await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: toolCallIDs ?? [], reason: reason)
+        let stillParked = await deps.inputAdmission.parks(conversationID: conversationID).contains { $0.runId == runID }
+        if !stillParked {
+            await setResourceRunStatus(.running, conversationID: conversationID)
+        }
+        return .proceed
     }
 
     static func wakeReason(for resolution: ToolApprovalResolution) -> ParkWakeReason {
@@ -252,6 +287,12 @@ extension AgentRuntimeSessionService {
               let conversation = await modelConversation(id: conversationID)
         else { return }
         guard reason != .cancelled else { return }
+        if await holdsRuntime(conversationID: conversationID, runID: runID) {
+            // The run is live in this process but not yet waiting on this park (a sibling's wake reopened it): try
+            // again once its wait has begun.
+            retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+            return
+        }
 
         let admission = await wakeAuthority(inFlight, conversation: conversation)
         if case .stayParked = admission { return }
@@ -314,12 +355,14 @@ extension AgentRuntimeSessionService {
             resumedWakes[ParkWaiters.key(runID: runID, toolCallID: toolCallID)] = nil
             let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
             if let cancel {
+                // The claimed park is no longer stored, so the cancel below wouldn't find it.
+                await runParkCancelHook(claimed, reason: .cancelled)
                 await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: cancel.canceller, pending: cancel.pending)
                 return
             }
             if case ConversationServiceError.runtimeLaneUnavailable = error {
                 // No slot yet: the run stays parked and the wake is tried again.
-                await deps.inputAdmission.addPark(conversationID: conversationID, park: claimed)
+                await deps.inputAdmission.restorePark(conversationID: conversationID, park: claimed)
                 retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
                 return
             }
@@ -350,8 +393,29 @@ extension AgentRuntimeSessionService {
     private func retryWake(conversationID: UUID, runID: UUID, toolCallID: String, reason: ParkWakeReason) {
         Task.detached { [weak self] in
             try? await Task.sleep(for: .seconds(Self.wakeRetryDelay))
-            await self?.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+            // Through the in-process wait first: the run may have reopened and be waiting on this park.
+            await self?.wakeToolPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: ParkWakeEvent(reason: reason))
         }
+    }
+
+    /// A refused wake ends the whole run: its other parks are cancelled. One waited on in this process settles
+    /// itself; one nothing waits on yet is removed here, with its cancel hook.
+    private func cancelSiblingParks(conversationID: UUID, runID: UUID) async {
+        await cancelParkedApprovals(conversationID: conversationID, runID: runID)
+        for park in await deps.inputAdmission.parks(conversationID: conversationID) where park.runId == runID && park.kind == .tool {
+            guard let toolCallID = park.toolCallIds.first else { continue }
+            if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID), ParkWakeEvent(reason: .cancelled)) {
+                continue
+            }
+            await deps.inputAdmission.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID])
+            await runParkCancelHook(park, reason: .cancelled)
+        }
+    }
+
+    /// Whether this process is executing `runID` under a runtime.
+    func holdsRuntime(conversationID: UUID, runID: UUID) async -> Bool {
+        let lifecycle = await currentLifecycleSnapshot(for: conversationID)
+        return lifecycle.currentStreamingRunID == runID && lifecycle.activeStreamingConversationID == conversationID
     }
 
     static let wakeRetryDelay: TimeInterval = 2
@@ -365,7 +429,7 @@ extension AgentRuntimeSessionService {
 
     /// The wake check: the captured requester, re-resolved, and the conversation's lifecycle. An authority service
     /// that can't answer leaves the run parked; the wake is retried until the deferral window runs out.
-    private func wakeAuthority(_ inFlight: InFlightRunRecord, conversation: ModelConversation) async -> WakeAdmission {
+    func wakeAuthority(_ inFlight: InFlightRunRecord, conversation: ModelConversation) async -> WakeAdmission {
         guard conversation.lifecycle == .active else {
             return .refused(detail: "conversation_\(conversation.lifecycle.rawValue)")
         }

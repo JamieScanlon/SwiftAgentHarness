@@ -177,9 +177,9 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
         )
     }
 
-    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
         guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return .notFound }
-        return await admission.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender)
+        return await admission.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
     }
 
     public func apiCancelRun(conversationID: UUID, runID: UUID) async throws {

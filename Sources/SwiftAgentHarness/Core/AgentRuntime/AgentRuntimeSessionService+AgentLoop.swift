@@ -551,6 +551,7 @@ extension AgentRuntimeSessionService {
                         isElevated: isElevated,
                         timeoutMs: spec.timeoutMs
                     )
+                    await self.supersedeParksForPendingSteers(conversationID: conversationID, runID: runID)
                 }
                 let resolution: ToolApprovalResolution
                 do {
@@ -571,20 +572,28 @@ extension AgentRuntimeSessionService {
                         )
                     )
                 }
-                if let runID, let callID = call.id,
-                   await !self.wakeInProcessPark(
-                       conversationID: conversationID,
-                       runID: runID,
-                       toolCallID: callID,
-                       reason: Self.wakeReason(for: resolution)
-                   ) {
-                    // Shutdown kept the park for the next process, which asks again; the call must not run now.
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: "Tool dispatch denied: denied-cancelled."
+                if let callID = call.id {
+                    switch await self.wakeInProcessPark(
+                        conversationID: conversationID,
+                        runID: runID,
+                        toolCallID: callID,
+                        reason: Self.wakeReason(for: resolution)
+                    ) {
+                    case .proceed:
+                        break
+                    case .abortedByShutdown:
+                        // Shutdown kept the park for the next process, which asks again; the call must not run now.
+                        return .denied(
+                            AgentLoopToolDispatch.toolResultMessage(
+                                toolCallId: toolCallID,
+                                content: "Tool dispatch denied: denied-cancelled."
+                            )
                         )
-                    )
+                    case .refused:
+                        return .denied(
+                            AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.wakeRefusedToolResultText)
+                        )
+                    }
                 }
                 if resolution.kind == .timeoutDefault {
                     let approvalState: RuntimeLifecycleApprovalState = resolution.status == .approved ? .approved : .denied
@@ -781,6 +790,15 @@ extension AgentRuntimeSessionService {
         }
         toolPort.takeResumedWakeFn = { [self] conversationID, runID, toolCallID in
             await self.takeResumedWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID)
+        }
+        toolPort.waitForStoredParkFn = { [self] call, conversationID, runID in
+            await self.waitForStoredToolPark(call: call, conversationID: conversationID, runID: runID)
+        }
+        toolPort.storedParkToolCallIDsFn = { [self] conversationID, runID in
+            await self.storedToolParkCallIDs(conversationID: conversationID, runID: runID)
+        }
+        toolPort.takeRunFailureFn = { [self] _, runID in
+            await self.takeRunFailure(runID: runID)
         }
         return AgentLoopPorts(
             model: modelPort,

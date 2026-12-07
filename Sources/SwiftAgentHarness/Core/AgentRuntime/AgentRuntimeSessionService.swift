@@ -32,6 +32,8 @@ public actor AgentRuntimeSessionService {
     let parkWaiters = ParkWaiters()
     /// The wake a parked call's run was reopened with, taken by the turn loop when it reruns the call.
     var resumedWakes: [String: ParkWaitOutcome] = [:]
+    /// Failures a park's wake noted for a run that still holds its runtime; the loop ends the run with them.
+    var runFailures: [UUID: String] = [:]
     var agentLoopPartialContinuationsByRunID: [UUID: AsyncStream<ChatStreamingPartial>.Continuation] = [:]
     private(set) var testing_clearBindingCallCount = 0
 

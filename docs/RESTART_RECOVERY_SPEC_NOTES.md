@@ -114,11 +114,21 @@ implementing it.
 26. **Default signal rule.** A key with no declared rule may be signalled by whoever may cancel the run: the run
     chain's requester or the conversation's owner. Approval keys (`approval:<call>`) can't be signalled through the
     signal endpoint; approval decisions keep their own endpoint.
-27. **Signal request ids.** A retried signal is answered from the key's stored value (`duplicate`), not from a
-    stored request id, so the request id isn't recorded. `422 SignalInvalid` is never returned: keys have no
-    schemas yet.
+27. **Signal request ids.** The request id is stored with the value it delivered, so a retry of that request is
+    answered `delivered` again and any other is `duplicate`. Once the run ends its signals are dropped, so a retry
+    after that gets `404`, not its first answer. `422 SignalInvalid` is never returned: keys have no schemas yet.
 28. **Cancel hooks.** A tool's `cancel` hook is registered on the host (`setToolParkCancelHook(toolName:_:)`) rather
     than on the tool's registry entry, which SwiftAgentKit owns.
+29. **Parks in a parallel group.** The group's other results are written before its parked calls wait, so they
+    sit ahead of the parked calls' results in the log rather than in call order. Each parked call writes its own
+    `run_parked` entry rather than one entry listing the group.
+30. **In-process wakes are admitted too.** A wake of a run that still holds its runtime checks the requester again,
+    like one that reopens the runtime. A refused one cancels the run's other parks and ends the run `run_errored`
+    (`wake_refused`), but the queue then takes the ordinary errored disposition (held), not the refused-restart
+    one.
+31. **Loop failures are recorded.** A run the loop ends on a failure of its own (a tool timeout, a refused wake)
+    now gets a `run_errored` entry carrying its terminal reason. Before, such a run had no closing entry and read
+    back as `stale_running_reconciled`.
 
 ## Gaps and open questions in the spec
 
@@ -147,3 +157,7 @@ implementing it.
     `interrupted` result yet.
 11. **Idle timeout and run deadline while parked.** Parks don't yet suspend the idle timeout, and an explicit run
     deadline isn't checked against a parked run's wall-clock time.
+12. **Key reuse within a run.** Signal keys are scoped to the run. A tool that parks again on a key that already
+    took a value or closed waits until its deadline, and senders get `duplicate` or `closed`.
+13. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
+    sub-agent; nor do pause and resume.

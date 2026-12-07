@@ -691,3 +691,56 @@ final class TestClock: @unchecked Sendable {
         current = current.addingTimeInterval(interval)
     }
 }
+
+@Suite("Input admission: parks and signals")
+struct InputAdmissionParkSignalTests {
+    private static func park(runID: UUID, key: String) -> ParkRecord {
+        ParkRecord(
+            runId: runID,
+            toolCallIds: ["call-1"],
+            kind: .tool,
+            wake: ParkWakeSources(signals: [key]),
+            deadline: Date().addingTimeInterval(60),
+            onInput: .wait,
+            parkedAt: Date()
+        )
+    }
+
+    private static func inFlight(_ runID: UUID) -> InFlightRunRecord {
+        InFlightRunRecord(runId: runID, processEpoch: "epoch", requester: nil, openedBy: .input)
+    }
+
+    @Test("a park put back after a claimed wake failed takes signals on its keys again")
+    func restoredParkReopensKeys() async {
+        let coordinator = InputAdmissionCoordinator()
+        let conversationID = UUID()
+        let runID = UUID()
+        await coordinator.replaceInFlight(conversationID: conversationID, with: Self.inFlight(runID))
+        let park = Self.park(runID: runID, key: "job")
+        await coordinator.addPark(conversationID: conversationID, park: park)
+
+        let claimed = await coordinator.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: ["call-1"])
+        #expect(claimed == [park])
+        #expect(await coordinator.deliverSignal(conversationID: conversationID, runID: runID, key: "job", valueJSON: "1").result == .closed)
+
+        await coordinator.restorePark(conversationID: conversationID, park: park)
+        #expect(await coordinator.deliverSignal(conversationID: conversationID, runID: runID, key: "job", valueJSON: "1").result == .delivered)
+    }
+
+    @Test("a retry under the request id that delivered a value is answered delivered; another request is a duplicate")
+    func signalRequestIDs() async {
+        let coordinator = InputAdmissionCoordinator()
+        let conversationID = UUID()
+        let runID = UUID()
+        await coordinator.replaceInFlight(conversationID: conversationID, with: Self.inFlight(runID))
+        await coordinator.addPark(conversationID: conversationID, park: Self.park(runID: runID, key: "job"))
+
+        let deliver = { (requestID: String?) in
+            await coordinator.deliverSignal(conversationID: conversationID, runID: runID, key: "job", valueJSON: "1", requestId: requestID).result
+        }
+        #expect(await deliver("r1") == .delivered)
+        #expect(await deliver("r1") == .delivered)
+        #expect(await deliver("r2") == .duplicate)
+        #expect(await deliver(nil) == .duplicate)
+    }
+}

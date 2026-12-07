@@ -71,7 +71,7 @@ protocol AgentRuntimeInputAdmissionServicing: Sendable {
         canceller: InputSubmitter?,
         pending: CancelPendingInputs
     ) async throws -> [UUID]
-    func signalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult
+    func signalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
 }
 
 extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {

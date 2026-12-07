@@ -288,13 +288,13 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
         pending: CancelPendingInputs
     ) async throws -> [UUID]
     /// Delivers a signal to a parked call of the run.
-    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
 }
 
 extension APILayerChatRuntimeManaging {
     /// Default for runtimes without parked runs: there is never a call waiting on a key.
-    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
-        _ = (conversationID, runID, key, value, sender)
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
+        _ = (conversationID, runID, key, value, sender, requestId)
         return .notFound
     }
 

@@ -555,6 +555,11 @@ actor InputAdmissionCoordinator {
         saveRecord(record)
     }
 
+    /// The steers waiting for `runID`'s next boundary.
+    func pendingSteers(conversationID: UUID, runID: UUID) -> [PendingInput] {
+        loadRecord(conversationID).inputs.filter { Self.isDeliverableSteer($0, runID: runID) }
+    }
+
     func hasPendingSteer(conversationID: UUID, runID: UUID) -> Bool {
         loadRecord(conversationID).inputs.contains { Self.isDeliverableSteer($0, runID: runID) }
     }
@@ -847,13 +852,25 @@ actor InputAdmissionCoordinator {
         saveRecord(record)
     }
 
-    /// Removes and returns the parks of `runID` that cover any of `toolCallIDs` (all of the run's when `nil`). A park
-    /// is consumed once: a second call for the same wake finds nothing.
+    /// Puts back a park a wake claimed but couldn't use: its keys that closed when it was claimed take signals again.
+    func restorePark(conversationID: UUID, park: ParkRecord) {
+        var record = loadRecord(conversationID)
+        guard record.inFlight?.runId == park.runId else { return }
+        record.signals.removeAll { $0.runId == park.runId && $0.valueJSON == nil && park.wake.signals.contains($0.key) }
+        record.parks.removeAll { $0.runId == park.runId && $0.kind == park.kind && $0.toolCallIds == park.toolCallIds }
+        record.parks.append(park)
+        saveRecord(record)
+    }
+
+    /// Removes and returns the parks of `runID` that cover any of `toolCallIDs` (all of the run's when `nil`), and of
+    /// `kind` when given. A park is consumed once: a second call for the same wake finds nothing.
     @discardableResult
-    func removeParks(conversationID: UUID, runID: UUID, toolCallIDs: [String]? = nil) -> [ParkRecord] {
+    func removeParks(conversationID: UUID, runID: UUID, toolCallIDs: [String]? = nil, kind: ParkKind? = nil) -> [ParkRecord] {
         var record = loadRecord(conversationID)
         let matches: (ParkRecord) -> Bool = { park in
-            park.runId == runID && (toolCallIDs.map { !Set(park.toolCallIds).isDisjoint(with: $0) } ?? true)
+            park.runId == runID
+                && (toolCallIDs.map { !Set(park.toolCallIds).isDisjoint(with: $0) } ?? true)
+                && (kind.map { park.kind == $0 } ?? true)
         }
         let removed = record.parks.filter(matches)
         guard !removed.isEmpty else { return [] }
@@ -873,15 +890,24 @@ actor InputAdmissionCoordinator {
 
     /// Commits a signal value for a parked call. The value is durable before this returns. A key that already holds a
     /// value, or closed, keeps what it has.
-    func deliverSignal(conversationID: UUID, runID: UUID, key: String, valueJSON: String) -> (result: SignalDeliveryResult, park: ParkRecord?) {
+    /// A retry under the request id that delivered the value is answered `delivered` again.
+    func deliverSignal(
+        conversationID: UUID,
+        runID: UUID,
+        key: String,
+        valueJSON: String,
+        requestId: String? = nil
+    ) -> (result: SignalDeliveryResult, park: ParkRecord?) {
         var record = loadRecord(conversationID)
         if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
-            return (stored.valueJSON == nil ? .closed : .duplicate, nil)
+            if stored.valueJSON == nil { return (.closed, nil) }
+            if let requestId, stored.requestId == requestId { return (.delivered, nil) }
+            return (.duplicate, nil)
         }
         guard record.inFlight?.runId == runID,
               let park = record.parks.first(where: { $0.runId == runID && $0.wake.signals.contains(key) })
         else { return (.notFound, nil) }
-        record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: valueJSON, at: now()))
+        record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: valueJSON, at: now(), requestId: requestId))
         saveRecord(record)
         return (.delivered, park)
     }

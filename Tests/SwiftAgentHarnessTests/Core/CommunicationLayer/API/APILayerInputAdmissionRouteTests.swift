@@ -100,8 +100,8 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         return returnedOnCancel
     }
 
-    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender) async -> SignalDeliveryResult {
-        _ = conversationID
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
+        _ = (conversationID, requestId)
         await recorder.recordSignal(runID, key, value, sender)
         return signalResult
     }
