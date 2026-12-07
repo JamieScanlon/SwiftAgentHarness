@@ -23,6 +23,10 @@ public enum ConversationResourceRunStatus: String, Codable, Sendable, CaseIterab
     case running
     case awaitingApproval
     case errored
+    /// Restart recovery is waiting to check the interrupted run's requester; the run holds no runtime.
+    case recovering
+    /// The run is parked on a durable wait; it holds no runtime.
+    case parked
 }
 
 // MARK: - Prompt

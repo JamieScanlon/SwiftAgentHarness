@@ -1584,6 +1584,7 @@ public enum RuntimeLifecycleEventName: String, Codable, Sendable, Equatable {
     case inputWithdrawn = "input.withdrawn"
     case inputConverted = "input.converted"
     case inputHeld = "input.held"
+    case runRecovered = "run.recovered"
 }
 
 public enum RuntimeLifecycleApprovalState: String, Codable, Sendable, Equatable {
@@ -1659,6 +1660,10 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var inputContent: PendingInputContent?
     /// `skipped` on a `tool.callCompleted` for a call a steer skipped; absent otherwise.
     public var outcome: String?
+    /// `run.recovered`: what restart recovery did with the interrupted run.
+    public var recoveryAction: RunRecoveryAction?
+    /// `run.recovered`: the run that continues the interrupted one, when the action is `continued`.
+    public var continuedRunID: UUID?
     public var updatedAt: Date
 
     public init(
@@ -1714,6 +1719,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         reason: String? = nil,
         inputContent: PendingInputContent? = nil,
         outcome: String? = nil,
+        recoveryAction: RunRecoveryAction? = nil,
+        continuedRunID: UUID? = nil,
         updatedAt: Date = Date()
     ) {
         self.schemaVersion = schemaVersion
@@ -1768,6 +1775,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         self.reason = reason
         self.inputContent = inputContent
         self.outcome = outcome
+        self.recoveryAction = recoveryAction
+        self.continuedRunID = continuedRunID
         self.updatedAt = updatedAt
     }
 }

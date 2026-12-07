@@ -19,9 +19,12 @@ struct TranscriptRecoveryScan: Sendable {
     private(set) var progressedRunIDs: Set<UUID> = []
     /// The last entry time per run.
     private(set) var lastEntryAtByRunID: [UUID: Date] = [:]
+    /// Model turns appended per run.
+    private(set) var assistantTurnsByRunID: [UUID: Int] = [:]
 
     init(entries: [SessionTranscriptEntry]) {
         var pendingCallsByRun: [UUID: Set<String>] = [:]
+        var interruptedBatchRunIDs: Set<UUID> = []
         var lastRunID: UUID?
         for entry in entries.sorted(by: { $0.sequence < $1.sequence }) {
             if entry.type == .custom,
@@ -56,6 +59,7 @@ struct TranscriptRecoveryScan: Sendable {
             lastEntryAtByRunID[runID] = entry.timestamp
             switch wire.role {
             case "assistant":
+                assistantTurnsByRunID[runID, default: 0] += 1
                 let calls = Set(wire.decodedToolCalls().compactMap(\.id))
                 if wire.resolvedToolCallNames().isEmpty {
                     progressedRunIDs.insert(runID)
@@ -69,8 +73,15 @@ struct TranscriptRecoveryScan: Sendable {
                 guard let callID = wire.toolCallId, var pending = pendingCallsByRun[runID] else { break }
                 pending.remove(callID)
                 pendingCallsByRun[runID] = pending
+                // Recovery's own `interrupted` results close a batch without settling it: they are not progress.
+                if wire.metadata?.outcome == .interrupted {
+                    interruptedBatchRunIDs.insert(runID)
+                }
                 if pending.isEmpty {
-                    progressedRunIDs.insert(runID)
+                    if !interruptedBatchRunIDs.contains(runID) {
+                        progressedRunIDs.insert(runID)
+                    }
+                    interruptedBatchRunIDs.remove(runID)
                     pendingCallsByRun[runID] = nil
                 }
             default:
@@ -83,25 +94,37 @@ struct TranscriptRecoveryScan: Sendable {
         deliveredInputIDs.contains(inputID)
     }
 
+    /// Model turns `runID` itself spent.
+    func assistantTurns(of runID: UUID) -> Int {
+        assistantTurnsByRunID[runID] ?? 0
+    }
+
     func hasOpened(_ runID: UUID) -> Bool {
         openedRunIDs.contains(runID)
     }
 
-    /// Crash restarts already spent on `runID`'s chain since the last progress or caller-sent `continue`: walk
-    /// back through restart continuations, counting each crash-caused orphan of a run that made no progress.
-    func crashRestarts(endingAt runID: UUID) -> Int {
-        var count = 0
-        var cursor: UUID? = runID
-        var seen: Set<UUID> = []
-        while let current = cursor, seen.insert(current).inserted {
-            if progressedRunIDs.contains(current) { break }
-            if orphanedByRunID[current]?.cause == RunInterruptionCause.crash.rawValue, current != runID {
+    /// How `runID` was interrupted, from its `run_orphaned` marker.
+    func orphanCause(of runID: UUID) -> RunInterruptionCause? {
+        orphanedByRunID[runID]?.cause.flatMap(RunInterruptionCause.init(rawValue:))
+    }
+
+    /// Consecutive crash interruptions of `runID`'s chain with no progress between them, ending at `runID`. Walks
+    /// back through restart continuations; progress, or a `continue` a caller sent, ends the walk. A graceful
+    /// interruption neither counts nor ends it. `currentCause` stands in for `runID`'s own marker while recovery is
+    /// deciding it.
+    func crashRestarts(endingAt runID: UUID, currentCause: RunInterruptionCause? = nil) -> Int {
+        var count = (currentCause ?? orphanCause(of: runID)) == .crash ? 1 : 0
+        var cursor = runID
+        var seen: Set<UUID> = [runID]
+        while !progressedRunIDs.contains(cursor),
+              let marker = continuedMarkerByRunID[cursor],
+              marker.cause == RunContinueCause.restart.rawValue,
+              let previous = marker.continuesRunId,
+              seen.insert(previous).inserted {
+            if orphanCause(of: previous) == .crash {
                 count += 1
             }
-            guard let marker = continuedMarkerByRunID[current],
-                  marker.cause == RunContinueCause.restart.rawValue
-            else { break }
-            cursor = marker.continuesRunId
+            cursor = previous
         }
         return count
     }

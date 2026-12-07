@@ -209,14 +209,14 @@ extension AgentRuntimeSessionService {
     }
 
     /// Synthetic results for the head assistant message's tool calls that never got one, in call order.
-    static func interruptedToolResults(for messages: [Message]) -> [Message] {
+    static func interruptedToolResults(for messages: [Message], text: String = interruptedToolResultText) -> [Message] {
         guard let index = messages.lastIndex(where: { $0.role == .assistant }), !messages[index].toolCalls.isEmpty else {
             return []
         }
         let answered = Set(messages[(index + 1)...].filter { $0.role == .tool }.compactMap(\.toolCallId))
         return messages[index].toolCalls.compactMap { call in
             guard let callID = call.id, !answered.contains(callID) else { return nil }
-            return Message(id: UUID(), role: .tool, content: interruptedToolResultText, toolCallId: callID)
+            return Message(id: UUID(), role: .tool, content: text, toolCallId: callID)
         }
     }
 

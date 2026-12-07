@@ -770,6 +770,17 @@ public actor SubAgentSpawnService {
                 $0.harnessTypeRaw == RunLifecycleTranscriptMarkerKind.run_cancelled.rawValue
             }
             guard !wasCancelled else { continue }
+            // Restart recovery decided each interrupted child run. A child continued under its parent's delegation
+            // is reported once, by the process that continued it, and keeps running.
+            let scan = TranscriptRecoveryScan(entries: entries)
+            let latestOrphan = scan.orphanedByRunID.values.max { ($0.recoveredAt ?? $0.createdAt) < ($1.recoveredAt ?? $1.createdAt) }
+            let action = latestOrphan?.recovery?.action
+            let continued = latestOrphan.map { scan.continuationByContinuedRunID[$0.runId] != nil } ?? false
+            if continued {
+                let queue = await deps.persistenceDomain.pendingInputQueueStore()
+                let inFlight = (try? queue.load(conversationID: conversation.id))?.inFlight
+                guard inFlight?.continueCause == .restart, inFlight?.processEpoch == deps.restartRecovery.epoch else { continue }
+            }
             let delegateToolName = object["subAgentDelegateToolName"]?.literalValue as? String
             let handleID = object["subAgentAsyncHandleID"]?.literalValue as? String
             let orphanError = "gateway_restart_orphan"
@@ -779,9 +790,9 @@ public actor SubAgentSpawnService {
                 childConversationID: conversation.id,
                 delegateToolName: delegateToolName,
                 asyncHandleID: handleID,
-                phase: .orphaned,
+                phase: continued ? .running : .orphaned,
                 eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
-                error: orphanError,
+                error: continued ? nil : orphanError,
                 runtimeLifecycleEvent: RuntimeLifecycleEventPayload(
                     name: .subagentOrphaned,
                     conversationID: parentConversationID,
@@ -792,6 +803,7 @@ public actor SubAgentSpawnService {
                     delegateHandleID: lifecycleRaw,
                     toolCallID: handleID,
                     source: "subagent.pool.orphan",
+                    recoveryAction: action,
                     updatedAt: Date()
                 ),
                 updatedAt: Date()

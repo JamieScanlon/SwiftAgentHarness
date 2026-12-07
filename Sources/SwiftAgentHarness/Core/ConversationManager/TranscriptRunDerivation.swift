@@ -215,6 +215,7 @@ enum TranscriptRunDerivation {
             var firstMessageId: String
             var openedBy: ConversationRunOpenedBy = .input
             var continuesRunId: UUID?
+            var continueCause: RunContinueCause?
         }
 
         var finished: [ConversationRunInfo] = []
@@ -229,7 +230,8 @@ enum TranscriptRunDerivation {
             cancellationReason: String?,
             errorDetails: ConversationRunErrorDetails?,
             terminalReason: ConversationRunTerminalReason?,
-            rollupSnapshot: RunRollupAccumulator
+            rollupSnapshot: RunRollupAccumulator,
+            recovery: ConversationRunRecovery? = nil
         ) {
             let rollups = authoritativeUsageRollupsByRunID[run.id]
             finished.append(
@@ -252,7 +254,9 @@ enum TranscriptRunDerivation {
                     openedBy: run.openedBy,
                     continuesRunId: run.continuesRunId,
                     steeredInputCount: rollupSnapshot.steeredInputCount,
-                    skippedToolCallCount: rollupSnapshot.skippedToolCallCount
+                    skippedToolCallCount: rollupSnapshot.skippedToolCallCount,
+                    continueCause: run.continueCause,
+                    recovery: recovery
                 )
             )
         }
@@ -291,7 +295,8 @@ enum TranscriptRunDerivation {
                         startedAt: entry.timestamp,
                         firstMessageId: entry.entryId.rawValue,
                         openedBy: .continue,
-                        continuesRunId: marker.continuesRunId
+                        continuesRunId: marker.continuesRunId,
+                        continueCause: marker.cause.flatMap(RunContinueCause.init(rawValue:)) ?? .request
                     )
                     rollupAccumulator.reset()
                 }
@@ -338,7 +343,10 @@ enum TranscriptRunDerivation {
                             cancellationReason: nil,
                             errorDetails: errorDetails,
                             terminalReason: projectedTerminal,
-                            rollupSnapshot: snap
+                            rollupSnapshot: snap,
+                            recovery: marker.recovery.map {
+                                ConversationRunRecovery(action: $0.action, reason: $0.reason)
+                            }
                         )
                         active = nil
                         rollupAccumulator.reset()
@@ -426,6 +434,21 @@ enum TranscriptRunDerivation {
                     ),
                     rollupSnapshot: snap
                 )
+            }
+        }
+
+        let scan = TranscriptRecoveryScan(entries: sorted)
+        let continuationByResumedRunID = Dictionary(
+            finished.compactMap { run in run.continuesRunId.map { ($0, run.id) } },
+            uniquingKeysWith: { first, _ in first }
+        )
+        for index in finished.indices {
+            let id = finished[index].id
+            if finished[index].recovery?.action == .continued {
+                finished[index].recovery?.continuedRunId = continuationByResumedRunID[id]
+            }
+            if finished[index].continueCause == .restart || scan.orphanCause(of: id) != nil {
+                finished[index].crashRestarts = scan.crashRestarts(endingAt: id)
             }
         }
 

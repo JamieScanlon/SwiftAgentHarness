@@ -104,6 +104,10 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     /// The `requestedBy` of a continuation the harness sent itself.
     static let harnessRequester = "harness"
 
+    var isRestartContinuation: Bool {
+        customType == RunLifecycleTranscriptMarkerKind.run_continued.rawValue && cause == RunContinueCause.restart.rawValue
+    }
+
     /// Closes a run its process lifetime ended under, recording what restart recovery did with it.
     static func orphaned(
         runId: UUID,
@@ -111,14 +115,16 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         lastSeenAt: Date,
         recoveredAt: Date,
         action: RunRecoveryAction,
-        reason: String?
+        reason: String?,
+        detail: String? = nil
     ) -> RunLifecycleTranscriptMarkerPayload {
+        let detail = detail ?? (cause == .crash ? "process_crash" : "process_shutdown")
         var payload = RunLifecycleTranscriptMarkerPayload(
             kind: .run_orphaned,
             runId: runId,
-            reason: cause == .crash ? "process_crash" : "process_shutdown",
+            reason: detail,
             createdAt: recoveredAt,
-            terminalReason: ConversationRunTerminalReason(category: .failure, detail: cause == .crash ? "process_crash" : "process_shutdown")
+            terminalReason: ConversationRunTerminalReason(category: .failure, detail: detail)
         )
         payload.cause = cause.rawValue
         payload.lastSeenAt = lastSeenAt

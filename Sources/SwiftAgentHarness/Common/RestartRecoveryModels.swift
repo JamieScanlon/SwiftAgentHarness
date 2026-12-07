@@ -131,6 +131,16 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
         public init(at: Date) { self.at = at }
     }
 
+    /// A cancel that was accepted but had not yet closed the run. Startup finishes it rather than resuming the work.
+    public struct Cancelling: Codable, Sendable, Equatable {
+        public var at: Date
+        public var by: String?
+        public init(at: Date, by: String?) {
+            self.at = at
+            self.by = by
+        }
+    }
+
     public var runId: UUID
     /// The queue entry (or direct-start input) that opened it. Recovery checks it against `rawEvents`.
     public var inputId: UUID?
@@ -152,6 +162,7 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
     public var runOptions: PendingInputRunOptions?
     /// Provenance a restart continuation runs under.
     public var turnProvenance: PendingInputTurnProvenance?
+    public var cancelling: Cancelling?
 
     public init(
         runId: UUID,
@@ -166,7 +177,8 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
         openedAt: Date = Date(),
         deferral: RecoveryDeferral? = nil,
         runOptions: PendingInputRunOptions? = nil,
-        turnProvenance: PendingInputTurnProvenance? = nil
+        turnProvenance: PendingInputTurnProvenance? = nil,
+        cancelling: Cancelling? = nil
     ) {
         self.runId = runId
         self.inputId = inputId
@@ -181,6 +193,7 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
         self.deferral = deferral
         self.runOptions = runOptions
         self.turnProvenance = turnProvenance
+        self.cancelling = cancelling
     }
 }
 

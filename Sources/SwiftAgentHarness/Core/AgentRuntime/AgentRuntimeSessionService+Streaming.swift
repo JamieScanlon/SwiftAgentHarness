@@ -164,6 +164,17 @@ extension AgentRuntimeSessionService {
                 runtimeExecution.result.cancel()
             }
             _ = await consumeRuntimeEventsTask.value
+            if let runID = capturedRunID, await self.isAbortedByShutdown(conversationID: sendingConversationID, runID: runID) {
+                // Nobody asked for this work to stop: no terminal entry, no tail strip, no queue disposition.
+                // The in-flight record stays, and the next process continues the run.
+                await finishAgentLoopPartialStream(runID: capturedRunID)
+                await clearActiveTurnConfiguration(runID: capturedRunID)
+                await finishOrchestrationStateStream()
+                await self.releaseRunOrchestrator(runID: runID)
+                await self.releaseRunLane(runID: runID)
+                await self.releaseRecoveryLane(runID: runID)
+                return
+            }
             let activeAnchor = turnLoopAnchorUserMessageID
             let terminal = await RuntimeTurnTerminalHandler.resolve(
                 result: runtimeResult,
@@ -219,6 +230,7 @@ extension AgentRuntimeSessionService {
             await clearActiveTurnConfiguration(runID: capturedRunID)
             if let runID = capturedRunID {
                 await self.releaseRunOrchestrator(runID: runID)
+                await self.releaseRecoveryLane(runID: runID)
                 await self.inputAdmissionRunDidEnd(
                     conversationID: sendingConversationID,
                     runID: runID,

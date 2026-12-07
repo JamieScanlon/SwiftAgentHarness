@@ -51,6 +51,41 @@ enum ConversationTranscriptLineage {
         return (try? harness.readLineage(conversationID: conversationID, leafEntryId: head)) ?? []
     }
 
+    /// Active branch entries root → leaf, with each restart continuation marker placed by sequence. Lifecycle markers
+    /// are written off the message tree, so a marker belongs to this branch when the message just before it does.
+    static func activeLineageEntriesWithRestartMarkers(
+        conversationID: UUID,
+        harness: any HarnessSessionPersistence
+    ) throws -> [SessionTranscriptEntry] {
+        let lineage = try activeLineageEntries(conversationID: conversationID, harness: harness)
+        guard !lineage.isEmpty else { return lineage }
+        let entries = try harness.readTranscriptEntries(conversationID: conversationID, request: .full)
+            .sorted { $0.sequence < $1.sequence }
+        let onBranch = Set(lineage.map(\.entryId))
+        var placed: [Int: [SessionTranscriptEntry]] = [:]
+        var lastMessage: SessionTranscriptEntry?
+        for entry in entries {
+            if entry.type == .message || entry.type == .system {
+                lastMessage = entry
+                continue
+            }
+            guard entry.type == .custom,
+                  let anchor = lastMessage, onBranch.contains(anchor.entryId),
+                  let marker = try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON),
+                  marker.isRestartContinuation
+            else { continue }
+            placed[anchor.sequence, default: []].append(entry)
+        }
+        guard !placed.isEmpty else { return lineage }
+        var out: [SessionTranscriptEntry] = []
+        out.reserveCapacity(lineage.count + placed.count)
+        for entry in lineage {
+            out.append(entry)
+            out.append(contentsOf: placed[entry.sequence] ?? [])
+        }
+        return out
+    }
+
     /// Maps lineage message/system rows to domain messages from transcript replay.
     static func activeMessages(
         conversationID: UUID,

@@ -241,7 +241,22 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         let runtimeLifecycle = await currentLifecycleSnapshot(for: conversationID)
         guard runID == runtimeLifecycle.currentStreamingRunID,
               conversationID == runtimeLifecycle.activeStreamingConversationID else {
-            throw ConversationServiceError.cancelRunNotActive
+            // A run in flight with no runtime (recovering, waiting for the recovery lane, or parked) is cancelled
+            // where it stands.
+            guard await deps.inputAdmission.liveRun(conversationID: conversationID)?.runID == runID else {
+                throw ConversationServiceError.cancelRunNotActive
+            }
+            let returned = await deps.inputAdmission.applyCancel(
+                conversationID: conversationID,
+                runID: runID,
+                canceller: canceller,
+                pending: pending
+            )
+            for input in returned {
+                forgetPendingInputImages(inputID: input.inputId)
+            }
+            await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
+            return returned.map(\.inputId)
         }
         let returned = await deps.inputAdmission.applyCancel(
             conversationID: conversationID,
@@ -561,26 +576,67 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         return await deps.restartRecovery.authorityChecker.check(capture, context: context)
     }
 
-    /// The state of the parent chain a delegated child acts for. The delegation's `ref` is the parent conversation.
+    /// The state of the parent chain a delegated child acts for. The delegation's `ref` is the parent conversation;
+    /// its latest run stands for the chain, since a restart gives the parent a new run id in the same chain.
     func delegationChainState(parentRef: String) async -> DelegationChainState? {
-        guard let parentID = UUID(uuidString: parentRef) else { return nil }
+        let parts = parentRef.split(separator: "/", maxSplits: 1).map(String.init)
+        guard let first = parts.first, let parentID = UUID(uuidString: first) else { return nil }
         guard let parent = await modelConversation(id: parentID) else {
             return .ended(reason: "parent_closed")
         }
         guard parent.lifecycle == .active else {
             return .ended(reason: "parent_\(parent.lifecycle.rawValue)")
         }
-        if await deps.inputAdmission.inFlightRecord(conversationID: parentID)?.deferral != nil {
-            return .deferred
+        let parentInFlight = await deps.inputAdmission.inFlightRecord(conversationID: parentID)
+        guard parts.count == 2, let parentRunID = UUID(uuidString: parts[1]) else {
+            return parentInFlight?.deferral != nil ? .deferred : .active
+        }
+        // Follow the delegating run through its restart continuations: the chain holds only while that run does.
+        var cursor: UUID? = parentRunID
+        var seen: Set<UUID> = []
+        while let runID = cursor, seen.insert(runID).inserted {
+            if let parentInFlight, parentInFlight.runId == runID {
+                return parentInFlight.deferral != nil ? .deferred : .active
+            }
+            guard let run = await getRunForAPI(conversationID: parentID, runID: runID, includeProjectionDetail: false) else {
+                return .active
+            }
+            switch run.outcome {
+            case .cancelled:
+                return .ended(reason: "parent_cancelled")
+            case .errored:
+                guard let recovery = run.recovery, let action = recovery.action else { return .active }
+                if action == .continued, let next = recovery.continuedRunId {
+                    cursor = next
+                    continue
+                }
+                return .ended(reason: "parent_\(action.rawValue)")
+            default:
+                return .active
+            }
         }
         return .active
     }
 
     /// The in-flight record for a run opened without one from admission: its requester is the turn's own provenance.
-    func defaultInFlightRecord(runID: UUID, configuration: Configuration) -> InFlightRunRecord {
+    func defaultInFlightRecord(runID: UUID, configuration: Configuration, conversation: ModelConversation) async -> InFlightRunRecord {
         let turn = AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
         var submitter = InputSubmitter.inProcess(configuration: turn)
-        if submitter.origin == .trigger {
+        if let parentID = Self.delegatingParent(of: conversation) {
+            // A sub-agent run acts for the parent run that spawned it: its principal is that conversation, and its
+            // grant is the delegating run's chain.
+            var ref = parentID.uuidString.lowercased()
+            if let parentRunID = await inFlightRunID(conversationID: parentID) {
+                ref += "/\(parentRunID.uuidString.lowercased())"
+            }
+            submitter = InputSubmitter(
+                principal: "conversation:\(parentID.uuidString.lowercased())",
+                inputTrustRaw: submitter.inputTrustRaw,
+                senderIsOwner: nil,
+                origin: .interactive,
+                authSource: InputAuthSource(kind: .delegation, ref: ref)
+            )
+        } else if submitter.origin == .trigger {
             submitter.authSource = InputAuthSource(kind: .trigger, ref: turn.originSurface ?? "unknown")
         }
         return InFlightRunRecord(
@@ -597,6 +653,16 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 enableAgents: turn.enableAgents
             )
         )
+    }
+
+    /// The parent conversation a sub-agent conversation was spawned by; `nil` for any other conversation.
+    static func delegatingParent(of conversation: ModelConversation) -> UUID? {
+        guard let parentID = conversation.parentConversationID,
+              case .object(let fields)? = conversation.metadata,
+              let lifecycle = fields["subAgentLifecycleID"]?.literalValue as? String,
+              !lifecycle.isEmpty
+        else { return nil }
+        return parentID
     }
 
     static func fallbackTerminalCategory(_ state: AgentRuntimeTerminalState) -> ConversationRunTerminalCategory {

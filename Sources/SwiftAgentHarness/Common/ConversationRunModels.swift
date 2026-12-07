@@ -144,6 +144,12 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
     public let steeredInputCount: Int
     /// Tool calls closed with a synthetic `skipped` result.
     public let skippedToolCallCount: Int
+    /// When `openedBy` is `continue`: whether a caller (`request`) or restart recovery (`restart`) sent it.
+    public var continueCause: RunContinueCause?
+    /// Consecutive crash interruptions of this run's chain with no progress between them, ending at this run.
+    public var crashRestarts: Int?
+    /// What restart recovery did with this run, or that its recovery is deferred.
+    public var recovery: ConversationRunRecovery?
 
     public init(
         id: UUID,
@@ -164,8 +170,14 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
         openedBy: ConversationRunOpenedBy = .input,
         continuesRunId: UUID? = nil,
         steeredInputCount: Int = 0,
-        skippedToolCallCount: Int = 0
+        skippedToolCallCount: Int = 0,
+        continueCause: RunContinueCause? = nil,
+        crashRestarts: Int? = nil,
+        recovery: ConversationRunRecovery? = nil
     ) {
+        self.continueCause = continueCause
+        self.crashRestarts = crashRestarts
+        self.recovery = recovery
         self.openedBy = openedBy
         self.continuesRunId = continuesRunId
         self.steeredInputCount = max(0, steeredInputCount)
@@ -191,6 +203,7 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
         case id, conversationID, startedAt, endedAt, outcome, iterationCount, toolCallCount, firstMessageId, lastMessageId
         case cancellationReason, errorDetails, terminalReason, tokenRollup, costRollup, projectionDetail
         case openedBy, continuesRunId, steeredInputCount, skippedToolCallCount
+        case continueCause, crashRestarts, recovery
     }
 
     public init(from decoder: any Decoder) throws {
@@ -214,7 +227,10 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
             openedBy: try c.decodeIfPresent(ConversationRunOpenedBy.self, forKey: .openedBy) ?? .input,
             continuesRunId: try c.decodeIfPresent(UUID.self, forKey: .continuesRunId),
             steeredInputCount: try c.decodeIfPresent(Int.self, forKey: .steeredInputCount) ?? 0,
-            skippedToolCallCount: try c.decodeIfPresent(Int.self, forKey: .skippedToolCallCount) ?? 0
+            skippedToolCallCount: try c.decodeIfPresent(Int.self, forKey: .skippedToolCallCount) ?? 0,
+            continueCause: try c.decodeIfPresent(RunContinueCause.self, forKey: .continueCause),
+            crashRestarts: try c.decodeIfPresent(Int.self, forKey: .crashRestarts),
+            recovery: try c.decodeIfPresent(ConversationRunRecovery.self, forKey: .recovery)
         )
     }
 }

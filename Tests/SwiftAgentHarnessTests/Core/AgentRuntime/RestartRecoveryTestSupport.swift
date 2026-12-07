@@ -13,6 +13,7 @@ actor RestartScriptedLLM: LLMProtocol {
     private(set) var isInModelCall = false
     private(set) var answeredUserTexts: [String] = []
     private(set) var requestCount = 0
+    private(set) var requests: [[Message]] = []
 
     init(crashing: Bool = false) {
         self.crashing = crashing
@@ -28,7 +29,8 @@ actor RestartScriptedLLM: LLMProtocol {
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
         _ = config
         requestCount += 1
-        guard let last = messages.last(where: { $0.role == .user }) else {
+        requests.append(messages)
+        guard let last = messages.last(where: { $0.role != .system }), last.role == .user else {
             return MessageOutputTestSupport.emptyTurnStopLLMResponse()
         }
         if crashing, last.content.contains("work") {
@@ -74,11 +76,14 @@ final class RestartRecoveryStore: Sendable {
         policy: RestartRecoveryPolicy? = nil,
         authority: (any RequesterAuthorityChecking)? = nil,
         metadata: JSON? = nil,
-        createConversation: Bool = false
+        createConversation: Bool = false,
+        toolPolicy: ToolPolicyConfiguration = .unrestricted,
+        model: (any LLMProtocol)? = nil
     ) async throws -> RestartHost {
         let host = HarnessRuntimeSession(
             container: container.container,
-            llmFactory: ScriptedLLMFactory(llm: llm),
+            toolPolicy: toolPolicy,
+            llmFactory: ScriptedLLMFactory(llm: model ?? llm),
             harnessSessionPersistenceOverride: persistence
         )
         let publisher = Section6ConversationEventCapture()
@@ -181,5 +186,52 @@ struct RestartHost {
 
     func lifecycleEvents(_ conversationID: UUID, _ name: RuntimeLifecycleEventName) async -> [RuntimeLifecycleEventPayload] {
         await publisher.runtimeLifecycleEvents(for: conversationID).filter { $0.name == name }
+    }
+}
+
+/// Calls one approval-gated tool for each user turn, then answers with the tool's result once it arrives. It reads the
+/// transcript rather than counting calls, so a host booted after a restart picks up where the last one stopped.
+actor ApprovalScriptedLLM: LLMProtocol {
+    static let toolName = ConversationsToolProvider.listConversationsToolName
+    let toolCallID: String
+    private(set) var toolResults: [String] = []
+
+    init(toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))") {
+        self.toolCallID = toolCallID
+    }
+
+    nonisolated var currentState: LLMRuntimeState { .idle(.ready) }
+    nonisolated var stateUpdates: AsyncStream<LLMRuntimeState> { AsyncStream { $0.finish() } }
+    nonisolated func getModelName() -> String { "approval-model" }
+    nonisolated func getCapabilities() -> [LLMCapability] { [.completion, .tools] }
+
+    func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+        _ = config
+        guard let last = messages.last(where: { $0.role != .system }) else {
+            return MessageOutputTestSupport.emptyTurnStopLLMResponse()
+        }
+        if last.role == .user {
+            return LLMResponse(
+                content: "",
+                toolCalls: [ToolCall(name: Self.toolName, arguments: .object([:]), id: toolCallID)]
+            )
+        }
+        if last.role == .tool, last.toolCallId == toolCallID {
+            toolResults.append(last.content)
+            return MessageOutputTestSupport.messageToolLLMResponse(text: "finished")
+        }
+        return MessageOutputTestSupport.emptyTurnStopLLMResponse()
+    }
+
+    nonisolated func stream(
+        _ messages: [Message],
+        config: LLMRequestConfig
+    ) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        scriptedCompleteStream { try await self.send(messages, config: config) }
+    }
+
+    func generateImage(_ config: ImageGenerationRequestConfig) async throws -> ImageGenerationResponse {
+        _ = config
+        throw LLMError.unsupportedCapability(.imageGeneration)
     }
 }

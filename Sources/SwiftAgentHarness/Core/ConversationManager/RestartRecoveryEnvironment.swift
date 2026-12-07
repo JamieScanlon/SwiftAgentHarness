@@ -104,6 +104,25 @@ actor RecoveryLane {
     var inUse: Int { active }
 }
 
+/// Opens once startup has finished restoring conversations. Work recovery schedules waits for it, so nothing it
+/// starts races the rest of startup.
+actor StartupGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters = []
+        for waiter in pending { waiter.resume() }
+    }
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+}
+
 /// Process-wide restart recovery state: this process's lifetime, the shutdown fence, the host's recovery policy,
 /// the authority check, and the recovery lane.
 final class RestartRecoveryEnvironment: Sendable {
@@ -112,10 +131,12 @@ final class RestartRecoveryEnvironment: Sendable {
 
     let lifetimes: ProcessLifetimeRegistry
     let recoveryLane: RecoveryLane
+    let startupFinished = StartupGate()
     private let fence = Mutex(false)
     private let policy: Mutex<RestartRecoveryPolicy>
     private let authority: Mutex<any RequesterAuthorityChecking>
     private let clock: Mutex<@Sendable () -> Date>
+    private let recoveryRuns = Mutex<Set<UUID>>([])
 
     init(
         lifetimes: ProcessLifetimeRegistry = ProcessLifetimeRegistry(),
@@ -162,5 +183,15 @@ final class RestartRecoveryEnvironment: Sendable {
 
     func setAuthorityChecker(_ checker: any RequesterAuthorityChecking) {
         authority.withLock { $0 = checker }
+    }
+
+    /// Marks `runID` as holding a recovery lane slot.
+    func noteRecoveryRun(_ runID: UUID) {
+        _ = recoveryRuns.withLock { $0.insert(runID) }
+    }
+
+    /// Whether `runID` held a recovery lane slot, which the caller now releases.
+    func finishRecoveryRun(_ runID: UUID) -> Bool {
+        recoveryRuns.withLock { $0.remove(runID) != nil }
     }
 }

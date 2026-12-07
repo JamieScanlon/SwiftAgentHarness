@@ -612,7 +612,7 @@ extension ConversationPersistenceDomain {
     }
 
     func sessionTreeTranscriptEntries(conversationID: UUID) throws -> [SessionTranscriptEntry] {
-        try ConversationTranscriptLineage.activeLineageEntries(
+        try ConversationTranscriptLineage.activeLineageEntriesWithRestartMarkers(
             conversationID: conversationID,
             harness: stack.conversationManager.harnessSessionPersistence
         )

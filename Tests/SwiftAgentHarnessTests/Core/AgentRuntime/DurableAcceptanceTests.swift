@@ -42,7 +42,7 @@ struct DurableAcceptanceTests {
         #expect(retried.response == original.response)
     }
 
-    @Test("a followup whose run never wrote its opening entry stays queued after a restart")
+    @Test("a followup whose run never wrote its opening entry is still queued after a restart, and then runs")
     func followupNeverOpenedStaysQueued() async throws {
         let store = try RestartRecoveryStore()
         let first = try await store.boot(createConversation: true)
@@ -74,10 +74,13 @@ struct DurableAcceptanceTests {
         )
 
         let second = try await store.boot()
+        await waitUntil(timeoutMS: 3_000) { await second.llm.answeredUserTexts == ["queued work"] }
+        #expect(await second.llm.answeredUserTexts == ["queued work"])
+        await second.awaitIdle(conversationID)
         let record = try #require(await second.admissionRecord(conversationID))
         #expect(record.inFlight == nil)
-        #expect(record.inputs.map(\.inputId) == [queued.inputId])
-        #expect(record.inputs.first?.deliveringToRunId == nil)
+        #expect(record.inputs.isEmpty)
+        #expect(!(await second.transcriptMarkers(conversationID)).contains { $0.customType == "run_orphaned" })
     }
 
     @Test("a queue entry whose input message was written is delivered, not run again, after a restart")

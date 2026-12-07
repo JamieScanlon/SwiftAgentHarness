@@ -56,6 +56,11 @@ enum SessionTranscriptContextProjector: Sendable {
                 if let message = try? SessionTranscriptMapping.messageForReplay(from: entry) {
                     projected.append(message)
                 }
+            case .custom:
+                if firstKeptEntryID != nil, !keptFromFirstEntry { continue }
+                if let notice = RestartNotice.message(for: entry) {
+                    projected.append(notice)
+                }
             default:
                 continue
             }
@@ -89,5 +94,26 @@ enum SessionTranscriptContextProjector: Sendable {
             bytes[8], bytes[9], bytes[10], bytes[11],
             bytes[12], bytes[13], bytes[14], bytes[15]
         ))
+    }
+}
+
+/// The harness notice a restart continuation's `run_continued` marker renders as in the assembled view. It is
+/// authored by the harness, carries no user trust, and is never written to `rawEvents` as an input message.
+enum RestartNotice {
+    static let text = """
+    The harness process restarted while this work was in progress. Tool calls whose result says they did not \
+    complete may or may not have taken effect. Before repeating anything, inspect the current state (files, external \
+    systems, your own sub-agents), then continue the task.
+    """
+
+    static func message(for entry: SessionTranscriptEntry) -> Message? {
+        guard let marker = try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON),
+              marker.isRestartContinuation
+        else { return nil }
+        return HarnessInjectedMessageMetadata.systemMessage(
+            id: marker.id ?? marker.runId,
+            content: text,
+            timestamp: entry.timestamp
+        )
     }
 }

@@ -620,6 +620,8 @@ extension AgentRuntimeSessionService {
             },
             markerFn: { [self] (conversationID: UUID, runID: UUID?, iteration: Int) in
                 guard let runID else { return }
+                // A graceful shutdown aborts the run without ending it: restart recovery continues it.
+                if await self.isAbortedByShutdown(conversationID: conversationID, runID: runID) { return }
                 await self.subAgentSpawnServiceForRuntime()?.cancelActiveInvocationsForParent(
                     parentConversationID: conversationID
                 )

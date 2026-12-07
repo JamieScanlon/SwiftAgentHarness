@@ -37,6 +37,11 @@ enum SessionTranscriptPayloadAllowlist {
         "id",
         "continuesRunId",
         "requestedBy",
+        "cause",
+        "actingAs",
+        "lastSeenAt",
+        "recoveredAt",
+        "recovery",
     ]
 
     static func assertRunLifecycleMarkerPayloadAllowed(_ payloadJSON: String) throws {

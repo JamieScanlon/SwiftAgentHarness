@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SwiftAgentKit
 import SwiftAgentKitMCP
 import SwiftAgentKitA2A
@@ -46,6 +47,8 @@ public actor ConversationStartupService: StartupServicing {
     private var acpManager: ACPManager?
     nonisolated(unsafe) private var subAgentA2AManagerProvider: SubAgentPoolA2AManagerProvider?
     nonisolated(unsafe) private var subAgentACPManagerProvider: SubAgentPoolACPManagerProvider?
+    private let restartRecovery = Mutex<(@Sendable () async -> Void)?>(nil)
+    private let gracefulShutdown = Mutex<(@Sendable () async -> Void)?>(nil)
 
     init(
         deps: ConversationRuntimeDependencies,
@@ -61,6 +64,16 @@ public actor ConversationStartupService: StartupServicing {
         self.messaging = messaging
         self.runtimeLifecyclePublication = runtimeLifecyclePublication
         self.lifecycle = lifecycle
+    }
+
+    /// Installs restart recovery, which startup runs after the catalog is loaded, and the graceful-shutdown step
+    /// that `shutdown` runs before tearing down runtimes.
+    nonisolated func installRestartRecovery(
+        recover: @escaping @Sendable () async -> Void,
+        prepareShutdown: @escaping @Sendable () async -> Void
+    ) {
+        restartRecovery.withLock { $0 = recover }
+        gracefulShutdown.withLock { $0 = prepareShutdown }
     }
 
     nonisolated func installSpawn(_ spawn: any SubAgentSpawnLifecycleServicing) {
@@ -113,13 +126,18 @@ public actor ConversationStartupService: StartupServicing {
         try await deps.persistenceDomain.resetConversationsFromCatalog(availableModels: availableModels)
         await deps.inputAdmission.installStore(await deps.persistenceDomain.pendingInputQueueStore())
         await deps.restartRecovery.lifetimes.open(store: await deps.persistenceDomain.processLifetimeStore())
-        await durablyRepairOrphanedRunsAfterReset()
+        if let recover = restartRecovery.withLock({ $0 }) {
+            await recover()
+        } else {
+            await durablyRepairOrphanedRunsAfterReset()
+        }
         await installedSpawn.rebuildSubAgentLifecycleFromPersistedConversations()
         var projectedByConversationID: [UUID: [Message]] = [:]
         for conversation in await deps.persistenceDomain.listConversationInfo() {
             projectedByConversationID[conversation.id] = await deps.persistenceDomain.projectedMessagesForUI(conversation: conversation)
         }
         await sessionProjection.replaceAllProjectedMessages(projectedByConversationID)
+        await deps.restartRecovery.startupFinished.open()
     }
 
     public func refreshTranscriptIntegrityFlagsAfterMaintenance(report: SessionTranscriptIntegrityReport) async {
@@ -223,11 +241,15 @@ public actor ConversationStartupService: StartupServicing {
         conversationReplay: ConversationReplayService,
         orchestratorRuntime: OrchestratorRuntimeService
     ) async {
+        if let prepare = gracefulShutdown.withLock({ $0 }) {
+            await prepare()
+        }
         await shutdownOrchestratorAndToolRuntimes(
             agentRuntime: agentRuntime,
             conversationReplay: conversationReplay,
             orchestratorRuntime: orchestratorRuntime
         )
+        await deps.restartRecovery.lifetimes.close()
     }
 
     public func shutdownOrchestratorAndToolRuntimes(

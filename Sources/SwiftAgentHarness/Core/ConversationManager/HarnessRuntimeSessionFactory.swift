@@ -271,6 +271,14 @@ public enum HarnessRuntimeSessionFactory {
             runsReplay: domainServices.runsReplay
         )
         orchestratorRuntimeService.installAgentRuntime(agentRuntimeSessionService)
+        conversationStartupService.installRestartRecovery(
+            recover: { [weak agentRuntimeSessionService] in
+                await agentRuntimeSessionService?.recoverAfterRestart()
+            },
+            prepareShutdown: { [weak agentRuntimeSessionService] in
+                await agentRuntimeSessionService?.prepareGracefulShutdown()
+            }
+        )
         let localAgentChildRunPort: LocalAgentChildRunPort = { childID, prompt in
             try await HarnessEmbeddedMutation.sendMessageAndDrain(
                 conversationID: childID,

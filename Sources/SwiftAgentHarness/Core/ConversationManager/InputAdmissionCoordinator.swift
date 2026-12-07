@@ -443,6 +443,20 @@ actor InputAdmissionCoordinator {
         return record.inFlight
     }
 
+    /// Graceful shutdown: notes on this process's in-flight record that the run was stopped on purpose, and closes
+    /// admission into it.
+    func markShutdown(conversationID: UUID, epoch: String, at date: Date) {
+        if var live = liveRuns[conversationID] {
+            live.admissionOpen = false
+            liveRuns[conversationID] = live
+        }
+        var record = loadRecord(conversationID)
+        guard var inFlight = record.inFlight, inFlight.processEpoch == epoch else { return }
+        inFlight.shutdown = InFlightRunRecord.Shutdown(at: date)
+        record.inFlight = inFlight
+        saveRecord(record)
+    }
+
     func inFlightRecord(conversationID: UUID) -> InFlightRunRecord? {
         loadRecord(conversationID).inFlight
     }
@@ -555,6 +569,13 @@ actor InputAdmissionCoordinator {
         return first
     }
 
+    /// Whether a cancel was accepted for `runID`, in this process or one before it.
+    func isCancelling(conversationID: UUID, runID: UUID) -> Bool {
+        if let live = liveRuns[conversationID], live.runID == runID, live.cancelling { return true }
+        let inFlight = loadRecord(conversationID).inFlight
+        return inFlight?.runId == runID && inFlight?.cancelling != nil
+    }
+
     /// Closes steering admission unconditionally. Pending steers take the end-of-run disposition in `runEnded`.
     func closeSteering(conversationID: UUID, runID: UUID) {
         guard var live = liveRuns[conversationID], live.runID == runID else { return }
@@ -573,6 +594,9 @@ actor InputAdmissionCoordinator {
             liveRuns[conversationID] = live
         }
         var record = loadRecord(conversationID)
+        if record.inFlight?.runId == runID, record.inFlight?.cancelling == nil {
+            record.inFlight?.cancelling = InFlightRunRecord.Cancelling(at: Date(), by: canceller?.principal)
+        }
         var returned: [PendingInput] = []
         var converted: [PendingInput] = []
         var kept: [PendingInput] = []
@@ -743,6 +767,121 @@ actor InputAdmissionCoordinator {
         for input in converted {
             await publish(InputQueueEvent(kind: .converted, conversationID: conversationID, input: input))
         }
+    }
+
+    // MARK: - Restart recovery
+
+    /// Withdraws inputs stored under a resume scope other than `scope`: the operator stopped that work on purpose.
+    func withdrawOutOfScope(conversationID: UUID, scope: String?) async {
+        guard let scope else { return }
+        var record = loadRecord(conversationID)
+        let withdrawn = record.inputs.filter { $0.resumeScope != scope && $0.deliveringToRunId == nil }
+        guard !withdrawn.isEmpty else { return }
+        let ids = Set(withdrawn.map(\.inputId))
+        record.inputs.removeAll { ids.contains($0.inputId) }
+        saveRecord(record)
+        for input in withdrawn {
+            await publish(InputQueueEvent(kind: .withdrawn, conversationID: conversationID, input: input, withdrawReason: .restartScopeChanged))
+        }
+    }
+
+    /// Restart recovery reserved a continuation of `interruptedRunID`: new input queues behind it, and steers meant
+    /// for the interrupted run are checked again for the continuation. One that no longer qualifies becomes a
+    /// followup.
+    func reserveRestartContinuation(
+        conversationID: UUID,
+        interruptedRunID: UUID,
+        runID: UUID,
+        chainOpener: InputSubmitter,
+        runOptions: PendingInputRunOptions?,
+        traits: InputAdmissionRunTraits,
+        policy: InputQueuePolicy,
+        recheck: @Sendable (PendingInput) -> Bool
+    ) async {
+        let live = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        liveRuns[conversationID] = live
+        rememberChain(PendingInputRunChain(runId: runID, chainOpener: chainOpener, runOptions: runOptions), conversationID: conversationID)
+        var record = loadRecord(conversationID)
+        var converted: [PendingInput] = []
+        for index in record.inputs.indices
+        where record.inputs[index].delivery == .steer && record.inputs[index].targetRunId == interruptedRunID {
+            let input = record.inputs[index]
+            let qualifies = Self.steerMeetsRunConditions(
+                submitter: input.submitter,
+                content: input.content,
+                runOptions: input.runOptions,
+                policy: policy,
+                live: live
+            ) && recheck(input)
+            if qualifies {
+                record.inputs[index].targetRunId = runID
+            } else {
+                record.inputs[index].delivery = .followup
+                record.inputs[index].targetRunId = nil
+                converted.append(record.inputs[index])
+            }
+        }
+        saveRecord(record)
+        for input in converted {
+            await publish(InputQueueEvent(kind: .converted, conversationID: conversationID, input: input))
+        }
+    }
+
+    /// Restart recovery deferred `runID` while its requester's authority could not be checked: the run counts as in
+    /// flight, so steers wait for it and followups queue.
+    func holdForDeferredRecovery(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter, traits: InputAdmissionRunTraits) {
+        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+    }
+
+    /// The queue disposition for an interrupted run that restart recovery did not continue. Returns the next
+    /// followup to start, when the disposition lets the queue move.
+    func applyRestartDisposition(
+        conversationID: UUID,
+        interruptedRunID: UUID,
+        action: RunRecoveryAction,
+        refusedPrincipal: String?,
+        followupDrain: InputQueuePolicy.Drain
+    ) async -> FollowupRunStart? {
+        if liveRuns[conversationID]?.runID == interruptedRunID {
+            liveRuns[conversationID] = nil
+        }
+        var record = loadRecord(conversationID)
+        if record.inFlight?.runId == interruptedRunID {
+            record.inFlight = nil
+            saveRecord(record)
+        }
+        switch action {
+        case .continued:
+            return nil
+        case .manual:
+            await hold(conversationID: conversationID, reason: PendingInputHeldReason.restartManual)
+            return nil
+        case .restartLimit:
+            await hold(conversationID: conversationID, reason: PendingInputHeldReason.restartLimit)
+            return nil
+        case .scopeChanged:
+            let withdrawn = record.inputs.filter { $0.deliveringToRunId == nil }
+            record.inputs.removeAll { $0.deliveringToRunId == nil }
+            saveRecord(record)
+            for input in withdrawn {
+                await publish(InputQueueEvent(kind: .withdrawn, conversationID: conversationID, input: input, withdrawReason: .restartScopeChanged))
+            }
+            return nil
+        case .refused:
+            if let refusedPrincipal {
+                let withdrawn = record.inputs.filter { $0.submitter.principal == refusedPrincipal && $0.deliveringToRunId == nil }
+                let ids = Set(withdrawn.map(\.inputId))
+                record.inputs.removeAll { ids.contains($0.inputId) }
+                saveRecord(record)
+                for input in withdrawn {
+                    await publish(InputQueueEvent(kind: .withdrawn, conversationID: conversationID, input: input, withdrawReason: .requesterRefused))
+                }
+            }
+        case .triggerPolicy:
+            break
+        }
+        await convertUndeliveredSteers(conversationID: conversationID, runID: interruptedRunID, record: &record)
+        return reserveNextFollowupRun(conversationID: conversationID, drain: followupDrain)
     }
 
     // MARK: - Withdraw, list, conversation lifecycle
