@@ -373,6 +373,20 @@
     },
     {
       "method": "GET",
+      "path": "/api/conversations/{id}/inputs",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerInputAdmissionRoutes.swift",
+      "handler_anchor": "conversationsPath.get(\":id\", \"inputs\")"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/conversations/{id}/inputs/{inputId}",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerInputAdmissionRoutes.swift",
+      "handler_anchor": "conversationsPath.delete(\":id\", \"inputs\", \":inputId\")"
+    },
+    {
+      "method": "GET",
       "path": "/api/tools",
       "tenancy_guard": "none",
       "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerRESTModules.swift",

@@ -73,6 +73,17 @@
         },
         "additionalProperties": true
       }
+    },
+    "pendingInputs": {
+      "description": "Pending-input queue sizes, rebroadcast whenever the queue changes. List the queue with GET /api/conversations/{id}/inputs.",
+      "type": "object",
+      "required": ["steer", "followup", "held"],
+      "properties": {
+        "steer": { "type": "integer", "minimum": 0 },
+        "followup": { "type": "integer", "minimum": 0 },
+        "held": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": true
     }
   },
   "additionalProperties": true

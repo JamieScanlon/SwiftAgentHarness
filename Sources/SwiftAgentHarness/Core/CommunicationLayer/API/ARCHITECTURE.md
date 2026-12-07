@@ -69,7 +69,9 @@ Live model-pool observation also uses WebSocket topics `pool/health`, `models/re
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| POST | `/api/conversations/:id/messages` | **`ChatRequest`** (JSON) | **`201`** `AppendInputResponse` (`runId`, `messageId`) — see [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). |
+| POST | `/api/conversations/:id/messages` | **`ChatRequest`** (JSON: `kind`, `delivery`, `runOptions`, `inputOrigin`) + optional `Idempotency-Key`, `If-Match` | **`201`** `AppendInputResponse` (`disposition: "started"`, `inputId`, `runId`, `messageId`) when the input opened a run; **`202`** (`disposition: "steer"` / `"followup"`, `inputId`, `targetRunId`, `position`) when it was queued. Admission errors use **`InputAdmissionErrorBody`** (`code`: `RunInProgress`, `RunNotInFlight`, `InputQueueFull`, `NothingToContinue`, `ContinueForbidden`, `IdempotencyKeyReused`, `InputBlocked`, `InvalidRequest`, `ConversationNotActive`). See [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). |
+| GET | `/api/conversations/:id/inputs` | optional `If-None-Match` | **`PendingInputListResponse`** in delivery order; content only for the submitter or an owner. |
+| DELETE | `/api/conversations/:id/inputs/:inputId` | — | **200** `{inputId, disposition: "withdrawn"}`; **403** `WithdrawForbidden`, **404** `InputNotFound`, **409** `InputPinned`. |
 
 **`ChatRequest`** ([`Models/ChatRequest.swift`](../../../../Models/ChatRequest.swift)):
 
@@ -195,7 +197,7 @@ Unlike preview, this endpoint **mutates server state**: a successful run writes 
 |--------|------|------|------------------|
 | POST | `/api/conversations/:id/revert` | `ConversationRevertRequest` + optional `If-Match` | Chunked assistant stream (**200**); see [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). **409** transcript/run conflicts before stream commit. |
 | POST | `/api/conversations/:id/branch` | `ConversationBranchRequest` + optional `If-Match` | **`ConversationBranchResponse`** (split/branch). |
-| POST | `/api/conversations/:id/cancel` | `CancelConversationRunRequest` (`runId`) + optional `If-Match` | **200** `CancelConversationRunResponse` (idempotent cancel); **409** when run is not in flight. |
+| POST | `/api/conversations/:id/cancel` | `CancelConversationRunRequest` (`runId`, `pending?`: `return` \| `keep`) + optional `If-Match` | **200** `CancelConversationRunResponse` (idempotent cancel; `returnedInputIds` lists the caller's queued inputs it withdrew); **409** when run is not in flight. |
 | POST | `/api/conversations/:id/tool-approvals` | `ToolApprovalResolutionRequest` | **200** or structured `type:error` (**400/404/501**). |
 | POST | `/api/conversations/:id/completion-announcements` | `CompletionAnnounceTriggerRequest` | `CompletionAnnounceTriggerResponse` or structured `type:error` (**400/404/501**). |
 | POST | `/api/conversations/:id/projection` | projection request body | Projected messages + metadata JSON. |

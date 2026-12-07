@@ -1,12 +1,17 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
     **Payload shapes** for `CommResourceTopicMessage.value` are documented in sibling files (e.g.
     `model-state-payload.schema.json`, `model-calls-payload.schema.json`, `conversation-state-payload.schema.json`, `tools-registry-payload.schema.json`, …).
+    **1.2.0:** Input admission and steering. Runtime lifecycle events add `input.queued`, `input.received`,
+    `input.withdrawn`, `input.converted` and `input.held` (fields `inputID`, `delivery`, `targetRunID`, `position`,
+    `admission`, `reason`, `inputContent`). `tool.callCompleted` carries `outcome: "skipped"`, `reason: "steer"` and
+    the steer's `inputID` for a call a pending steer skipped. `ConversationStatePayload.pendingInputs` gives the
+    queue's `steer` / `followup` / `held` counts. All additive.
     Outbound server frames are harness-shaped only:
     topic envelopes (`kind: snapshot|event|lagging`) and control responses
     (`kind: error`, `kind: dedupe_result`).

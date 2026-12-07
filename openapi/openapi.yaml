@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.38.0
+  version: 1.39.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -101,6 +101,8 @@ info:
     **v1.37.0:** **`POST /conversations/{id}/revert`** commits HTTP **200** to the wire before the first assistant token (early chunked-body flush, typically a leading `\n` keepalive) so clients that wait on response headers / first byte are not blocked by provider TTFT or model cold-start. The success body remains raw UTF-8 assistant text chunks; leading flush bytes are ignorable whitespace only (not JSON error framing).
 
     **v1.38.0:** Computer use: **`GET /conversations/{id}/computer-use`** lists pending questions and handoffs, live specialist sessions, and each target's live **`locked`** state; **`POST …/computer-use/requests/{requestID}`** answers a question or handoff; **`POST …/computer-use/stop`** and **`…/takeover`** control a running session; run audit, live-view links (observers, connections) and replays with thumbnails live under **`…/computer-use/runs/{lifecycleID}`** and **`…/computer-use/replays`**. **`GET /conversations/{id}/blobs/{blobID}`** serves conversation blobs (including approval-card images). Approval resolution accepts optional **`answeredOffTarget`**. WebSocket (AsyncAPI 1.1.0): **`ConversationStatePayload.pendingApprovals`** lists approvals still waiting, rebroadcast on raise, resolve and withdraw; client-surface intents add **`computerUseRequest`**, **`computerUseRequestCleared`** and **`computerUseActivity`**; approval presentations add **`image`** blocks; route receipts are documented in **`route-receipt-wire.schema.json`**. All additive.
+
+    **v1.39.0:** Input admission, steering and `continue` (harness `runs.md`). **`POST /conversations/{id}/messages`** takes **`kind`** (`message` | `continue`), **`delivery`** (`steer` | `followup` | `reject`), **`runOptions`** and **`inputOrigin`**, and honours an **`Idempotency-Key`** header. It answers **201** when the input opened a run (`disposition: "started"`) and **202** when it was queued (`disposition: "steer"` or `"followup"`, with **`inputId`**, **`targetRunId`** for a steer, and **`position`**). Admission failures use **`InputAdmissionErrorBody`**: **409** `RunInProgress`, `RunNotInFlight`, `InputQueueFull`, `NothingToContinue`, `ConversationNotActive`; **403** `ContinueForbidden`; **422** `IdempotencyKeyReused` and `InputBlocked` (an inbound guardrail refused input that would have queued); **400** `InvalidRequest`. **`GET /conversations/{id}/inputs`** lists the pending queue; **`DELETE /conversations/{id}/inputs/{inputId}`** withdraws a queued or held input. **`POST /conversations/{id}/cancel`** takes **`pending`** (`return` | `keep`) and returns **`returnedInputIds`**. **`ConversationRunInfo`** adds **`openedBy`**, **`continuesRunId`**, **`steeredInputCount`** and **`skippedToolCallCount`**. WebSocket (AsyncAPI 1.2.0): `input.*` lifecycle events, `tool.callCompleted` **`outcome`** / **`inputId`**, and **`ConversationStatePayload.pendingInputs`**. The legacy `run_in_progress` **`ConversationRunConflictBody`** is no longer returned by this route.
 
 servers:
   - url: "{origin}/api"
@@ -1404,9 +1406,27 @@ paths:
       operationId: postConversationMessage
       tags: [Messages]
       summary: Canonical appendInput route
+      description: |
+        Admits one input. With no run in flight a `message` opens a run (**201**, `disposition: "started"`).
+        Mid-run the applied delivery mode decides: `steer` queues it for the live run's next steering boundary,
+        `followup` queues it for a new run after the live one ends, and `reject` refuses with **409 RunInProgress**.
+        Either queued form answers **202**. A `steer` that is not eligible (another principal, lower trust, run
+        options, images the run can't accept, or a run that does not accept steering) gets the conversation's
+        `steerFallback`.
+
+        `kind: "continue"` carries no content. It opens a new run that resumes the latest errored, cancelled, or
+        bounded run, acting with that run chain's original sender's trust; with nothing to resume it releases held
+        inputs; with neither it returns **409 NothingToContinue**. Only the chain's original sender or an owner may
+        continue it.
+
+        Inbound guardrails run at admission for input that would queue, so a blocked input is refused with
+        **422 InputBlocked** rather than queued.
+
+        Send `If-Match: "run-<runId>"` to assert which run is in flight when steering or queueing against it.
       parameters:
         - $ref: "#/components/parameters/ConversationId"
         - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1416,31 +1436,129 @@ paths:
       responses:
         "201":
           description: |
-            Input append accepted. Returns run/message anchors for data-plane correlation.
+            The input opened a run (`disposition: "started"`). Returns run/message anchors for data-plane
+            correlation. For `continue`, `messageId` is the continued run's opening marker.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AppendInputResponse"
+        "202":
+          description: 'The input was queued (`disposition: "steer"` or `"followup"`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppendInputResponse"
+        "400":
+          description: "`InvalidRequest`: a `message` without content, a `continue` with content, or an invalid body."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "403":
+          description: "`ContinueForbidden`: the caller may not resume this run chain."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
         "409":
-          description: Optimistic append conflict (tail mismatch or run already in progress).
+          description: |
+            Optimistic append conflict (tail mismatch), or an admission conflict: `RunInProgress` (body includes
+            `activeRunId`), `RunNotInFlight`, `InputQueueFull` (body includes `maxPending`), `NothingToContinue`,
+            or `ConversationNotActive` (body includes `lifecycle`).
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/TranscriptTailConflictBody"
-                  - $ref: "#/components/schemas/ConversationRunConflictBody"
+                  - $ref: "#/components/schemas/InputAdmissionErrorBody"
         "412":
           description: Stale If-Match value for strict preconditions
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionFailedBody"
+        "422":
+          description: |
+            `IdempotencyKeyReused`: the key was repeated with a different body. `InputBlocked`: an inbound guardrail
+            refused input that would have queued (body includes `guardrailIds`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
         "428":
           description: Strict precondition mode requires If-Match on this mutation
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionRequiredBody"
+
+  /conversations/{id}/inputs:
+    get:
+      operationId: listPendingInputs
+      tags: [Messages]
+      summary: The conversation's pending-input queue in delivery order
+      description: |
+        Content and `idempotencyKey` are included only for entries the caller submitted, or when the caller is an
+        owner. Served with `Cache-Control: no-cache` and a representation-hash ETag, because queue state changes
+        without any log append.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Pending queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingInputListResponse"
+        "304":
+          description: Not modified for matching If-None-Match
+        "400":
+          description: Invalid id
+        "404":
+          description: Unknown conversation
+
+  /conversations/{id}/inputs/{inputId}:
+    delete:
+      operationId: withdrawInput
+      tags: [Messages]
+      summary: Withdraw a queued or held input before delivery
+      description: Only the submitter or an owner may withdraw. Publishes `input.withdrawn` with reason `client`.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - name: inputId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WithdrawPendingInputResponse"
+        "400":
+          description: Invalid id
+        "403":
+          description: "`WithdrawForbidden`: the caller is neither the submitter nor an owner."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "404":
+          description: "`InputNotFound`: already delivered, withdrawn, or never existed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "409":
+          description: "`InputPinned`: the input already caused tool calls to be skipped and will be delivered."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
 
   /tools:
     get:
@@ -2259,6 +2377,16 @@ components:
       schema:
         type: string
         minLength: 1
+
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Scoped to the submitting principal. A repeat with the same key and body returns the original response and
+        changes nothing; the same key with a different body returns **422 IdempotencyKeyReused**.
+      schema:
+        type: string
 
     IfMatch:
       name: If-Match
@@ -3574,6 +3702,22 @@ components:
           $ref: "#/components/schemas/ConversationRunCostRollup"
         projectionDetail:
           $ref: "#/components/schemas/ConversationRunProjectionDetail"
+        openedBy:
+          type: string
+          enum: [input, continue]
+          description: What opened the run. A continued run keeps its chain's kind.
+        continuesRunId:
+          type: string
+          format: uuid
+          description: When `openedBy` is `continue`, the run it resumed.
+        steeredInputCount:
+          type: integer
+          minimum: 0
+          description: Inputs delivered into this run at a steering boundary.
+        skippedToolCallCount:
+          type: integer
+          minimum: 0
+          description: Tool calls skipped because a steer was pending.
 
     ConversationRunListResponse:
       type: object
@@ -3593,14 +3737,190 @@ components:
 
     AppendInputResponse:
       type: object
-      required: [runId, messageId]
+      required: [disposition, inputId]
+      description: |
+        `started`: `runId` and `messageId` are set. `steer` / `followup`: the input was queued; `targetRunId` (steer
+        only) names the run it will be delivered into and `position` is its place in delivery order. A queued input
+        has no `messageId` yet; it arrives with `input.received` when the input is delivered.
       properties:
+        disposition:
+          type: string
+          enum: [started, steer, followup]
+        inputId:
+          type: string
+          format: uuid
         runId:
           type: string
           format: uuid
         messageId:
           type: string
           format: uuid
+        targetRunId:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 0
+
+    InputAdmissionErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - RunInProgress
+            - RunNotInFlight
+            - InputQueueFull
+            - NothingToContinue
+            - ContinueForbidden
+            - IdempotencyKeyReused
+            - InputPinned
+            - InputNotFound
+            - WithdrawForbidden
+            - InvalidRequest
+            - ConversationNotActive
+            - InputBlocked
+        message:
+          type: string
+        conversationID:
+          type: string
+          format: uuid
+        activeRunId:
+          type: string
+          format: uuid
+        activeRunID:
+          type: string
+          format: uuid
+          description: Legacy spelling of `activeRunId`.
+        maxPending:
+          type: integer
+        inputId:
+          type: string
+          format: uuid
+        lifecycle:
+          type: string
+          enum: [archived, suspended, deleted]
+        guardrailIds:
+          type: array
+          items:
+            type: string
+
+    InputDelivery:
+      type: string
+      enum: [steer, followup, reject]
+
+    InputOrigin:
+      type: string
+      enum: [interactive, channel, trigger]
+      description: Self-restriction only; a value that would widen what the input may do is ignored.
+
+    ChatRequestRunOptions:
+      type: object
+      description: Per-run overrides for the run this input opens. Any of them makes a steer ineligible.
+      properties:
+        model:
+          type: string
+          description: Model slug for this run only.
+        maxIterations:
+          type: integer
+          minimum: 1
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+          description: Narrows the run's tools to these names; never widens them.
+
+    PendingInputAttachment:
+      type: object
+      required: [blobId, name]
+      properties:
+        blobId:
+          type: string
+        name:
+          type: string
+        mimeType:
+          type: string
+
+    PendingInputContent:
+      type: object
+      required: [text, attachments]
+      properties:
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingInputAttachment"
+
+    PendingInputRunOptions:
+      type: object
+      properties:
+        modelSlug:
+          type: string
+        maxIterations:
+          type: integer
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+
+    PendingInput:
+      type: object
+      required: [inputId, conversationId, delivery, trustClass, principal, acceptedAt, state]
+      properties:
+        inputId:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        delivery:
+          type: string
+          enum: [steer, followup]
+        targetRunId:
+          type: string
+          format: uuid
+          description: Set for a steer.
+        content:
+          $ref: "#/components/schemas/PendingInputContent"
+        trustClass:
+          type: string
+        principal:
+          type: string
+        runOptions:
+          $ref: "#/components/schemas/PendingInputRunOptions"
+        idempotencyKey:
+          type: string
+        acceptedAt:
+          type: integer
+          format: int64
+          description: Milliseconds since the epoch.
+        state:
+          type: string
+          enum: [queued, pinned, held]
+        heldReason:
+          type: string
+
+    PendingInputListResponse:
+      type: object
+      required: [inputs]
+      properties:
+        inputs:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingInput"
+
+    WithdrawPendingInputResponse:
+      type: object
+      required: [inputId, disposition]
+      properties:
+        inputId:
+          type: string
+          format: uuid
+        disposition:
+          type: string
+          enum: [withdrawn]
 
     CancelConversationRunRequest:
       type: object
@@ -3609,16 +3929,28 @@ components:
         runId:
           type: string
           format: uuid
+        pending:
+          type: string
+          enum: [return, keep]
+          description: |
+            The caller's own queued inputs: `return` (default) withdraws them and returns their content on
+            `input.withdrawn`; `keep` converts them to followups. Everyone else's inputs become followups.
 
     CancelConversationRunResponse:
       type: object
-      required: [runId, outcome]
+      required: [runId, outcome, returnedInputIds]
       properties:
         runId:
           type: string
           format: uuid
         outcome:
           $ref: "#/components/schemas/ConversationRunOutcome"
+        returnedInputIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: The caller's queued inputs this cancel withdrew.
 
     CancelConversationRunConflictCode:
       type: string
@@ -3779,6 +4111,16 @@ components:
             Optional user-input trust string. Known values include `direct_user_entry`, `automation`,
             and `scripted`. Unknown non-empty values are accepted for forward compatibility and mapped
             to the server trust-policy safe default class.
+        kind:
+          type: string
+          enum: [message, continue]
+          description: "`message` (default) or `continue`, which carries no content: send an empty `message`."
+        delivery:
+          $ref: "#/components/schemas/InputDelivery"
+        runOptions:
+          $ref: "#/components/schemas/ChatRequestRunOptions"
+        inputOrigin:
+          $ref: "#/components/schemas/InputOrigin"
 
     TranscriptTailConflictBody:
       type: object

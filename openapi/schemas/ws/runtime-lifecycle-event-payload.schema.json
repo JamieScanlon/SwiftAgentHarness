@@ -29,7 +29,12 @@
         "turn.completed",
         "turn.cancelled",
         "turn.bounded",
-        "subagent.orphaned"
+        "subagent.orphaned",
+        "input.queued",
+        "input.received",
+        "input.withdrawn",
+        "input.converted",
+        "input.held"
       ]
     },
     "conversationID": {
@@ -210,6 +215,62 @@
     },
     "source": {
       "type": "string"
+    },
+    "inputID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Pending-input id on `input.*` events, and the steer that caused a skipped `tool.callCompleted`."
+    },
+    "delivery": {
+      "type": "string",
+      "enum": ["steer", "followup"],
+      "description": "Applied mode on `input.queued` and `input.converted`."
+    },
+    "targetRunID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The live run a queued steer will be delivered into."
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "0-based place in delivery order on `input.queued`."
+    },
+    "admission": {
+      "type": "string",
+      "enum": ["start", "steer", "followup"],
+      "description": "How the input entered the transcript, on `input.received`."
+    },
+    "reason": {
+      "type": "string",
+      "description": "`input.withdrawn`: `client`, `run_cancelled`, or `conversation_closed`. `input.held`: why the queue is held (`run_errored`, `restart`, `conversation_suspended`, or a gate's reason). A skipped `tool.callCompleted`: `steer`."
+    },
+    "inputContent": {
+      "type": "object",
+      "description": "Content returned to the submitter on `input.withdrawn`.",
+      "required": ["text", "attachments"],
+      "properties": {
+        "text": { "type": "string" },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["blobId", "name"],
+            "properties": {
+              "blobId": { "type": "string" },
+              "name": { "type": "string" },
+              "mimeType": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["skipped"],
+      "description": "`skipped` on a `tool.callCompleted` for a call a pending steer skipped; absent otherwise."
     },
     "updatedAt": {
       "type": "string",
