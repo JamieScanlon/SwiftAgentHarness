@@ -224,6 +224,22 @@ actor ToolApprovalStateStore {
         return resolutions[conversationWide]
     }
 
+    /// Forgets a decided approval, so an identical call later in the run is asked about again.
+    func forgetResolution(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute = .user
+    ) async {
+        let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        guard let existing = resolutions[key], existing.status != .pending else { return }
+        resolutions[key] = nil
+        specs[key] = nil
+        keyByID[key.coordinatorID] = nil
+        toolCallIDs[key] = nil
+        await coordinator.forget(id: key.coordinatorID)
+    }
+
     func pendingBindings(
         conversationID: UUID,
         runID: UUID?,

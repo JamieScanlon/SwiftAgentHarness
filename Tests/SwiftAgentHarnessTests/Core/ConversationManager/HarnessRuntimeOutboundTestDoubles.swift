@@ -52,6 +52,21 @@ enum HarnessRuntimeOutboundTestDoubles {
             binding: ToolCallApprovalBinding,
             route: ToolApprovalRoute
         ) async throws -> ToolApprovalResolution { unimplemented() }
+        func resolvePendingToolApproval(
+            conversationID: UUID,
+            runID: UUID?,
+            binding: ToolCallApprovalBinding,
+            route: ToolApprovalRoute,
+            status: ToolApprovalResolutionStatus,
+            source: String,
+            reason: String?
+        ) async { unimplementedVoid() }
+        func forgetToolApprovalResolution(
+            conversationID: UUID,
+            runID: UUID?,
+            binding: ToolCallApprovalBinding,
+            route: ToolApprovalRoute
+        ) async { unimplementedVoid() }
     }
 
     private struct UnimplementedOrchestratorToolPolicy: OrchestratorRuntimeToolPolicyServicing {

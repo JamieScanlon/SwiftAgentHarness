@@ -451,6 +451,41 @@ actor ToolApprovalRuntimeService {
         )
     }
 
+    func resolvePendingToolApproval(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute,
+        status: ToolApprovalResolutionStatus,
+        source: String,
+        reason: String?
+    ) async {
+        guard await stateStore.resolution(conversationID: conversationID, runID: runID, binding: binding, route: route)?.status == .pending
+        else { return }
+        await applyToolApprovalResolution(
+            conversationID: conversationID,
+            runID: runID,
+            binding: binding,
+            route: route,
+            status: status,
+            source: source,
+            reason: reason,
+            kind: .runtimeAuto,
+            decision: status == .approved ? .allowOnce : .deny,
+            policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
+            publicationSource: source
+        )
+    }
+
+    func forgetToolApprovalResolution(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async {
+        await stateStore.forgetResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
+    }
+
     func consumeTimedOutToolApprovalsForRuntime(
         conversationID: UUID,
         runID: UUID?,

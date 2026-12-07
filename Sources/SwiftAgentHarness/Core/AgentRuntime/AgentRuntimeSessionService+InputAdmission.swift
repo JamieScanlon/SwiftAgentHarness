@@ -203,6 +203,9 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             if startDrain {
                 await startNextFollowupRunIfIdle(conversationID: conversation.id)
             }
+            if input.delivery == .steer {
+                await supersedeApprovalParkIfAuthorized(conversationID: conversation.id, steerBy: command.submitter)
+            }
             return AppendInputOutcome(
                 response: AppendInputResponseBody(
                     .queued(delivery: input.delivery, inputID: input.inputId, targetRunID: input.targetRunId, position: position)
@@ -255,7 +258,11 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             for input in returned {
                 forgetPendingInputImages(inputID: input.inputId)
             }
-            await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
+            if wakingRuns.keys.contains(runID) {
+                wakingRuns[runID] = WakeCancelRequest(canceller: canceller, pending: pending)
+            } else {
+                await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
+            }
             return returned.map(\.inputId)
         }
         let returned = await deps.inputAdmission.applyCancel(

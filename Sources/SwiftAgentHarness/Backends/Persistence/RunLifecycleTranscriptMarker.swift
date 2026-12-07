@@ -12,6 +12,10 @@ enum RunLifecycleTranscriptMarkerKind: String, Codable, Sendable {
     case run_bounded
     /// Opens a run for a `continue` input. The only marker that opens a run rather than closing one.
     case run_continued
+    /// A call parked: the run waits without a runtime. Not a boundary.
+    case run_parked
+    /// A parked call woke and the run resumed. Not a boundary.
+    case run_woken
 }
 
 /// JSON object stored in ``SessionTranscriptEntry/payloadJSON`` for run lifecycle markers.
@@ -42,6 +46,12 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     var recoveredAt: Date?
     /// `run_orphaned`: what restart recovery did with it.
     var recovery: OrphanedRunRecovery?
+    /// `run_parked` / `run_woken`: the calls that parked or woke.
+    var toolCallIds: [String]?
+    /// `run_parked`: what wakes the calls.
+    var wake: ParkWakeSources?
+    /// `run_parked`: when the run parked.
+    var parkedAt: Date?
 
     struct OrphanedRunRecovery: Codable, Sendable, Equatable {
         var action: RunRecoveryAction
@@ -103,6 +113,22 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
 
     /// The `requestedBy` of a continuation the harness sent itself.
     static let harnessRequester = "harness"
+
+    static func parked(runId: UUID, toolCallIds: [String], wake: ParkWakeSources, parkedAt: Date) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_parked, runId: runId, createdAt: parkedAt)
+        payload.toolCallIds = toolCallIds
+        payload.wake = wake
+        payload.parkedAt = parkedAt
+        return payload
+    }
+
+    /// `reason` is a ``ParkWakeReason``.
+    static func woken(runId: UUID, toolCallIds: [String], reason: ParkWakeReason, id: UUID = UUID(), createdAt: Date = Date()) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_woken, runId: runId, reason: reason.rawValue, createdAt: createdAt)
+        payload.id = id
+        payload.toolCallIds = toolCallIds
+        return payload
+    }
 
     var isRestartContinuation: Bool {
         customType == RunLifecycleTranscriptMarkerKind.run_continued.rawValue && cause == RunContinueCause.restart.rawValue
@@ -230,7 +256,7 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
                 category: .failure,
                 detail: detailOrNil ?? reasonOrNil ?? kind.rawValue
             )
-        case .run_continued:
+        case .run_continued, .run_parked, .run_woken:
             return nil
         }
     }

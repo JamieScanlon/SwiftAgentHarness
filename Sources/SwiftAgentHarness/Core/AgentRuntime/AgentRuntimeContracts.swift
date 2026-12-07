@@ -83,6 +83,10 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
     /// Per-run tool restriction from `runOptions.toolWhitelist`, intersected with what the turn would offer.
     public var turnToolAllowlist: Set<String>?
     public var runLaneOrigin: RunLaneOriginKind
+    /// The calls whose park woke this run. Before its next model call the run settles the calls its last batch
+    /// left without results: these run again, later ones run, and earlier ones (whose results died with an earlier
+    /// process) get `interrupted` results. Empty for every other run.
+    public var resumedParkToolCallIDs: [String] = []
 
     public init(
         enableTools: Bool = true,

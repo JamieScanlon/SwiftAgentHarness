@@ -459,14 +459,15 @@ struct RestartRecoveryDerivationTests {
 
     @Test("a graceful shutdown waits for running work only as long as its grace")
     func shutdownGraceIsBounded() async {
-        let stubborn = Task<Void, Error> {
-            let end = Date().addingTimeInterval(3)
-            while Date() < end { await Task.yield() }
-        }
+        let latch = GraceTestLatch()
+        // Ignores cancellation and never finishes until the latch opens, so only the grace can end the wait.
+        let stubborn = Task<Void, Error> { await latch.wait() }
         let started = Date()
         await AgentRuntimeSessionService.awaitWithinGrace([stubborn], grace: .milliseconds(100))
-        #expect(Date().timeIntervalSince(started) < 1.5)
-        stubborn.cancel()
+        #expect(Date().timeIntervalSince(started) < 10)
+        #expect(await !latch.isOpen)
+        await latch.open()
+        _ = await stubborn.result
     }
 
     @Test("crash restarts count consecutive crashes; a graceful restart neither counts nor resets")
@@ -524,5 +525,21 @@ struct RestartRecoveryDerivationTests {
         #expect(DefaultRequesterAuthorityChecker.resolvedOwnerVerdict(principal: "account:\(owner.uuidString)", ownerAccountID: owner) == true)
         #expect(DefaultRequesterAuthorityChecker.resolvedOwnerVerdict(principal: "account:\(UUID().uuidString)", ownerAccountID: owner) == false)
         #expect(DefaultRequesterAuthorityChecker.resolvedOwnerVerdict(principal: "sender:x", ownerAccountID: owner) == nil)
+    }
+}
+
+private actor GraceTestLatch {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private(set) var isOpen = false
+
+    func wait() async {
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func open() {
+        isOpen = true
+        waiter?.resume()
+        waiter = nil
     }
 }

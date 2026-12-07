@@ -204,7 +204,7 @@ actor RuntimeLifecyclePublicationService {
             projectionSnapshot.currentRunID = nil
             didMutate = true
         case .loopIterationStarted, .toolUsageSummary, .toolApprovalResolved, .toolElevatedExecuted, .subagentOrphaned,
-             .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld, .runRecovered:
+             .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld, .runRecovered, .runParked, .runWoken:
             didMutate = false
         }
         guard didMutate else { return }

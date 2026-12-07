@@ -134,6 +134,7 @@ final class RestartRecoveryEnvironment: Sendable {
     let startupFinished = StartupGate()
     private let fence = Mutex(false)
     private let policy: Mutex<RestartRecoveryPolicy>
+    private let parks = Mutex(ParkPolicy())
     private let authority: Mutex<any RequesterAuthorityChecking>
     private let clock: Mutex<@Sendable () -> Date>
     private let recoveryRuns = Mutex<Set<UUID>>([])
@@ -176,6 +177,12 @@ final class RestartRecoveryEnvironment: Sendable {
     }
 
     var resumeScope: String? { basePolicy.resumeScope }
+
+    var baseParkPolicy: ParkPolicy { parks.withLock { $0 } }
+
+    func setBaseParkPolicy(_ newValue: ParkPolicy) {
+        parks.withLock { $0 = newValue }
+    }
 
     var authorityChecker: any RequesterAuthorityChecking {
         authority.withLock { $0 }

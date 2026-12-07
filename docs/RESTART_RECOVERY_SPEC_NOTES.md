@@ -26,6 +26,10 @@ implementing it.
 | Cancel of a run with no runtime (deferred, waiting for the lane) | `cancelRunWithoutRuntime` |
 | Sub-agent children continued under the delegation; the chain follows the delegating parent run through its continuations | `defaultInFlightRecord`, `delegationChainState`, `SubAgentSpawnService.publishOrphanedSubAgentNotificationsAfterStartup` |
 | Run fields `continueCause`, `crashRestarts`, `recovery`; `runStatus` `recovering` / `parked` | `TranscriptRunDerivation`, `ConversationResourceRunStatus` |
+| Approval waits stored as parks: `run_parked`, park record, `run.parked`; `run_woken` and `run.woken` on the decision | `AgentRuntimeSessionService+Parking`, `ParkRecord`, `InputAdmissionCoordinator.addPark` / `removeParks` |
+| A pending approval survives a restart: the park is re-armed, the prompt is asked again, and the decision wakes the run under its requester (`wake_refused` when revoked) | `rearmParkedRun`, `wakeParkedRun` |
+| A woken run settles the rest of its parked batch, with the usual steering checks | `TurnLoop.settleParkedBatch` |
+| A steer from someone with approval authority supersedes a parked approval | `supersedeApprovalParkIfAuthorized` |
 
 ## Deliberate departures from the spec
 
@@ -64,6 +68,40 @@ implementing it.
     cancelled, the unpaired calls get a result saying the run was cancelled, tagged `outcome: interrupted` because
     their effects are unknown.
 
+13. **In-process approval waits keep their runtime.** The spec has a parked run give up its runtime and lane
+    slot. Swift stores the wait durably (marker and park record) but, while the process lives, the approval waiter
+    keeps the runtime and its lane slot, and the decision resumes the same call. In-process sub-agent children are
+    awaited by their parent's spawn tool, so releasing the runtime would need delegation parks first. Only after a
+    restart does a park run without a runtime, and only then is its wake admitted like a continuation (requester
+    checked again). An in-process wake doesn't re-check the requester.
+14. **Who may supersede an approval park.** The spec says a principal with approval authority over the call. Swift
+    takes that to be the conversation's owner or the run's requester. Delegated approval routes (a sub-agent's card
+    shown on its root) aren't consulted.
+15. **Approvals that aren't tool calls.** Exec and slash-command approvals still wait in memory only; a restart
+    loses them as before.
+16. **`stopOnApprovalRequest`.** Runtime policies that end the run on an approval request still end it; nothing is
+    parked for them.
+17. **A wake checked during shutdown stays parked.** If the authority check is still retrying when shutdown starts,
+    the run stays parked and the next process re-arms it. The decision itself was held in memory, so the next
+    process asks again.
+18. **Refused-wake results.** The parked call gets a result that says it was cancelled and names `wake_refused`.
+    It isn't tagged `interrupted`, since an approval-parked call never started.
+19. **The batch doesn't settle before `run_parked`.** The spec settles the rest of the batch before the park is
+    written. Swift's serial dispatch appends a batch's results only once the batch finishes, so a call that ran
+    before the parked one holds its result in memory. If the process dies while parked, that result is lost: on
+    wake the call gets an `interrupted` result and doesn't run again. Without a restart nothing is lost.
+20. **Stored parks follow the policy in force.** A re-armed park ends at the earlier of its stored deadline and
+    `parkedAt + maxParkDuration` under the current `ParkPolicy`. An approval still pending at the deadline is
+    denied (source `park.deadline`) and the run wakes with reason `deadline`.
+21. **No lane slot at wake.** If the run lane has no slot when an admitted wake starts the runtime, the park is put
+    back and the wake is tried again every 2 seconds, rather than queuing for a slot.
+22. **A wake settles its batch serially.** A batch with an approval-gated call is dispatched serially, so the woken
+    run checks for steers before each later call, which matches a serial batch. The woken run's iteration budget is
+    what remains of its `runOptions.maxIterations`, as for a continuation.
+23. **Harness-made decisions are used once.** A denial the harness made for an approval it abandoned (superseded,
+    cancelled, deadline) answers only the parked call. If the model makes the same call again in the run, a person
+    is asked again. A person's own decision still answers identical calls for the rest of the run, as before.
+
 ## Gaps and open questions in the spec
 
 1. **In-process child completion after a restart.** The sub-agent pool spec says a continued child's completion
@@ -76,3 +114,8 @@ implementing it.
    toolCallId)` request ids aren't derived for them.
 4. **Trigger loopback digest.** The trigger loopback fallback uses the derived request id as its body digest, so a
    re-fire with different text under the same id replays instead of conflicting.
+5. **Archive or delete while parked.** The spec cancels a parked run with reason `conversation_closed`. Swift
+   doesn't hook archive or delete yet. A wake into an archived conversation is refused (`run_errored`,
+   `wake_refused`), which ends the run but under the wrong marker.
+6. **Superseded results carry no outcome tag.** The transcript outcome vocabulary has `skipped` and `interrupted`
+   only. A superseded approval's result is a plain denied result whose text says it was superseded.

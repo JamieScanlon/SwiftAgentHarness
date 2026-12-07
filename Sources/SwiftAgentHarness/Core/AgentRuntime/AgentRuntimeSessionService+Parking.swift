@@ -1,0 +1,500 @@
+import EasyJSON
+import Foundation
+import SwiftAgentKit
+
+/// The approval-park source names a decision carries when the harness made it rather than a person.
+enum ApprovalParkSource {
+    static let superseded = "steer.superseded"
+    static let cancelled = "run.cancelled"
+    static let deadline = "park.deadline"
+    /// The source a waiter's own cancellation records.
+    static let waitCancelled = "runtime.cancelled"
+    static let harnessDecided: Set<String> = [superseded, cancelled, deadline, waitCancelled]
+}
+
+/// A cancel that arrived while a parked run was being woken; applied once the wake settles.
+struct WakeCancelRequest: Sendable {
+    var canceller: InputSubmitter?
+    var pending: CancelPendingInputs
+}
+
+extension AgentRuntimeSessionService {
+    static let supersededToolResultText =
+        "Superseded: the user sent a new message instead of answering this approval, so this call did not run. "
+        + "Read the new message before deciding whether to make it again."
+
+    static let wakeRefusedToolResultText =
+        "Cancelled: this call did not run, because the person the run acts for no longer has authority to resume it "
+        + "(wake_refused)."
+
+    // MARK: - Parking on an approval
+
+    /// Stores the call's approval wait as a park: `run_parked` first, then the park record, so the wait outlives
+    /// this process. The prompt was already published.
+    func parkForApproval(
+        conversationID: UUID,
+        runID: UUID,
+        call: ToolCallRequest,
+        approvalConversationID: UUID,
+        route: ToolApprovalRoute,
+        isElevated: Bool,
+        timeoutMs: Int?
+    ) async {
+        guard let toolCallID = call.id else { return }
+        let parkedAt = deps.restartRecovery.now
+        let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
+        let deadline = parkedAt.addingTimeInterval(
+            min(timeoutMs.map { TimeInterval($0) / 1000 } ?? maxDuration, maxDuration)
+        )
+        let wake = ParkWakeSources(signals: [ParkRecord.approvalSignalKey(toolCallID: toolCallID)], until: deadline)
+        do {
+            try await routingPersistRunLifecycleTranscriptMarker(
+                conversationID: conversationID,
+                payload: .parked(runId: runID, toolCallIds: [toolCallID], wake: wake, parkedAt: parkedAt)
+            )
+        } catch {
+            deps.logger?.warning("[Park] run_parked marker failed conversationID=\(conversationID.uuidString): \(error)")
+            return
+        }
+        await deps.inputAdmission.addPark(
+            conversationID: conversationID,
+            park: ParkRecord(
+                runId: runID,
+                toolCallIds: [toolCallID],
+                kind: .approval,
+                wake: wake,
+                deadline: deadline,
+                onInput: .supersede,
+                parkedAt: parkedAt,
+                approval: ApprovalParkDetail(
+                    approvalConversationId: approvalConversationID,
+                    toolName: call.name,
+                    argumentsJSON: Self.encodedArguments(call.arguments),
+                    route: route,
+                    isElevated: isElevated
+                )
+            )
+        )
+        await setResourceRunStatus(.awaitingApproval, conversationID: conversationID)
+        await publishParkEvent(.runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: nil)
+        armParkDeadline(conversationID: conversationID, runID: runID, toolCallID: toolCallID, parkedAt: parkedAt, deadline: deadline, holdsRuntime: true)
+    }
+
+    /// Every park ends by its deadline. An approval still pending then is denied; a run with no runtime is woken.
+    private func armParkDeadline(
+        conversationID: UUID,
+        runID: UUID,
+        toolCallID: String,
+        parkedAt: Date,
+        deadline: Date,
+        holdsRuntime: Bool
+    ) {
+        let delay = max(0, deadline.timeIntervalSince(deps.restartRecovery.now))
+        Task.detached { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self else { return }
+            guard let park = await self.deps.inputAdmission.parks(conversationID: conversationID).first(where: {
+                $0.runId == runID && $0.toolCallIds.contains(toolCallID) && $0.parkedAt == parkedAt
+            }) else { return }
+            await self.resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.deadline, reason: "park_deadline")
+            guard !holdsRuntime else { return }
+            await self.deps.restartRecovery.startupFinished.wait()
+            await self.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: .deadline)
+        }
+    }
+
+    /// The in-process side of a wake: the waiting call got its decision. Consumes the park and appends `run_woken`.
+    /// Returns `false` for a run a graceful shutdown is aborting: it keeps its park, so the next process asks again,
+    /// and the call must not run now.
+    func wakeInProcessPark(conversationID: UUID, runID: UUID, toolCallID: String, reason: ParkWakeReason) async -> Bool {
+        if await isAbortedByShutdown(conversationID: conversationID, runID: runID) { return false }
+        let removed = await deps.inputAdmission.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID])
+        guard !removed.isEmpty else { return true }
+        await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID], reason: reason)
+        await setResourceRunStatus(.running, conversationID: conversationID)
+        return true
+    }
+
+    static func wakeReason(for resolution: ToolApprovalResolution) -> ParkWakeReason {
+        switch resolution.source {
+        case ApprovalParkSource.superseded: return .superseded
+        case ApprovalParkSource.cancelled, ApprovalParkSource.waitCancelled: return .cancelled
+        case ApprovalParkSource.deadline: return .deadline
+        default: return resolution.kind == .timeoutDefault ? .deadline : .signal
+        }
+    }
+
+    // MARK: - Startup: parks stay parked
+
+    /// A run an earlier process left parked is not an orphan. Its approval is asked again and its deadline kept, and
+    /// the conversation holds it as the run in flight until the decision wakes it.
+    func rearmParkedRun(_ inFlight: InFlightRunRecord, parks: [ParkRecord], conversationID: UUID) async {
+        guard let conversation = await modelConversation(id: conversationID) else { return }
+        let epoch = deps.restartRecovery.epoch
+        await deps.inputAdmission.updateInFlight(conversationID: conversationID, runID: inFlight.runId) {
+            $0.processEpoch = epoch
+        }
+        await deps.inputAdmission.holdParkedRun(
+            conversationID: conversationID,
+            runID: inFlight.runId,
+            chainOpener: inFlight.requester?.submitter() ?? InputSubmitter.inProcess(configuration: AgentRuntimeTurnConfiguration()),
+            traits: await admissionRunTraits(for: conversation)
+        )
+        var latest = conversation
+        latest.currentRunID = inFlight.runId
+        latest.state = .idle
+        latest.resourceRunStatus = parks.contains { $0.kind == .approval } ? .awaitingApproval : .parked
+        await updateConversation(latest)
+        for park in parks {
+            guard park.kind == .approval, let approval = park.approval, let toolCallID = park.toolCallIds.first else { continue }
+            await rearmApprovalPark(park, approval: approval, toolCallID: toolCallID, conversationID: conversationID)
+        }
+    }
+
+    private func rearmApprovalPark(
+        _ park: ParkRecord,
+        approval: ApprovalParkDetail,
+        toolCallID: String,
+        conversationID: UUID
+    ) async {
+        let call = ToolCallRequest(id: toolCallID, name: approval.toolName, arguments: Self.decodedArguments(approval.argumentsJSON))
+        _ = await toolApproval.registerPendingToolApproval(
+            conversationID: approval.approvalConversationId,
+            runID: park.runId,
+            call: call,
+            route: approval.route,
+            isElevated: approval.isElevated,
+            requestedAt: park.parkedAt
+        )
+        let spec = await approvalContractSpec(
+            toolName: approval.toolName,
+            route: approval.route,
+            isElevated: approval.isElevated,
+            arguments: call.arguments
+        )
+        await publishRuntimeLifecycleEventIfBound(
+            RuntimeLifecycleEventPayload(
+                name: .toolApprovalRequired,
+                conversationID: approval.approvalConversationId,
+                runID: park.runId,
+                toolName: approval.toolName,
+                approvalState: .pending,
+                policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
+                approvalRoute: approval.route,
+                approvalTitle: spec.title,
+                approvalDescription: spec.description,
+                approvalSeverity: spec.severity,
+                approvalTimeoutMs: spec.timeoutMs,
+                approvalTimeoutBehavior: spec.timeoutBehavior.rawValue,
+                approvalResolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
+                approvalPresentation: spec.presentation,
+                toolCallID: toolCallID,
+                source: "runtime.parkRearmed"
+            )
+        )
+        let binding = ToolCallApprovalBinding.from(call: call)
+        let runID = park.runId
+        // The policy in force now bounds a park stored under an older one.
+        let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
+        armParkDeadline(
+            conversationID: conversationID,
+            runID: runID,
+            toolCallID: toolCallID,
+            parkedAt: park.parkedAt,
+            deadline: min(park.deadline, park.parkedAt.addingTimeInterval(maxDuration)),
+            holdsRuntime: false
+        )
+        Task.detached { [weak self] in
+            guard let self else { return }
+            let resolution: ToolApprovalResolution
+            do {
+                resolution = try await self.toolApproval.waitForToolApprovalResolution(
+                    conversationID: approval.approvalConversationId,
+                    runID: runID,
+                    binding: binding,
+                    route: approval.route
+                )
+            } catch {
+                // The deadline still wakes the run; until then a decision has nowhere to land.
+                self.deps.logger?.warning(
+                    "[Park] approval wait failed conversationID=\(conversationID.uuidString) runID=\(runID.uuidString): \(error)"
+                )
+                return
+            }
+            await self.deps.restartRecovery.startupFinished.wait()
+            await self.wakeParkedRun(
+                conversationID: conversationID,
+                runID: runID,
+                toolCallID: toolCallID,
+                reason: Self.wakeReason(for: resolution)
+            )
+        }
+    }
+
+    // MARK: - Waking a run with no runtime
+
+    /// Admits a wake like a continuation (the requester is checked again), then reopens the runtime against the
+    /// head. The runtime reruns the parked call, which now finds its decision, and settles the rest of the batch.
+    func wakeParkedRun(conversationID: UUID, runID: UUID, toolCallID: String, reason: ParkWakeReason) async {
+        guard !deps.restartRecovery.isShuttingDown,
+              let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID),
+              inFlight.runId == runID,
+              await deps.inputAdmission.parks(conversationID: conversationID).contains(where: {
+                  $0.runId == runID && $0.toolCallIds.contains(toolCallID)
+              }),
+              let conversation = await modelConversation(id: conversationID)
+        else { return }
+        guard reason != .cancelled else { return }
+
+        let admission = await wakeAuthority(inFlight, conversation: conversation)
+        if case .stayParked = admission { return }
+        // Claiming the park is what makes this wake the only one; a cancel or another wake may have taken it while
+        // the check ran. Until the runtime starts, a cancel waits in `wakingRuns`.
+        guard !deps.restartRecovery.isShuttingDown,
+              !wakingRuns.keys.contains(runID),
+              await deps.inputAdmission.inFlightRecord(conversationID: conversationID)?.runId == runID,
+              let claimed = await deps.inputAdmission.removeParks(conversationID: conversationID, runID: runID, toolCallIDs: [toolCallID]).first
+        else { return }
+        let ownerVerdict: Bool?
+        switch admission {
+        case .stayParked:
+            return
+        case .refused(let detail):
+            await refuseWake(inFlight, detail: detail, conversationID: conversationID)
+            return
+        case .admitted(let verdict):
+            ownerVerdict = verdict
+        }
+
+        wakingRuns[runID] = .some(nil)
+        var woken = inFlight
+        woken.processEpoch = deps.restartRecovery.epoch
+        woken.deferral = nil
+        var budgeted = woken
+        budgeted.runOptions = Self.remainingBudget(
+            of: woken,
+            scan: await deps.persistenceDomain.transcriptRecoveryScan(conversationID: conversationID)
+        )
+        var configuration = Self.turnConfiguration(
+            restarting: budgeted,
+            capture: inFlight.requester ?? RequesterCapture(submitter: InputSubmitter.inProcess(configuration: AgentRuntimeTurnConfiguration())),
+            ownerVerdict: ownerVerdict
+        )
+        configuration.resumedParkToolCallIDs = [toolCallID]
+        let markerID = UUID()
+        let stream: ChatStreamResponse
+        do {
+            stream = try await openRunAndStream(
+                conversation: conversation,
+                runID: runID,
+                configuration: Configuration(runtimeConfiguration: configuration),
+                modelSelectionText: conversation.messages.last { $0.role == .user }?.content ?? "",
+                shouldTouchCurrentMessagesProjection: false,
+                durableOpening: DurableRunOpening(inFlight: woken)
+            ) { _ in
+                if case .some(.some) = self.wakingRuns[runID] { throw CancellationError() }
+                try await self.routingPersistRunLifecycleTranscriptMarker(
+                    conversationID: conversationID,
+                    payload: .woken(runId: runID, toolCallIds: [toolCallID], reason: reason, id: markerID)
+                )
+                return RunOpening(anchorUserMessageID: nil, messageID: markerID)
+            }
+        } catch {
+            let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
+            if let cancel {
+                await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: cancel.canceller, pending: cancel.pending)
+                return
+            }
+            if case ConversationServiceError.runtimeLaneUnavailable = error {
+                // No slot yet: the run stays parked and the wake is tried again.
+                await deps.inputAdmission.addPark(conversationID: conversationID, park: claimed)
+                retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+                return
+            }
+            deps.logger?.warning("[Park] wake failed conversationID=\(conversationID.uuidString) runID=\(runID.uuidString): \(error)")
+            await closeWithoutRuntime(
+                runID: runID,
+                conversationID: conversationID,
+                toolResultText: Self.interruptedToolResultText,
+                marker: RunLifecycleTranscriptMarkerPayload(
+                    kind: .run_errored,
+                    runId: runID,
+                    reason: "wake_failed",
+                    terminalReason: ConversationRunTerminalReason(category: .failure, detail: "wake_failed")
+                ),
+                queue: .runEnded(.errored)
+            )
+            return
+        }
+        let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
+        await setResourceRunStatus(.running, conversationID: conversationID)
+        await publishParkEvent(.runWoken, conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason.rawValue)
+        Self.drain(stream)
+        if cancel != nil {
+            try? await cancelActiveRunForAPI(conversationID: conversationID, runID: runID)
+        }
+    }
+
+    private func retryWake(conversationID: UUID, runID: UUID, toolCallID: String, reason: ParkWakeReason) {
+        Task.detached { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.wakeRetryDelay))
+            await self?.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+        }
+    }
+
+    static let wakeRetryDelay: TimeInterval = 2
+
+    enum WakeAdmission: Sendable {
+        case admitted(ownerVerdict: Bool?)
+        case refused(detail: String)
+        /// The check couldn't finish before shutdown; the park stays and is re-armed by the next process.
+        case stayParked
+    }
+
+    /// The wake check: the captured requester, re-resolved, and the conversation's lifecycle. An authority service
+    /// that can't answer leaves the run parked; the wake is retried until the deferral window runs out.
+    private func wakeAuthority(_ inFlight: InFlightRunRecord, conversation: ModelConversation) async -> WakeAdmission {
+        guard conversation.lifecycle == .active else {
+            return .refused(detail: "conversation_\(conversation.lifecycle.rawValue)")
+        }
+        guard let requester = inFlight.requester else {
+            return .refused(detail: "no_requester_capture")
+        }
+        let policy = RestartRecoveryPolicy.resolve(metadata: conversation.metadata, base: deps.restartRecovery.basePolicy)
+        var attempt = 0
+        let since = deps.restartRecovery.now
+        while true {
+            switch await checkRequesterAuthority(requester, conversation: conversation) {
+            case .holds(let verdict):
+                return .admitted(ownerVerdict: verdict)
+            case .revoked:
+                return .refused(detail: "wake_refused")
+            case .unavailable:
+                attempt += 1
+                if deps.restartRecovery.now.timeIntervalSince(since) >= policy.authorityRetryWindow {
+                    return .refused(detail: "authority_unavailable")
+                }
+                try? await Task.sleep(for: .seconds(Self.authorityRetryBackoff(attempt: attempt)))
+                if deps.restartRecovery.isShuttingDown { return .stayParked }
+            }
+        }
+    }
+
+    /// A refused wake: the parked call is cancelled, the run closes with `run_errored` (`wake_refused`), and the queue
+    /// is handled as for a refused restart.
+    private func refuseWake(_ inFlight: InFlightRunRecord, detail: String, conversationID: UUID) async {
+        await cancelParkedApprovals(conversationID: conversationID, runID: inFlight.runId)
+        await closeWithoutRuntime(
+            runID: inFlight.runId,
+            conversationID: conversationID,
+            toolResultText: Self.wakeRefusedToolResultText,
+            resultMetadata: nil,
+            marker: RunLifecycleTranscriptMarkerPayload(
+                kind: .run_errored,
+                runId: inFlight.runId,
+                reason: detail,
+                terminalReason: ConversationRunTerminalReason(category: .failure, detail: "wake_refused")
+            ),
+            queue: .restart(.refused, refusedPrincipal: inFlight.requester?.principal)
+        )
+    }
+
+    // MARK: - Input and cancel while parked
+
+    /// A steer from someone who could approve the parked call abandons the wait: the approval resolves as
+    /// superseded, the call gets a denied result, and the steer is delivered after it.
+    func supersedeApprovalParkIfAuthorized(conversationID: UUID, steerBy submitter: InputSubmitter) async {
+        guard let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID) else { return }
+        let parks = await deps.inputAdmission.parks(conversationID: conversationID).filter {
+            $0.runId == inFlight.runId && $0.kind == .approval && $0.onInput == .supersede
+        }
+        guard !parks.isEmpty, Self.hasApprovalAuthority(submitter, over: inFlight) else { return }
+        for park in parks {
+            await resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.superseded, reason: "superseded_by_newer_message")
+        }
+    }
+
+    /// Who may supersede an approval park: the person the run acts for, or the conversation's owner.
+    static func hasApprovalAuthority(_ submitter: InputSubmitter, over inFlight: InFlightRunRecord) -> Bool {
+        submitter.senderIsOwner == true || submitter.principal == inFlight.requester?.principal
+    }
+
+    /// Resolves a run's parked approvals as denied so their waiters stop; the run itself is closed by the caller.
+    func cancelParkedApprovals(conversationID: UUID, runID: UUID) async {
+        for park in await deps.inputAdmission.parks(conversationID: conversationID) where park.runId == runID && park.kind == .approval {
+            await resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.cancelled, reason: "run_cancelled")
+        }
+    }
+
+    func resolveParkedApproval(
+        _ park: ParkRecord,
+        status: ToolApprovalResolutionStatus,
+        source: String,
+        reason: String
+    ) async {
+        guard let approval = park.approval else { return }
+        await toolApproval.resolvePendingToolApproval(
+            conversationID: approval.approvalConversationId,
+            runID: park.runId,
+            binding: ToolCallApprovalBinding.from(toolName: approval.toolName, arguments: Self.decodedArguments(approval.argumentsJSON)),
+            route: approval.route,
+            status: status,
+            source: source,
+            reason: reason
+        )
+    }
+
+    // MARK: - Helpers
+
+    private func appendWoken(conversationID: UUID, runID: UUID, toolCallIDs: [String], reason: ParkWakeReason) async {
+        do {
+            try await routingPersistRunLifecycleTranscriptMarker(
+                conversationID: conversationID,
+                payload: .woken(runId: runID, toolCallIds: toolCallIDs, reason: reason)
+            )
+        } catch {
+            deps.logger?.warning("[Park] run_woken marker failed conversationID=\(conversationID.uuidString): \(error)")
+        }
+        await publishParkEvent(.runWoken, conversationID: conversationID, runID: runID, toolCallID: toolCallIDs.first, reason: reason.rawValue)
+    }
+
+    private func publishParkEvent(
+        _ name: RuntimeLifecycleEventName,
+        conversationID: UUID,
+        runID: UUID,
+        toolCallID: String?,
+        reason: String?
+    ) async {
+        await publishRuntimeLifecycleEventIfBound(
+            RuntimeLifecycleEventPayload(
+                name: name,
+                conversationID: conversationID,
+                runID: runID,
+                toolCallID: toolCallID,
+                reason: reason
+            )
+        )
+    }
+
+    func parkPolicy(conversationID: UUID) async -> ParkPolicy {
+        ParkPolicy.resolve(
+            metadata: await modelConversation(id: conversationID)?.metadata,
+            base: deps.restartRecovery.baseParkPolicy
+        )
+    }
+
+    func setResourceRunStatus(_ status: ConversationResourceRunStatus, conversationID: UUID) async {
+        guard var conversation = await modelConversation(id: conversationID), conversation.resourceRunStatus != status else { return }
+        conversation.resourceRunStatus = status
+        await updateConversation(conversation)
+    }
+
+    static func encodedArguments(_ arguments: JSON) -> String {
+        guard let data = try? JSONEncoder().encode(arguments), let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+
+    static func decodedArguments(_ text: String) -> JSON {
+        (try? JSONDecoder().decode(JSON.self, from: Data(text.utf8))) ?? .object([:])
+    }
+}

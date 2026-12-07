@@ -437,6 +437,7 @@ actor InputAdmissionCoordinator {
                 record.inFlight = nil
             }
         }
+        record.parks.removeAll { $0.runId != record.inFlight?.runId }
         if record != original {
             saveRecord(record)
         }
@@ -634,8 +635,9 @@ actor InputAdmissionCoordinator {
             liveRuns[conversationID] = nil
         }
         var ended = loadRecord(conversationID)
-        if ended.inFlight?.runId == runID {
-            ended.inFlight = nil
+        if ended.inFlight?.runId == runID || ended.parks.contains(where: { $0.runId == runID }) {
+            if ended.inFlight?.runId == runID { ended.inFlight = nil }
+            ended.parks.removeAll { $0.runId == runID }
             saveRecord(ended)
         }
         switch disposition {
@@ -827,6 +829,42 @@ actor InputAdmissionCoordinator {
         }
     }
 
+    // MARK: - Parks
+
+    func parks(conversationID: UUID) -> [ParkRecord] {
+        loadRecord(conversationID).parks
+    }
+
+    /// Stores a park for the run in flight. Ignored when `park.runId` is no longer that run.
+    func addPark(conversationID: UUID, park: ParkRecord) {
+        var record = loadRecord(conversationID)
+        guard record.inFlight?.runId == park.runId else { return }
+        record.parks.removeAll { $0.runId == park.runId && !Set($0.toolCallIds).isDisjoint(with: park.toolCallIds) }
+        record.parks.append(park)
+        saveRecord(record)
+    }
+
+    /// Removes and returns the parks of `runID` that cover any of `toolCallIDs` (all of the run's when `nil`). A park
+    /// is consumed once: a second call for the same wake finds nothing.
+    @discardableResult
+    func removeParks(conversationID: UUID, runID: UUID, toolCallIDs: [String]? = nil) -> [ParkRecord] {
+        var record = loadRecord(conversationID)
+        let matches: (ParkRecord) -> Bool = { park in
+            park.runId == runID && (toolCallIDs.map { !Set(park.toolCallIds).isDisjoint(with: $0) } ?? true)
+        }
+        let removed = record.parks.filter(matches)
+        guard !removed.isEmpty else { return [] }
+        record.parks.removeAll(where: matches)
+        saveRecord(record)
+        return removed
+    }
+
+    /// Registers a parked run left by an earlier process as the conversation's run in flight: followups queue
+    /// behind it, and steers wait for its wake.
+    func holdParkedRun(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter, traits: InputAdmissionRunTraits) {
+        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+    }
+
     /// Restart recovery deferred `runID` while its requester's authority could not be checked: the run counts as in
     /// flight, so steers wait for it and followups queue.
     func holdForDeferredRecovery(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter, traits: InputAdmissionRunTraits) {
@@ -846,8 +884,9 @@ actor InputAdmissionCoordinator {
             liveRuns[conversationID] = nil
         }
         var record = loadRecord(conversationID)
-        if record.inFlight?.runId == interruptedRunID {
-            record.inFlight = nil
+        if record.inFlight?.runId == interruptedRunID || record.parks.contains(where: { $0.runId == interruptedRunID }) {
+            if record.inFlight?.runId == interruptedRunID { record.inFlight = nil }
+            record.parks.removeAll { $0.runId == interruptedRunID }
             saveRecord(record)
         }
         switch action {

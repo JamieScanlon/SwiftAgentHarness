@@ -22,6 +22,7 @@ extension AgentRuntimeTurnConfiguration {
             turnToolAllowlist: managerConfiguration.turnToolAllowlist,
             runLaneOrigin: managerConfiguration.runLaneOrigin
         )
+        resumedParkToolCallIDs = managerConfiguration.resumedParkToolCallIDs
     }
 }
 
@@ -47,5 +48,6 @@ extension HarnessRuntimeSession.Configuration {
             turnMaxIterations: runtimeConfiguration.turnMaxIterations,
             turnToolAllowlist: runtimeConfiguration.turnToolAllowlist
         )
+        resumedParkToolCallIDs = runtimeConfiguration.resumedParkToolCallIDs
     }
 }

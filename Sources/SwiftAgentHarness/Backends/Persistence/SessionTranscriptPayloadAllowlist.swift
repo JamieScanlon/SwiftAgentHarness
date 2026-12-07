@@ -42,6 +42,9 @@ enum SessionTranscriptPayloadAllowlist {
         "lastSeenAt",
         "recoveredAt",
         "recovery",
+        "toolCallIds",
+        "wake",
+        "parkedAt",
     ]
 
     static func assertRunLifecycleMarkerPayloadAllowed(_ payloadJSON: String) throws {

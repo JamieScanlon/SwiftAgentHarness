@@ -44,6 +44,8 @@ struct TranscriptRecoveryScan: Sendable {
                     terminalByRunID[marker.runId] = .some(kind)
                 case .run_cancelled, .run_errored, .run_bounded:
                     terminalByRunID[marker.runId] = .some(kind)
+                case .run_parked, .run_woken:
+                    lastRunID = marker.runId
                 }
                 continue
             }

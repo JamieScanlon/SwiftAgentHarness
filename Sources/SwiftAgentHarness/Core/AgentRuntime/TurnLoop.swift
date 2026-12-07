@@ -81,6 +81,16 @@ struct TurnLoop {
             originSurface: configuration.originSurface,
             legacyStreamedTextSurfaces: agentHarness.legacyStreamedTextSurfaces
         )
+        if !configuration.resumedParkToolCallIDs.isEmpty,
+           let terminal = try await settleParkedBatch(
+               conversationID: conversationID,
+               runID: runID,
+               configuration: configuration,
+               orchestrator: orchestrator,
+               lifecycleEmitter: lifecycleEmitter
+           ) {
+            return terminal
+        }
         for iteration in 1...maxIterations {
             try Task.checkCancellation()
             guard let conv = await ports.conversation.conversation(id: conversationID) else {
@@ -962,6 +972,155 @@ struct TurnLoop {
             break
         }
         return published
+    }
+
+    /// A run woken from a park first settles the batch it parked in. Calls before the parked one ran in an earlier
+    /// process whose results were lost with it, so they get `interrupted` results and never run again. The parked
+    /// call runs again (and finds its wake), then the calls after it, in order, with the usual steering check before
+    /// each. Batches with a parked call are dispatched serially, so each later call is its own group.
+    private func settleParkedBatch(
+        conversationID: UUID,
+        runID: UUID?,
+        configuration: AgentRuntimeTurnConfiguration,
+        orchestrator: SwiftAgentKitOrchestrator,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    ) async throws -> ConversationRunTerminalReason? {
+        guard let conv = await ports.conversation.conversation(id: conversationID),
+              let index = conv.messages.lastIndex(where: { $0.role == .assistant })
+        else { return nil }
+        let assistant = conv.messages[index]
+        let answered = Set(conv.messages[(index + 1)...].filter { $0.role == .tool }.compactMap(\.toolCallId))
+        let unsettled = assistant.toolCalls.filter { call in call.id.map { !answered.contains($0) } ?? false }
+        guard !unsettled.isEmpty else { return nil }
+
+        var snapshot = await ports.tools.effectiveTools(
+            conversationID: conversationID,
+            runID: runID,
+            configuration: configuration,
+            orchestrator: orchestrator
+        )
+        if let allowlist = configuration.turnToolAllowlist {
+            snapshot = snapshot.restricted(to: allowlist)
+        }
+        let runtimePolicy = await resolveRuntimePolicy(for: conv)
+        let contract = snapshot.dispatchContract
+        let modelID = conv.model.id
+        let parkedIDs = Set(configuration.resumedParkToolCallIDs)
+        let firstParked = unsettled.firstIndex { $0.id.map(parkedIDs.contains) ?? false } ?? 0
+        for lost in unsettled.prefix(firstParked) {
+            try await ports.conversation.append(
+                AgentLoopToolDispatch.toolResultMessage(
+                    toolCallId: lost.id,
+                    content: AgentRuntimeSessionService.interruptedToolResultText
+                ),
+                conversationID: conversationID,
+                runID: runID,
+                metadata: .interrupted
+            )
+        }
+        for offset in firstParked..<unsettled.count {
+            let toolCall = unsettled[offset]
+            let call = ToolCallRequest(id: toolCall.id, name: toolCall.name, arguments: toolCall.arguments)
+            if offset > firstParked, let runID, let steering = ports.steering,
+               await steering.hasPendingSteer(conversationID: conversationID, runID: runID) {
+                let inputID = await steering.pinPendingSteers(conversationID: conversationID, runID: runID)
+                for skipped in unsettled.dropFirst(offset) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: skipped.id, content: Self.skippedForSteerText),
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .skippedForSteer(inputId: inputID)
+                    )
+                    await lifecycleEmitter.emit(
+                        .toolCallCompleted(
+                            iteration: 0,
+                            modelID: modelID,
+                            toolName: skipped.name,
+                            toolCallID: skipped.id,
+                            outcome: TranscriptToolResultOutcome.skipped.rawValue,
+                            inputID: inputID
+                        ),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                }
+                return nil
+            }
+            let result = await dispatchOneToolWithWatchdog(
+                call: call,
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: snapshot,
+                configuration: configuration,
+                iteration: 0,
+                modelID: modelID,
+                runtimePolicy: runtimePolicy,
+                lifecycleEmitter: lifecycleEmitter,
+                contract: contract
+            )
+            switch result.outcome {
+            case .approvalRequired:
+                await ports.tools.handleDispatchApprovalRequired(
+                    call: call,
+                    snapshot: snapshot,
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: 0,
+                    modelID: modelID,
+                    lifecycleEmitter: lifecycleEmitter
+                )
+                try await appendApprovalPendingToolResults(
+                    for: Array(unsettled),
+                    startingAt: offset,
+                    conversationID: conversationID,
+                    runID: runID
+                )
+                return ModeRuntimePolicyEvaluator.stopOnApprovalTerminalReason(
+                    runtime: await resolveRuntimePolicy(for: conv),
+                    hasApprovalRequiredTools: true
+                )
+            case .completed(let message), .pendingHandle(let message), .denied(let message):
+                try await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+                await emitToolTerminalLifecycle(
+                    call: call,
+                    message: message,
+                    outcome: result.outcome,
+                    timedOut: result.timedOut,
+                    elapsedMs: result.elapsedMs,
+                    iteration: 0,
+                    modelID: modelID,
+                    conversationID: conversationID,
+                    runID: runID,
+                    lifecycleEmitter: lifecycleEmitter
+                )
+            }
+            if result.timedOut, contract.onToolTimeout == .failRun {
+                for skipped in unsettled.dropFirst(offset + 1) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(
+                            toolCallId: skipped.id,
+                            content: AgentRuntimeSessionService.interruptedToolResultText
+                        ),
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .interrupted
+                    )
+                }
+                return ConversationRunTerminalReason(category: .failure, detail: "tool_call_timeout")
+            }
+            if let id = call.id, await ports.tools.batchHalted(afterToolCallID: id) {
+                for skipped in unsettled.dropFirst(offset + 1) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: skipped.id, content: ComputerUseNativeToolset.haltText),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                }
+                return nil
+            }
+        }
+        return nil
     }
 
     private func appendApprovalPendingToolResults(

@@ -30,6 +30,14 @@ extension AgentRuntimeSessionService {
         runID: UUID?,
         metadata: TranscriptEntryMetadata?
     ) async throws {
+        // A call whose park is still stored gets its result only from its wake. A shutdown leaves the park in place
+        // for the next process, so a result written now (a cancelled wait) would contradict it.
+        if let runID, message.role == .tool, let callID = message.toolCallId,
+           await deps.inputAdmission.parks(conversationID: conversationID).contains(where: {
+               $0.runId == runID && $0.toolCallIds.contains(callID)
+           }) {
+            throw CancellationError()
+        }
         // TurnLoop is the sole transcript writer during a run; optimistic tail checks are intentionally skipped.
         _ = try await messaging.saveMessageToCache(
             message,

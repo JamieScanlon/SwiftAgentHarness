@@ -25,6 +25,9 @@ public actor AgentRuntimeSessionService {
     private var cancellationReasonsByRunID: [UUID: String] = [:]
     private var activeTurnConfigurationsByRunID: [UUID: (conversationID: UUID, configuration: AgentRuntimeTurnConfiguration)] = [:]
     private var activeRunOrchestratorHandles: [UUID: OrchestratorHandle] = [:]
+    /// Parked runs between claiming their park and their runtime starting. A cancel in that window waits here and is
+    /// applied once the wake settles.
+    var wakingRuns: [UUID: WakeCancelRequest?] = [:]
     var agentLoopPartialContinuationsByRunID: [UUID: AsyncStream<ChatStreamingPartial>.Continuation] = [:]
     private(set) var testing_clearBindingCallCount = 0
 

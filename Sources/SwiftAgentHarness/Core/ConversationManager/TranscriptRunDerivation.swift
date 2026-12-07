@@ -351,7 +351,7 @@ enum TranscriptRunDerivation {
                         active = nil
                         rollupAccumulator.reset()
                     }
-                case .run_continued:
+                case .run_continued, .run_parked, .run_woken:
                     break
                 }
                 continue

@@ -96,6 +96,11 @@ extension AgentRuntimeSessionService {
             let ending = await environment.lifetimes.ending(of: inFlight.processEpoch)
             // A record of this process's own, or of a run it is streaming, is not an orphan.
             guard ending != .current, runtime.currentStreamingRunID != inFlight.runId else { return }
+            let parks = await deps.inputAdmission.parks(conversationID: conversationID).filter { $0.runId == inFlight.runId }
+            if !parks.isEmpty, inFlight.cancelling == nil {
+                await rearmParkedRun(inFlight, parks: parks, conversationID: conversationID)
+                return
+            }
             await recoverInFlight(inFlight, ending: ending, scan: scan, conversationID: conversationID)
             return
         }
@@ -246,7 +251,7 @@ extension AgentRuntimeSessionService {
                 reason: "user_cancelled",
                 terminalReason: ConversationRunTerminalReason(category: .externalCancellation, detail: "user_cancelled")
             ),
-            disposition: .cancelled(canceller: nil, pending: .keep)
+            queue: .runEnded(.cancelled(canceller: nil, pending: .keep))
         )
     }
 
@@ -258,6 +263,7 @@ extension AgentRuntimeSessionService {
         canceller: InputSubmitter?,
         pending: CancelPendingInputs
     ) async {
+        await cancelParkedApprovals(conversationID: conversationID, runID: runID)
         await closeWithoutRuntime(
             runID: runID,
             conversationID: conversationID,
@@ -268,20 +274,29 @@ extension AgentRuntimeSessionService {
                 reason: "user_cancelled",
                 terminalReason: ConversationRunTerminalReason(category: .externalCancellation, detail: "user_cancelled")
             ),
-            disposition: .cancelled(canceller: canceller?.principal, pending: pending)
+            queue: .runEnded(.cancelled(canceller: canceller?.principal, pending: pending))
         )
     }
 
     static let cancelledToolResultText = "Not completed: the run was cancelled before this call finished."
 
+    enum CloseQueueDisposition: Sendable {
+        /// The end-of-run disposition, as for a run that ended under its runtime.
+        case runEnded(RunEndDisposition)
+        /// The disposition restart recovery applies for `action`.
+        case restart(RunRecoveryAction, refusedPrincipal: String?)
+    }
+
     /// Ends a run no runtime is executing: every unpaired call gets `toolResultText`, then `marker` closes the run
-    /// and the queue takes `disposition`. Nothing is written if the marker can't be, so the next pass retries.
+    /// and the queue takes `queue`. Nothing is written if the marker can't be, so the next pass retries.
+    /// `resultMetadata` is `nil` only when none of the unpaired calls can have started.
     func closeWithoutRuntime(
         runID: UUID,
         conversationID: UUID,
         toolResultText: String,
+        resultMetadata: TranscriptEntryMetadata? = .interrupted,
         marker: RunLifecycleTranscriptMarkerPayload,
-        disposition: RunEndDisposition
+        queue: CloseQueueDisposition
     ) async {
         if let conversation = await modelConversation(id: conversationID) {
             for result in Self.interruptedToolResults(for: conversation.messages, text: toolResultText) {
@@ -290,7 +305,7 @@ extension AgentRuntimeSessionService {
                     for: conversationID,
                     expectedPreviousTailHarnessMessageID: nil,
                     transcriptRunID: runID,
-                    transcriptMetadata: .interrupted
+                    transcriptMetadata: resultMetadata
                 )
             }
         }
@@ -305,12 +320,25 @@ extension AgentRuntimeSessionService {
         await releaseRecoveryLane(runID: runID)
         await setConversationIdleAfterRecovery(conversationID: conversationID, runID: runID)
         let policy = await currentInputQueuePolicy(conversationID: conversationID)
-        if let next = await deps.inputAdmission.runEnded(
-            conversationID: conversationID,
-            runID: runID,
-            disposition: disposition,
-            followupDrain: policy.followupDrain
-        ) {
+        let next: FollowupRunStart?
+        switch queue {
+        case .runEnded(let disposition):
+            next = await deps.inputAdmission.runEnded(
+                conversationID: conversationID,
+                runID: runID,
+                disposition: disposition,
+                followupDrain: policy.followupDrain
+            )
+        case .restart(let action, let refusedPrincipal):
+            next = await deps.inputAdmission.applyRestartDisposition(
+                conversationID: conversationID,
+                interruptedRunID: runID,
+                action: action,
+                refusedPrincipal: refusedPrincipal,
+                followupDrain: policy.followupDrain
+            )
+        }
+        if let next {
             startFollowupRunAfterStartup(conversationID: conversationID, start: next)
         }
     }

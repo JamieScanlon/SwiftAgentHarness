@@ -58,6 +58,8 @@ public actor HarnessRuntimeSession {
         var turnMaxIterations: Int? = nil
         /// Per-run tool restriction from the input's run options; `nil` leaves the turn's tools as they are.
         var turnToolAllowlist: Set<String>? = nil
+        /// See ``AgentRuntimeTurnConfiguration/resumedParkToolCallIDs``.
+        var resumedParkToolCallIDs: [String] = []
     }
 
     typealias ToolAvailabilitySnapshot = RuntimeToolAvailabilitySnapshot

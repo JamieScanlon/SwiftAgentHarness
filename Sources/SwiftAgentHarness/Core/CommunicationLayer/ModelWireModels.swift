@@ -1585,6 +1585,8 @@ public enum RuntimeLifecycleEventName: String, Codable, Sendable, Equatable {
     case inputConverted = "input.converted"
     case inputHeld = "input.held"
     case runRecovered = "run.recovered"
+    case runParked = "run.parked"
+    case runWoken = "run.woken"
 }
 
 public enum RuntimeLifecycleApprovalState: String, Codable, Sendable, Equatable {

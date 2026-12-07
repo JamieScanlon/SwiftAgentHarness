@@ -78,7 +78,8 @@ final class RestartRecoveryStore: Sendable {
         metadata: JSON? = nil,
         createConversation: Bool = false,
         toolPolicy: ToolPolicyConfiguration = .unrestricted,
-        model: (any LLMProtocol)? = nil
+        model: (any LLMProtocol)? = nil,
+        parkPolicy: ParkPolicy? = nil
     ) async throws -> RestartHost {
         let host = HarnessRuntimeSession(
             container: container.container,
@@ -93,6 +94,9 @@ final class RestartRecoveryStore: Sendable {
         }
         if let authority {
             await host.setRequesterAuthorityChecker(authority)
+        }
+        if let parkPolicy {
+            await host.setParkPolicy(parkPolicy)
         }
         try await host.resetConversationsFromCatalog(availableModels: [section6Model()])
         if createConversation {
@@ -193,11 +197,29 @@ struct RestartHost {
 /// transcript rather than counting calls, so a host booted after a restart picks up where the last one stopped.
 actor ApprovalScriptedLLM: LLMProtocol {
     static let toolName = ConversationsToolProvider.listConversationsToolName
+    /// A call that needs no approval, made in the same batch as the parked one.
+    static let freeToolName = ConversationsToolProvider.getConversationToolName
     let toolCallID: String
+    /// Made after the parked call in its batch.
+    let followerCallID: String?
+    /// Made before the parked call in its batch.
+    let leaderCallID: String?
+    /// The parked call made again, under a new id, once a later user message arrives.
+    let reissueCallID: String?
     private(set) var toolResults: [String] = []
+    private(set) var followerResults: [String] = []
+    private(set) var reissueResults: [String] = []
 
-    init(toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))") {
+    init(
+        toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))",
+        followerCallID: String? = nil,
+        leaderCallID: String? = nil,
+        reissueCallID: String? = nil
+    ) {
         self.toolCallID = toolCallID
+        self.followerCallID = followerCallID
+        self.leaderCallID = leaderCallID
+        self.reissueCallID = reissueCallID
     }
 
     nonisolated var currentState: LLMRuntimeState { .idle(.ready) }
@@ -210,14 +232,38 @@ actor ApprovalScriptedLLM: LLMProtocol {
         guard let last = messages.last(where: { $0.role != .system }) else {
             return MessageOutputTestSupport.emptyTurnStopLLMResponse()
         }
-        if last.role == .user {
-            return LLMResponse(
-                content: "",
-                toolCalls: [ToolCall(name: Self.toolName, arguments: .object([:]), id: toolCallID)]
-            )
+        let made = { (id: String) in messages.contains { $0.role == .assistant && $0.toolCalls.contains { $0.id == id } } }
+        if last.role == .user, made(toolCallID) {
+            if let reissueCallID, !made(reissueCallID) {
+                return LLMResponse(
+                    content: "",
+                    toolCalls: [ToolCall(name: Self.toolName, arguments: .object([:]), id: reissueCallID)]
+                )
+            }
+            return MessageOutputTestSupport.messageToolLLMResponse(text: "understood")
         }
-        if last.role == .tool, last.toolCallId == toolCallID {
-            toolResults.append(last.content)
+        if last.role == .user {
+            var calls: [ToolCall] = []
+            if let leaderCallID {
+                calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: leaderCallID))
+            }
+            calls.append(ToolCall(name: Self.toolName, arguments: .object([:]), id: toolCallID))
+            if let followerCallID {
+                calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: followerCallID))
+            }
+            return LLMResponse(content: "", toolCalls: calls)
+        }
+        if last.role == .tool, let reissueCallID, last.toolCallId == reissueCallID {
+            reissueResults.append(last.content)
+            return MessageOutputTestSupport.messageToolLLMResponse(text: "finished again")
+        }
+        if last.role == .tool, last.toolCallId == (followerCallID ?? toolCallID) {
+            if let result = messages.last(where: { $0.role == .tool && $0.toolCallId == toolCallID }) {
+                toolResults.append(result.content)
+            }
+            if followerCallID != nil {
+                followerResults.append(last.content)
+            }
             return MessageOutputTestSupport.messageToolLLMResponse(text: "finished")
         }
         return MessageOutputTestSupport.emptyTurnStopLLMResponse()

@@ -65,6 +65,23 @@ protocol ToolApprovalRuntimeServicing: Sendable {
     ) async throws -> ToolApprovalResolution
     /// The conversation a tool call's approval is asked and answered in.
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID
+    /// Decides a pending approval on the harness's behalf (a superseding steer, a cancel), waking its waiter.
+    func resolvePendingToolApproval(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute,
+        status: ToolApprovalResolutionStatus,
+        source: String,
+        reason: String?
+    ) async
+    /// Forgets a decided approval once its call has consumed it, so the same call can be asked about again.
+    func forgetToolApprovalResolution(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async
 }
 
 protocol OrchestratorRuntimeToolPolicyServicing: Sendable {

@@ -62,6 +62,61 @@ extension AgentRuntimeSessionService {
         )
     }
 
+    /// What a decided approval does to its call: an approval runs it, anything else gives it a denied result.
+    func dispatchOutcome(
+        for resolution: ToolApprovalResolution,
+        call: ToolCallRequest,
+        toolCallID: String?,
+        toolName: String,
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        configuration: AgentRuntimeTurnConfiguration,
+        approvalConversationID: UUID,
+        route: ToolApprovalRoute
+    ) async -> ToolDispatchOutcome {
+        // A decision the harness made for a wait it abandoned answers only this call: the model is told it may make
+        // the call again, and then a person decides.
+        if ApprovalParkSource.harnessDecided.contains(resolution.source) {
+            await toolApproval.forgetToolApprovalResolution(
+                conversationID: approvalConversationID,
+                runID: runID,
+                binding: ToolCallApprovalBinding.from(call: call),
+                route: route
+            )
+        }
+        switch resolution.status {
+        case .approved:
+            return await redispatchApprovedToolCall(
+                call: call,
+                toolCallID: toolCallID,
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                configuration: configuration
+            )
+        case .denied:
+            let denyContent: String
+            if resolution.source == ApprovalParkSource.superseded {
+                denyContent = Self.supersededToolResultText
+            } else if ToolNamePolicyNormalization.canonical(toolName)
+                == ModeTransitionToolProvider.exitPlanModeToolName
+            {
+                denyContent = PlanApprovalFeedback.deniedToolResultContent(reason: resolution.reason)
+            } else {
+                denyContent = "Tool dispatch denied."
+            }
+            return .denied(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: denyContent))
+        case .pending:
+            return .denied(
+                AgentLoopToolDispatch.toolResultMessage(
+                    toolCallId: toolCallID,
+                    content: "Tool dispatch denied: approval pending."
+                )
+            )
+        }
+    }
+
     func approvalContractSpec(
         toolName: String,
         route: ToolApprovalRoute,
@@ -431,6 +486,27 @@ extension AgentRuntimeSessionService {
                 if runtimePolicy.stopOnApprovalRequest == true {
                     return initial
                 }
+                let binding = ToolCallApprovalBinding.from(call: call)
+                // A run woken from its approval park finds the decision already made: no second prompt.
+                if let decided = await self.toolApproval.toolApprovalResolution(
+                    conversationID: approvalConversationID,
+                    runID: runID,
+                    binding: binding,
+                    route: route
+                ), decided.status != .pending {
+                    return await self.dispatchOutcome(
+                        for: decided,
+                        call: call,
+                        toolCallID: toolCallID,
+                        toolName: toolName,
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        configuration: configuration,
+                        approvalConversationID: approvalConversationID,
+                        route: route
+                    )
+                }
                 _ = await self.registerPendingToolApproval(
                     conversationID: approvalConversationID,
                     runID: runID,
@@ -465,7 +541,17 @@ extension AgentRuntimeSessionService {
                     conversationID: approvalConversationID,
                     runID: runID
                 )
-                let binding = ToolCallApprovalBinding.from(call: call)
+                if let runID {
+                    await self.parkForApproval(
+                        conversationID: conversationID,
+                        runID: runID,
+                        call: call,
+                        approvalConversationID: approvalConversationID,
+                        route: route,
+                        isElevated: isElevated,
+                        timeoutMs: spec.timeoutMs
+                    )
+                }
                 let resolution: ToolApprovalResolution
                 do {
                     resolution = try await self.waitForToolApprovalResolution(
@@ -475,6 +561,24 @@ extension AgentRuntimeSessionService {
                         route: route
                     )
                 } catch {
+                    if let runID, let callID = call.id {
+                        _ = await self.wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: callID, reason: .cancelled)
+                    }
+                    return .denied(
+                        AgentLoopToolDispatch.toolResultMessage(
+                            toolCallId: toolCallID,
+                            content: "Tool dispatch denied: denied-cancelled."
+                        )
+                    )
+                }
+                if let runID, let callID = call.id,
+                   await !self.wakeInProcessPark(
+                       conversationID: conversationID,
+                       runID: runID,
+                       toolCallID: callID,
+                       reason: Self.wakeReason(for: resolution)
+                   ) {
+                    // Shutdown kept the park for the next process, which asks again; the call must not run now.
                     return .denied(
                         AgentLoopToolDispatch.toolResultMessage(
                             toolCallId: toolCallID,
@@ -510,39 +614,18 @@ extension AgentRuntimeSessionService {
                         runID: runID
                     )
                 }
-                switch resolution.status {
-                case .approved:
-                    return await self.redispatchApprovedToolCall(
-                        call: call,
-                        toolCallID: toolCallID,
-                        conversationID: conversationID,
-                        runID: runID,
-                        orchestrator: orchestrator,
-                        configuration: configuration
-                    )
-                case .denied:
-                    let denyContent: String
-                    if ToolNamePolicyNormalization.canonical(toolName)
-                        == ModeTransitionToolProvider.exitPlanModeToolName
-                    {
-                        denyContent = PlanApprovalFeedback.deniedToolResultContent(reason: resolution.reason)
-                    } else {
-                        denyContent = "Tool dispatch denied."
-                    }
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: denyContent
-                        )
-                    )
-                case .pending:
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: "Tool dispatch denied: approval pending."
-                        )
-                    )
-                }
+                return await self.dispatchOutcome(
+                    for: resolution,
+                    call: call,
+                    toolCallID: toolCallID,
+                    toolName: toolName,
+                    conversationID: conversationID,
+                    runID: runID,
+                    orchestrator: orchestrator,
+                    configuration: configuration,
+                    approvalConversationID: approvalConversationID,
+                    route: route
+                )
             },
             dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, configuration, _, _, _, _ in
                 let conversation = await self.runtimeConversation(id: conversationID)
