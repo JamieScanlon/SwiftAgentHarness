@@ -88,6 +88,8 @@ struct ToolRegistryEntry: Sendable {
     let spillExempt: Bool
     /// Keywords `tool_search` matches besides the name and description.
     let searchHint: String?
+    /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
+    let callers: Set<ToolCaller>
 
     var name: String { definition.name }
     var description: String { definition.description }
@@ -111,10 +113,13 @@ struct ToolRegistryEntry: Sendable {
         aliases: [String]? = nil,
         maxResultSizeBeforeSpill: Int? = nil,
         spillExempt: Bool? = nil,
-        searchHint: String? = nil
+        searchHint: String? = nil,
+        callers: Set<ToolCaller>? = nil
     ) {
         self.definition = definition
         self.searchHint = searchHint
+        self.callers = callers.flatMap { $0.isEmpty ? nil : $0 }
+            ?? ToolCallers.defaultCallers(definition: definition, transportKind: transportKind, source: source)
         self.source = source
         self.transportKind = transportKind
         self.effectClass = effectClass
@@ -155,7 +160,8 @@ struct ToolRegistryEntry: Sendable {
         normalizedRequiredCount: Int? = nil,
         normalizedPropertyCount: Int? = nil,
         canonicalParametersSchema: JSON? = nil,
-        aliases: [String]? = nil
+        aliases: [String]? = nil,
+        callers: Set<ToolCaller>? = nil
     ) {
         let transportKind: TransportKind
         switch source {
@@ -184,7 +190,8 @@ struct ToolRegistryEntry: Sendable {
             normalizedRequiredCount: normalizedRequiredCount,
             normalizedPropertyCount: normalizedPropertyCount,
             canonicalParametersSchema: canonicalParametersSchema,
-            aliases: aliases
+            aliases: aliases,
+            callers: callers
         )
     }
 
@@ -270,7 +277,8 @@ struct ToolRegistryEntry: Sendable {
             aliases: aliases,
             maxResultSizeBeforeSpill: nil,
             spillExempt: ToolRegistrySpillPolicy.isSpillExempt(toolName: descriptor.definition.name),
-            searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags)
+            searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
+            callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags)
         )
     }
 
@@ -295,7 +303,9 @@ struct ToolRegistryEntry: Sendable {
             canonicalParametersSchema: canonicalParametersSchema,
             aliases: aliases,
             maxResultSizeBeforeSpill: maxResultSizeBeforeSpill,
-            spillExempt: spillExempt
+            spillExempt: spillExempt,
+            searchHint: searchHint,
+            callers: callers
         )
     }
 

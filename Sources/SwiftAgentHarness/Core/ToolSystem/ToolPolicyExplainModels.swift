@@ -59,7 +59,7 @@ enum ToolPolicyAvailabilityScope: String, Sendable, CaseIterable, Equatable {
 
     init?(blockReason: ToolAvailabilityBlockReason) {
         switch blockReason {
-        case .toolsDisabledForSend, .deferredUntilLoaded:
+        case .toolsDisabledForSend, .deferredUntilLoaded, .modelNotACaller:
             return nil
         case .agentsDisabledForRemoteAgentTool:
             self = .enableAgents

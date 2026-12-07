@@ -507,6 +507,47 @@ enum AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil
     ) async -> ToolDispatchOutcome {
+        let nested = nestedDispatcher(
+            conversationID: conversationID,
+            runID: runID,
+            orchestrator: orchestrator,
+            snapshot: snapshot,
+            configuration: configuration,
+            conversation: conversation,
+            gateway: gateway,
+            parentLookup: parentLookup,
+            tenancyPolicy: tenancyPolicy
+        )
+        return await NestedToolDispatcher.$current.withValue(nested) {
+            await dispatchModelCall(
+                call: call,
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: snapshot,
+                configuration: configuration,
+                conversation: conversation,
+                gateway: gateway,
+                parentLookup: parentLookup,
+                tenancyPolicy: tenancyPolicy,
+                spawnService: spawnService
+            )
+        }
+    }
+
+    private static func dispatchModelCall(
+        call: ToolCallRequest,
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        snapshot: RuntimeToolTurnPolicySnapshot,
+        configuration: AgentRuntimeTurnConfiguration,
+        conversation: ModelConversation?,
+        gateway: (any ToolSystemGatewaying)?,
+        parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
+        tenancyPolicy: TenancyPolicySettings,
+        spawnService: SubAgentSpawnService?
+    ) async -> ToolDispatchOutcome {
         if let spawnService,
            let delegateOutcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
             call: call,
@@ -689,6 +730,8 @@ enum AgentLoopToolDispatch {
             }
             let preflight = await preflightOutcome(
                 call: call,
+                entries: snapshot.effectiveEntries,
+                availabilities: snapshot.availabilitySnapshots,
                 snapshot: snapshot,
                 configuration: configuration,
                 conversation: conversation,
@@ -792,7 +835,20 @@ enum AgentLoopToolDispatch {
             source: .model,
             parallelToolDispatchEnabled: contract.parallelDispatchEnabled
         )
-        let batchOutcome = await orchestrator.invokeTools(batchRequest)
+        let nested = nestedDispatcher(
+            conversationID: conversationID,
+            runID: runID,
+            orchestrator: orchestrator,
+            snapshot: snapshot,
+            configuration: configuration,
+            conversation: conversation,
+            gateway: gateway,
+            parentLookup: parentLookup,
+            tenancyPolicy: tenancyPolicy
+        )
+        let batchOutcome = await NestedToolDispatcher.$current.withValue(nested) {
+            await orchestrator.invokeTools(batchRequest)
+        }
         return zip(calls, batchOutcome.outcomes).map { call, outcome in
             mapInvocationOutcome(outcome, fallbackCall: call)
         }
@@ -812,14 +868,18 @@ enum AgentLoopToolDispatch {
         }
     }
 
-    private enum PreflightResult: Sendable {
+    enum PreflightResult: Sendable {
         case ready
         case denied(ToolDispatchOutcome)
         case approvalRequired(ToolDispatchOutcome)
     }
 
-    private static func preflightOutcome(
+    /// The checks a call passes before it is invoked, against `entries` and `availabilities`: the offered list for
+    /// a model call, the callable list for a nested one.
+    static func preflightOutcome(
         call: ToolCallRequest,
+        entries: [ToolRegistryEntry],
+        availabilities: [RuntimeToolAvailabilitySnapshot],
         snapshot: RuntimeToolTurnPolicySnapshot,
         configuration: AgentRuntimeTurnConfiguration,
         conversation: ModelConversation?,
@@ -827,7 +887,7 @@ enum AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings
     ) async -> PreflightResult {
-        guard snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries) != nil else {
+        guard snapshot.nameIndex.resolveEntry(named: call.name, in: entries) != nil else {
             return .denied(
                 .denied(
                     toolResultMessage(
@@ -847,13 +907,13 @@ enum AgentLoopToolDispatch {
         )
         let durableRulePreApproved = ToolCallApprovalPolicy.isDurableRulePreApproved(
             call: call,
-            entry: snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries),
+            entry: snapshot.nameIndex.resolveEntry(named: call.name, in: entries),
             configuration: configuration,
             groupIndex: snapshot.groupIndex,
             nameIndex: snapshot.nameIndex
         )
         if !bindingPreApproved && !durableNamePreApproved && !durableRulePreApproved,
-           let availability = snapshot.availabilitySnapshots.first(where: {
+           let availability = availabilities.first(where: {
                snapshot.nameIndex.matchesRegistryName(callName: call.name, entryName: $0.entry.name)
            }) {
             if availability.decision.blockReason == .approvalRequired {
@@ -871,7 +931,7 @@ enum AgentLoopToolDispatch {
                 )
             }
         }
-        let resolvedEntry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries)
+        let resolvedEntry = snapshot.nameIndex.resolveEntry(named: call.name, in: entries)
         // A non-owner's control-plane call must reach the gateway even when a pre-approval says
         // otherwise. Every pre-approval here was granted by the *owner* — an `allow-once` binding
         // from earlier in the run, or a durable "always allow" from the permission store — and none

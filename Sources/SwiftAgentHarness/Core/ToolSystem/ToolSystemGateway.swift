@@ -105,9 +105,14 @@ struct ToolAvailabilityDecision: Sendable, Equatable {
 
     /// The same decision, held back until `tool_search` loads the tool.
     func deferredUntilLoaded() -> Self {
+        withheldFromModel(.deferredUntilLoaded)
+    }
+
+    /// The same decision, kept out of the model's tool list for a presentation reason rather than policy.
+    func withheldFromModel(_ reason: ToolAvailabilityBlockReason) -> Self {
         Self(
             allowed: false,
-            blockReason: .deferredUntilLoaded,
+            blockReason: reason,
             isSensitive: isSensitive,
             requiresEscalation: requiresEscalation,
             requiresApproval: requiresApproval,
@@ -364,7 +369,7 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
                 groupIndex: groupIndex
             ))
         }
-        return DeferredToolLoading.resolve(decisions, conversation: conversation)
+        return ToolOfferResolution.offered(decisions, conversation: conversation)
             .filter { $0.decision.isAdvertisedToModel }
             .map(\.entry)
             .sorted { $0.name < $1.name }

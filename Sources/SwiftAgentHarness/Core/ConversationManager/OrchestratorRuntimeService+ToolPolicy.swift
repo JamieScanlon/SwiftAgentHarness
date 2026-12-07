@@ -89,12 +89,17 @@ extension OrchestratorRuntimeService {
             } else {
                 return Self.unavailableDecision()
             }
+            let parent = ToolCallParent(policyContext: context.request.policyContext)
+            if let refusal = Self.callerRefusal(entry: entry, source: context.request.source, parent: parent) {
+                return refusal
+            }
             let groupIndex = ToolPolicyGroupIndex.build(from: turnEntries.isEmpty ? [entry] : turnEntries)
             let callArguments = context.request.argumentsPayload ?? .object([:])
             let call = ToolCallRequest(
                 id: context.request.toolCallID,
                 name: requestedName,
-                arguments: callArguments
+                arguments: callArguments,
+                parent: parent
             )
             let decision = gateway.evaluateCallAvailability(
                 entry: entry,
@@ -121,7 +126,7 @@ extension OrchestratorRuntimeService {
                 return ToolPreDispatchPolicyDecision(
                     decision: .deny,
                     reasonCode: "tool_policy_gating_denied",
-                    reasonText: "Tool blocked by call-level policy."
+                    reasonText: "Tool blocked by call-level policy." + (parent?.reasonSuffix ?? "")
                 )
             }
             let bindingPreApproved = ToolCallApprovalPolicy.isBindingPreApproved(
@@ -160,6 +165,27 @@ extension OrchestratorRuntimeService {
                     arguments: callArguments
                 )
             )
+        }
+
+        /// `callers`, enforced on both sides: a model call to a tools-only tool is refused as unavailable (it was never
+        /// offered), and a nested call to a model-only tool is refused by name.
+        static func callerRefusal(
+            entry: ToolRegistryEntry,
+            source: ToolInvocationSource,
+            parent: ToolCallParent?
+        ) -> ToolPreDispatchPolicyDecision? {
+            if let parent {
+                guard !entry.callers.contains(.tools) else { return nil }
+                return ToolPreDispatchPolicyDecision(
+                    decision: .deny,
+                    reasonCode: "tool_caller_not_permitted",
+                    reasonText: "\(entry.name) can only be called by the model, not from another tool." + parent.reasonSuffix
+                )
+            }
+            if source == .model, !entry.callers.contains(.model) {
+                return unavailableDecision()
+            }
+            return nil
         }
 
         private static func unavailableDecision() -> ToolPreDispatchPolicyDecision {
@@ -257,6 +283,16 @@ extension OrchestratorRuntimeService {
         conversation: ModelConversation,
         configuration: HarnessRuntimeSession.Configuration
     ) async -> [RuntimeToolAvailabilitySnapshot] {
+        await resolvedToolAvailability(allEntries: allEntries, conversation: conversation, configuration: configuration).offered
+    }
+
+    /// The turn's availability decisions resolved two ways: what the model is offered (callers, then deferral) and
+    /// what nested calls may reach.
+    private func resolvedToolAvailability(
+        allEntries: [ToolRegistryEntry],
+        conversation: ModelConversation,
+        configuration: HarnessRuntimeSession.Configuration
+    ) async -> (offered: [RuntimeToolAvailabilitySnapshot], callable: [RuntimeToolAvailabilitySnapshot]) {
         let modeCtx = await installedModePolicy.modePolicyContext(for: conversation)
         let runtimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
         let groupIndex = ToolPolicyGroupIndex.build(from: allEntries)
@@ -276,11 +312,15 @@ extension OrchestratorRuntimeService {
                     )
                 )
             }
-        let resolved = DeferredToolLoading.resolve(decisions, conversation: conversation)
+        let resolved = ToolOfferResolution.offered(decisions, conversation: conversation)
         await deps.deferredTools.setCandidates(DeferredToolLoading.candidates(resolved), for: conversation.id)
-        return resolved
+        let offered = resolved
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
+        let callable = ToolOfferResolution.callable(decisions)
+            .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
+            .sorted { $0.entry.name < $1.entry.name }
+        return (offered, callable)
     }
 
     /// Records tools `tool_search` loaded, so the conversation's next turn snapshot offers them.
@@ -304,11 +344,12 @@ extension OrchestratorRuntimeService {
         configuration: HarnessRuntimeSession.Configuration
     ) async -> RuntimeToolTurnPolicySnapshot {
         let modeCtx = await installedModePolicy.modePolicyContext(for: conversation)
-        let availabilitySnapshots = await toolAvailabilitySnapshots(
+        let resolvedAvailability = await resolvedToolAvailability(
             allEntries: allEntries,
             conversation: conversation,
             configuration: configuration
         )
+        let availabilitySnapshots = resolvedAvailability.offered
         let effectiveEntries = availabilitySnapshots
             .filter { $0.decision.isAdvertisedToModel }
             .map(\.entry)
@@ -343,6 +384,7 @@ extension OrchestratorRuntimeService {
         return RuntimeToolTurnPolicySnapshot(
             availabilitySnapshots: availabilitySnapshots,
             effectiveEntries: effectiveEntries,
+            callableSnapshots: resolvedAvailability.callable,
             dispatchContract: dispatchContract,
             groupIndex: ToolPolicyGroupIndex.build(from: allEntries),
             nameIndex: nameIndexBuild.index,

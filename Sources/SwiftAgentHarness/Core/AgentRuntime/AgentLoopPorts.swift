@@ -17,6 +17,8 @@ struct ToolCallRequest: Sendable {
     let id: String?
     let name: String
     let arguments: JSON
+    /// Set for a nested call: the model-emitted call it runs under. Nil for a call the model emitted.
+    var parent: ToolCallParent? = nil
 }
 
 enum ToolDispatchOutcome: Sendable {

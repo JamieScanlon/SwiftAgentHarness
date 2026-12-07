@@ -27,4 +27,7 @@ public enum ToolAvailabilityBlockReason: String, Sendable, CaseIterable, Equatab
     /// A `defer-loading` tool the conversation hasn't loaded through `tool_search` yet. Not a policy block: once
     /// loaded it is offered as policy allows.
     case deferredUntilLoaded
+    /// The tool's `callers` exclude the model: other tools and programs may call it, but it is never offered. Not a
+    /// policy block.
+    case modelNotACaller
 }
