@@ -26,6 +26,8 @@ Said differently: **the runtime is the orchestrator of one turn, not the owner o
 ### The loop, as small as it goes
 
 ```
+deliver(Manager.drainSteering(runId))           // steering boundary: run start
+
 loop {
   messages    = ContextEngine.assembleForTurn(conversation, runOptions)
   modelEntry  = ModelPool.resolve(runOptions.modelQuery)
@@ -39,28 +41,37 @@ loop {
   conversation.append(assistantMessage)
 
   if assistantMessage.toolCalls.isEmpty || stopReason.isTerminal {
-    break
+    steers = Manager.drainSteering(runId, closeIfEmpty: true)   // boundary: before natural stop
+    if steers.isEmpty { break }
+    deliver(steers); continue                                 // a pending steer overrides the natural stop
   }
 
-  for toolCall of assistantMessage.toolCalls {
-    toolResult = ToolSystem.dispatch(toolCall, conversation, signal)
-    conversation.append(toolResult)
-    publish(toolResult)
+  for (i, group) of ToolSystem.partition(assistantMessage.toolCalls) {
+    if i > 0 && Manager.hasPendingSteer(runId) {              // checkpoint between groups, never before the first
+      appendSkippedResults(remaining calls)                   // synthetic "skipped" tool_results, call order
+      break
+    }
+    results = ToolSystem.dispatch(group, conversation, signal)
+    conversation.append(results in call order)
+    publish(results)
   }
 
   if shouldStop(conversation, runOptions) {
+    Manager.closeSteering(runId)                              // pending steers get the end-of-run disposition
     break
   }
+  deliver(Manager.drainSteering(runId))                       // boundary: after the batch, before the next call
 }
 ```
 
-That's the runtime. Everything that isn't in those lines lives somewhere else.
+That's the runtime. Everything that isn't in those lines lives somewhere else. The `drainSteering` / `closeSteering` / `hasPendingSteer` calls are the runtime's whole share of steering. Admission, eligibility, the queue, and what happens to undelivered input all belong to the Conversation Manager ([runs § Input admission while a run is in flight](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering)).
 
 A few details worth being explicit about:
 
 - **`ContextEngine.assembleForTurn`** is called *every* iteration, not once per turn. The Context Engine decides what gets included this iteration — past messages may get trimmed, summarized, or re-fetched as the conversation grows. The runtime doesn't know the difference between "verbatim history" and "compacted summary"; it just gets a message array.
 - **`ModelPool.resolve`** is called every iteration too, in case routing changes mid-turn (a sub-agent decided to switch to a cheaper model halfway through; the user changed mode from agent to chat). The Pool returns a `ModelEntry` and the runtime uses it.
 - **Tool calls execute after the assistant message is fully accumulated**, not as deltas arrive. Streaming the tool-call *deltas* to subscribers is fine (UI wants to render them as they form), but actually *executing* a tool happens once, after the streaming completes for that tool. Mid-stream tool execution is a correctness trap.
+- **Steering is delivered only at boundaries**: run start, after a tool batch settles, and before a natural stop. It is never delivered mid-stream or between a `tool_use` and its `tool_result`, and never when the loop is about to stop for another reason, because a message appended then would never be answered. `deliver` appends each steer as an `InputMessage` carrying the live `runId`.
 - **Stop conditions are checked twice** per iteration: after the model emits no tool calls (natural stop) and after tool results are appended (max-iterations / external cancel / context-budget exhausted). Don't merge; the two checks have different semantics. The "natural stop" check is itself mode-shaped — under an agent-style `terminal-tool` policy a no-tool-call turn is a *stall to recover from*, not a stop. See [§ Termination policy and stall recovery](#termination-policy-and-stall-recovery).
 
 ### Stateless across invocations
@@ -218,6 +229,8 @@ When the model emits multiple tool calls in one assistant message:
 - **Parallel if all tools are pure / commutative.** Some tools are read-only (file reads, search, capability queries) and have no ordering dependencies. The Tool System (not the runtime) decides which tools are parallelizable; the runtime asks "may I dispatch these in parallel" and gets a yes/no per pair.
 - **Serial around any mutating tool.** The conservative floor is whole-batch serialization the moment a mutating tool appears; the refined (and equally sound) policy is an *order-preserving partition* — contiguous safe calls fan out, each unsafe call is a singleton serial group. What's never sound is reordering calls across safety classes. The full policy, including ordering guarantees and conflict handling, is [tool-system/parallel-execution.md](../tool-system/parallel-execution.md).
 
+A pending steer can cut the batch short between groups, never before the first group or inside one. The rule and its synthetic `skipped` results are in [runs § Tool batches](../conversation-manager/runs.md#tool-batches-a-committed-plan-with-a-skippable-tail).
+
 This is one of the few places where the runtime makes a real decision rather than delegating; even so, the *policy* (which tools are parallelizable, and in what grouping) belongs to the Tool System, not the runtime.
 
 ### Sub-agent invocation as ordinary tool calls
@@ -255,7 +268,7 @@ Three things make this work:
 
 1. **`rawEvents` is the canonical input.** The Context Engine's `assembleForTurn` reads from it; the projected view it produces depends only on `(rawEvents, derivedEvents, config)`. Two runtime invocations against the same conversation, at the same head, with the same config, produce the same projected view — and therefore the same wire request, byte-identical for any reasonable serializer. Provider prompt-cache logic (Anthropic's cache, OpenAI's automatic caching) hits on this prefix automatically. No special handling required.
 2. **The runtime carries no state of its own.** Per [§ Stateless across invocations](#stateless-across-invocations), there's no in-memory accumulator that has to be reconstructed. A fresh `agentLoop(...)` call against the conversation's current head is indistinguishable from a continuation of the prior call.
-3. **Pause/resume cycles look like cancel-then-restart.** An approval-gated tool call (sub-agent over A2A awaiting user approval; remote tool with multi-round permission protocol) is handled by the Tool System or Sub-Agent Pool with a synchronous block on dispatch; the runtime sees one `dispatch` call that returns when the gate clears, no different from a slow tool. For the pathological case where *the runtime itself* must exit while the gate is open (process restart, gateway redeploy), the contract is: cancel the run via the [Cancellation contract](#cancellation-hygiene), and on resume, `appendInput` against the conversation's `rawEvents` produces a new run that picks up from the same context. Prompt cache makes the second model call cheap.
+3. **Pause/resume cycles look like cancel-then-restart.** An approval-gated tool call (sub-agent over A2A awaiting user approval; remote tool with multi-round permission protocol) is handled by the Tool System or Sub-Agent Pool with a synchronous block on dispatch; the runtime sees one `dispatch` call that returns when the gate clears, no different from a slow tool. For the pathological case where *the runtime itself* must exit while the gate is open (process restart, gateway redeploy), the contract is: cancel the run via the [Cancellation contract](#cancellation-hygiene), and on resume, `appendInput` against the conversation's `rawEvents` produces a new run that picks up from the same context. When there is nothing new to say, that input is a content-less [`continue`](../conversation-manager/runs.md#continue-resuming-a-failed-run-without-new-input). Prompt cache makes the second model call cheap.
 
 Some single-binary implementations implement explicit `resumeAgent` logic — reconstruct the wire prefix from the sidechain transcript so the resumed run hits the cache. This template doesn't need that primitive, because every runtime invocation already replays from `rawEvents` and the byte-identical prefix is structural rather than something the runtime has to opt into.
 
@@ -263,9 +276,10 @@ Some single-binary implementations implement explicit `resumeAgent` logic — re
 
 - **No in-flight tool re-dispatch.** If a tool call was in flight when the prior run died, the next runtime invocation does not "complete" it — it sees the conversation at whatever head the cancellation contract left it. If the cancellation marker is missing (process died without grace), the [Conversation Manager appends a `run_orphaned` marker on startup](../conversation-manager/runs.md#resumption-after-restart); the next user input opens a fresh run.
 - **No partial message stitching.** A half-streamed assistant message is gone (per [§ Cancellation hygiene](#cancellation-hygiene)); the runtime starts the next iteration as if the model is being asked the same question fresh. The model regenerates; cache hits make this cheap.
-- **No "implicit retry."** Resuming after a Pool error is the caller's choice (`appendInput` again or not); the runtime doesn't auto-retry.
+- **No "implicit retry."** Resuming after a Pool error is the caller's choice (`appendInput` again, a `continue`, or nothing); the runtime doesn't auto-retry.
+- **No re-dispatch of unpaired calls.** If the head has tool calls without results, the Manager closes them with `interrupted` results before a `continue` invokes the runtime. The runtime never runs them again.
 
-The discipline pays off everywhere: orphan recovery, restart resilience, branch-and-rerun, and "let me see what would happen with a different config" all flow from the same primitive. Don't add a dedicated resume API; lean into the shape.
+The discipline pays off everywhere: orphan recovery, restart resilience, branch-and-rerun, and "let me see what would happen with a different config" all flow from the same primitive. Don't add a dedicated resume API; lean into the shape. `continue` is not one: it is an input the Manager admits, opening an ordinary run that invokes this same loop.
 
 ### Error handling
 

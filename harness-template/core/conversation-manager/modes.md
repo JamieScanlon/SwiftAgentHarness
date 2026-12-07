@@ -54,6 +54,7 @@ type ModeProfile = {
     autoContinue?: boolean
     stopOnApprovalRequest?: boolean
     termination?: TerminationPolicy     // how the loop decides a turn is over
+    acceptsSteering?: boolean           // default true; false = mid-run input never steers this mode's runs (runs.md § Input admission)
   }
 
   // Model Pool reads this
@@ -146,7 +147,7 @@ Every consuming layer queries `registry.resolve(conv.state.mode)` at the start o
 
 **Context Engine** reads `.context` during the `assemble` phase to decide compaction policy, fill the Mode directive section of the system prompt, and decide which sections to emit at all. See "System-prompt assembly under modes" below for detail. See [../context-engine/](../context-engine/).
 
-**Agent Runtime** reads `.runtime` to bound iterations, decide autoContinue, and — via `.runtime.termination` — choose *how a turn ends*. Chat mode's `bare-message` policy stops on a no-tool-call turn (with `maxIterations: 1`, one input → one response → stop). Agent mode's `terminal-tool` policy continues until the model calls a halt-signal tool and recovers stalls via forced tool choice. Plan mode's `terminal-tool` policy halts on `exit_plan_mode` and parks on `stopOnApprovalRequest: true`. The runtime runs one generic loop over these as data — see [../agent-runtime/](../agent-runtime/).
+**Agent Runtime** reads `.runtime` to bound iterations, decide autoContinue, and — via `.runtime.termination` — choose *how a turn ends*. Chat mode's `bare-message` policy stops on a no-tool-call turn (with `maxIterations: 1`, one input → one response → stop). Agent mode's `terminal-tool` policy continues until the model calls a halt-signal tool and recovers stalls via forced tool choice. Plan mode's `terminal-tool` policy halts on `exit_plan_mode` and parks on `stopOnApprovalRequest: true`. The runtime runs one generic loop over these as data — see [../agent-runtime/](../agent-runtime/). `.runtime.acceptsSteering` is read by the Conversation Manager, not the runtime: it decides at admission whether mid-run input may steer this mode's runs, or must wait as a followup — see [runs.md § Input admission while a run is in flight](./runs.md#input-admission-while-a-run-is-in-flight-steering).
 
 **Model Pool** reads `.model.query` as the per-conversation default model query, composing with the conversation-level `routing.modelQuery` (mode is the default; per-conversation override wins). Plan mode might prefer a reasoning-strong model; chat mode a cheap fast one.
 

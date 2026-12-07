@@ -16,7 +16,7 @@ Before any batch policy applies, decide how many *agent runs* execute at once. T
 - **Global lanes cap overall parallelism.** Each run also occupies a shared lane — `main` for inbound conversation (default ≈ 4), `subagent` for delegated work (default ≈ 8, higher because sub-agent runs are the fan-out mechanism), `cron` for scheduled jobs. Unconfigured lanes default to 1. The two-level structure means "this session is busy" and "the host is busy" are independent backpressure signals.
 - **Nested runs must not inherit their parent's lane.** A cron job that dispatches inner agent work while itself occupying the `cron` lane deadlocks the lane at cap 1. Re-lane nested dispatches (`nested:<session>`) explicitly. Lane inheritance is the standing pitfall of lane systems; make lane assignment a resolved decision, not an ambient default.
 
-Queue admission (what happens to messages arriving mid-run — steer into the live run vs. followup enqueue) is the Conversation Manager's story: see [runs](../conversation-manager/runs.md).
+Queue admission (what happens to messages arriving mid-run — steer into the live run, queue as a followup, or reject) is the Conversation Manager's story: see [runs § Input admission while a run is in flight](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering). The one piece of it that reaches this page is below, under [Steering checkpoints](#steering-checkpoints-between-groups).
 
 ## Batch-level parallelism: order-preserving partition
 
@@ -28,6 +28,17 @@ One model turn may emit several `tool_use` blocks. The dispatch policy:
 4. **Stream progress as-completed; commit results in call order.** Progress events may interleave freely for UI liveness, but the `tool_result` blocks append to the conversation in the order of their `tool_use` blocks, and the pair invariant (result always follows its call; compaction never splits them — [compaction](../context-engine/compaction.md)) holds unconditionally.
 
 What is *not* recommended: dependency-analysis reordering — running a mutating call concurrently with "unrelated" reads, or hoisting reads across a write. Every studied production system rejects this; argument-level aliasing (does `rm -rf dir` affect `read dir/file`?) is undecidable at the string level, and the failure is silent corruption. If the order-preserving partition is more machinery than a harness wants, the acceptable floor is simpler: any unsafe call in the batch serializes the *whole* batch. Both are sound; pick by taste. Reordering is not sound; don't.
+
+### Steering checkpoints between groups
+
+The partition's group boundaries are also where a pending steer can cut a batch short. The full contract is in [runs § Tool batches](../conversation-manager/runs.md#tool-batches-a-committed-plan-with-a-skippable-tail). The parts that bind dispatch:
+
+- **No checkpoint before the first group.** It always runs.
+- **No checkpoint inside a group.** A parallel group launches and settles as a unit. A pending steer never skips part of one.
+- **A checkpoint before each later group.** If a steer is waiting, every call in the remaining groups is skipped. Each gets a synthetic `tool_result` (`outcome: "skipped"`), committed in call order like any other result, so the pair invariant holds.
+- **Started calls finish.** A steer never cancels an in-flight call. The urgent-steer exception for calls with `interruptBehavior: cancel` is an opt-in alternative, not the default.
+
+Under the whole-batch-serialization floor, a serialized batch makes every call its own group, so the checkpoint falls between calls. An all-safe batch is a single group and is never skipped.
 
 Two operational details:
 
@@ -90,7 +101,7 @@ Works exactly until there are two processes. Any harness with a gateway daemon *
 - [tool-system README](./README.md) — the parallelism-policy and middleware rec bullets this page expands.
 - [schema-and-registration](./schema-and-registration.md) — `isConcurrencySafe(input)` and `interruptBehavior` as registry-entry fields with fail-closed defaults.
 - [agent-runtime](../agent-runtime/README.md) — the dispatch loop that consumes this policy ("the runtime asks; the Tool System decides").
-- [runs](../conversation-manager/runs.md) — queue admission, steering, followup semantics above the lane layer.
+- [runs](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering) — queue admission, steering boundaries, the skippable tail, followup semantics above the lane layer.
 - [compaction](../context-engine/compaction.md) — the tool-pair invariant that commit ordering protects.
 - [execution-environments](../../backends/execution-environments/README.md) — workspace FS atomicity (queued writer + session lock).
 - [extensibility](../../cross-cutting/extensibility/README.md) — hook typing for `tool_result_persist`; middleware registration surface.

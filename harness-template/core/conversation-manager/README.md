@@ -345,12 +345,13 @@ The Manager exposes run operations distinct from conversation operations:
 
 | Operation | Notes |
 |---|---|
-| `appendInput(conversationId, input, trustClass, runOptions?)` | Append user/trigger/channel input. If no run is in progress, start one. Returns a runId. |
+| `appendInput(conversationId, input, trustClass, runOptions?)` | Append user/trigger/channel input. If no run is in progress, start one and return its runId. If one is, steer the input into it, queue it as a followup, or reject it, and return the applied mode. Also carries the content-less `continue` input. See [runs.md § Input admission](./runs.md#input-admission-while-a-run-is-in-flight-steering) |
+| `withdrawInput(conversationId, inputId)` | Withdraw a queued input before delivery. See [runs.md § The pending-input queue](./runs.md#the-pending-input-queue) |
 | `cancelRun(conversationId, runId)` | Signal cancellation to the runtime. See [runs.md § Cancellation](./runs.md#cancellation-contract) |
 | `getRun(conversationId, runId)` | State of a specific run (derived from `rawEvents` — see [runs.md § Runs as a derived view](./runs.md#runs-as-a-derived-view)) |
 | `listRuns(conversationId)` | Run history for the conversation (derived from `rawEvents`) |
 
-These four Manager operations map 1:1 to HTTP control-plane endpoints declared in [runs.md § External HTTP API](./runs.md#external-http-api): `POST /conversations/{id}/messages`, `POST /conversations/{id}/cancel`, `GET /conversations/{id}/runs/{runId}`, and `GET /conversations/{id}/runs`. The endpoint table in the [Communication Layer](../communication-layer/#recommendation) is the authoritative wire reference; precondition semantics, ETag scheme, and error responses are specified there.
+These Manager operations map 1:1 to HTTP control-plane endpoints declared in [runs.md § External HTTP API](./runs.md#external-http-api): `POST /conversations/{id}/messages`, `DELETE /conversations/{id}/inputs/{inputId}`, `POST /conversations/{id}/cancel`, `GET /conversations/{id}/runs/{runId}`, and `GET /conversations/{id}/runs`, plus the read-only `GET /conversations/{id}/inputs`. The endpoint table in the [Communication Layer](../communication-layer/#recommendation) is the authoritative wire reference; precondition semantics, ETag scheme, and error responses are specified there.
 
 **No `pauseRun` / `resumeRun`.** Deliberate user-driven run-pause is out of scope; `cancelRun` plus `appendInput` against the same `rawEvents` covers the use cases at much lower implementation cost. Pause-flavored mechanisms that *do* need first-class treatment — permission-gate pause/resume and crash/orphan recovery — are handled at the layers that own them. See [runs.md § Why deliberate pause/resume is out of scope](./runs.md#why-deliberate-pauseresume-is-out-of-scope) for the reasoning and OSS-corpus survey.
 
@@ -367,7 +368,7 @@ A conversation can have N attached clients, each with its own subscriptions. The
 - **State changes are atomic from the consumers' perspective.** A `modeChanged` event has the new mode in the `state` snapshot the moment after; no client should see the event without the corresponding state being updated.
 - **Concurrent writes are serialized.** Two clients calling `update(id, patch)` simultaneously are serialized by the Manager; conflicting writes are detected and the second one returns a conflict error (with optimistic-concurrency semantics — pass an `expectedVersion`).
 
-The hardest case: what if two clients both call `appendInput` while no run is in progress? The Manager has to pick a consistent rule. Recommend: serialize, both inputs queue into the same run, the runtime sees them as two consecutive turns. Surfacing "your input is queued behind another client's input" via Comm Layer event lets the user know.
+The hardest case: what if two clients both call `appendInput` at nearly the same moment? Admission serializes them under the conversation lock. The first starts a run. The second finds that run in flight and is admitted by the [steering rules](./runs.md#input-admission-while-a-run-is-in-flight-steering): a different principal's input becomes its own followup run unless collaborative steering is on, and the same principal's input can steer. The `202` response and the `input.queued` event tell the second client its input is queued and where.
 
 ### Persistence as a backend driver
 

@@ -39,7 +39,9 @@ Use plain HTTP for operations that are inherently request/response and don't str
 | `GET /conversations/{id}` | read state snapshot (one-shot, not subscription); supports `?includeDerived=true` to return both `rawEvents` and `derivedEvents` arrays | `If-None-Match` → 304 |
 | `PATCH /conversations/{id}` | update metadata, mode, attached resources | **`If-Match` required** → 412 on mismatch; 428 in strict mode |
 | `DELETE /conversations/{id}` | archive / delete | **`If-Match` required** → 412 on mismatch; 428 in strict mode |
-| `POST /conversations/{id}/messages` | append input / new turn | **`If-Match` required** on last-message-id → 412 on mismatch; 428 in strict mode |
+| `POST /conversations/{id}/messages` | append input / new turn; mid-run input is steered, queued, or rejected, and `continue` resumes a failed run ([runs](../conversation-manager/runs.md#post-conversationsidmessages--appendinput)) | **`If-Match` required**: on last-message-id, or on `currentRunId` mid-run → 412 on mismatch; 428 in strict mode |
+| `GET /conversations/{id}/inputs` | pending-input queue (steers and followups not yet delivered) | `If-None-Match` → 304 (representation hash) |
+| `DELETE /conversations/{id}/inputs/{inputId}` | withdraw a queued input before delivery | none; submitter or owner only |
 | `POST /conversations/{id}/checkpoints` | Engine append to `derivedEvents` (internal) | **`If-Match` required** on last-checkpoint-id of the same kind |
 | `POST /conversations/{id}/branch` | branch from a point | `If-Match` on parent's last-message-id (recommended) |
 | `POST /conversations/{id}/cancel` | cancel an in-flight turn | `If-Match` on `currentRunId` (recommended; idempotent without it) |
@@ -115,7 +117,7 @@ The server makes no state modification on a 412; the client can safely fetch fre
 | Run (single and list) | `"run-<sha-of-serialized-representation>"` | any change to any representation input: log append, `state.runStatus` / `state.currentRunId` transition, orphan reconciliation |
 | Registry (tools, skills, sub-agents, models) | `"reg-<sha-of-serialized-contents>"` | every register / unregister / capability update |
 
-Runs are *derived* resources whose representation depends on more than the log — see [conversation-manager/runs.md § Cache validators for derived run resources](../conversation-manager/runs.md#cache-validators-for-derived-run-resources) for the invariant and the two validator schemes that get this wrong (identity tags, log-position proxies). The identity form `"run-<runId>"` survives in exactly one place: as the synthetic `If-Match` precondition token on cancel. It is never a cache validator, and the two token families are not interchangeable.
+Runs are *derived* resources whose representation depends on more than the log — see [conversation-manager/runs.md § Cache validators for derived run resources](../conversation-manager/runs.md#cache-validators-for-derived-run-resources) for the invariant and the two validator schemes that get this wrong (identity tags, log-position proxies). The identity form `"run-<runId>"` survives in exactly one role: as the synthetic `If-Match` precondition token on run mutations, meaning cancel and mid-run `appendInput`. It is never a cache validator, and the two token families are not interchangeable.
 
 The prefix (`conv-`, `msg-`, `ckpt-`, `reg-`) is informational — lets you tell at a glance which kind of resource a stray validator belongs to — but the comparison is on the full string. Pick a prefix scheme and don't change it.
 
@@ -140,7 +142,7 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | Topic | Carries |
 |---|---|
 | `conversation/{id}/events` | combined feed: persisted Message envelopes (from `rawEvents`), persisted Checkpoint envelopes (from `derivedEvents`), and transient runtime progress; see "Conversation events: persisted arrays vs transient progress" below |
-| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase |
+| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase, pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
 | `model/{id}/state` | derived state (idle / thinking / generating / queued), in-flight count, rate-limit window, latency window |
 | `subagent/{conversationId}/{path}/events` | nested-agent activity addressable by parent conversation + path within fan-out tree |
 
@@ -190,7 +192,9 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 
 | Event | Notes |
 |---|---|
-| `input.received` | User message or trigger envelope arrived; trust class set |
+| `input.queued` | Mid-run input accepted into the pending queue: `inputId`, applied `delivery` (`steer` \| `followup`), `targetRunId`, queue position |
+| `input.received` | Input appended to `rawEvents` (run start, delivered steer, or started followup); trust class set; carries `inputId` and `admission` (`start` \| `steer` \| `followup`) |
+| `input.withdrawn` / `input.converted` / `input.held` | Queue transitions: withdrawn by the client or returned on cancel (with content), steer converted to followup, queue held after a failed run. See [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue) |
 | `turn.started` | Turn id, selected model id, projected cost ceiling |
 | `loop.iterationStarted` | Iteration counter, current message count |
 | `model.callStarted` | Pool dispatched; first byte awaited |
@@ -200,7 +204,7 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 | `model.callCompleted` | Stop reason, usage info, total cost, latency stats |
 | `tool.callStarted` | Tool name, arguments, permission state |
 | `tool.progress` | Optional intermediate output for long-running tools |
-| `tool.callCompleted` | Result or error, tool-result trust class |
+| `tool.callCompleted` | Result or error, tool-result trust class; `outcome: "skipped"` (no preceding `tool.callStarted`) for a call skipped by a steer |
 | `subagent.spawned` | Path within fan-out tree; routes events to `subagent/{conv}/{path}/events` |
 | `subagent.completed` | Final summary folded back to parent stream |
 | `loop.iterationCompleted` | Iteration N done |
