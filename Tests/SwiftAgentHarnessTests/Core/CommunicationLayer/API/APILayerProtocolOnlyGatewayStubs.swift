@@ -160,15 +160,23 @@ final class ProtocolOnlyRuntimeGatewayStub: APILayerChatRuntimeManaging, Sendabl
     private let revertRouteError: APILayerConversationRouteError?
     private let splitRouteError: APILayerConversationRouteError?
     private let cancelRunRouteError: APILayerConversationRouteError?
+    private let runControlSnapshot: RunControlSnapshot
 
     init(
         revertRouteError: APILayerConversationRouteError? = nil,
         splitRouteError: APILayerConversationRouteError? = nil,
-        cancelRunRouteError: APILayerConversationRouteError? = nil
+        cancelRunRouteError: APILayerConversationRouteError? = nil,
+        runControlSnapshot: RunControlSnapshot = .empty
     ) {
         self.revertRouteError = revertRouteError
         self.splitRouteError = splitRouteError
         self.cancelRunRouteError = cancelRunRouteError
+        self.runControlSnapshot = runControlSnapshot
+    }
+
+    func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        _ = conversationID
+        return runControlSnapshot
     }
 
     func apiMessageStream(for conversationID: UUID?) async throws -> AsyncStream<[Message]> { _ = conversationID; return AsyncStream { $0.finish() } }

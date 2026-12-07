@@ -19,6 +19,40 @@ extension HarnessRuntimeSession {
         runtimeDependencies.restartRecovery.setParkCancelHook(toolName: toolName, hook)
     }
 
+    /// Asks the run to park at its next steering boundary: the in-process equivalent of
+    /// `POST /conversations/{id}/pause`. Throws ``RunControlError``.
+    public func pauseRun(
+        conversationID: UUID,
+        runID: UUID,
+        until: Date? = nil,
+        requester: InputSubmitter,
+        requestId: String? = nil
+    ) async throws -> RunControlState {
+        try await agentRuntimeSessionService.pauseRun(
+            conversationID: conversationID,
+            runID: runID,
+            until: until,
+            requester: requester,
+            requestId: requestId
+        )
+    }
+
+    /// Resumes a paused run, or clears a pause it hasn't reached: the in-process equivalent of
+    /// `POST /conversations/{id}/resume`. Throws ``RunControlError``.
+    public func resumeRun(
+        conversationID: UUID,
+        runID: UUID,
+        requester: InputSubmitter,
+        requestId: String? = nil
+    ) async throws -> RunControlState {
+        try await agentRuntimeSessionService.resumeRun(
+            conversationID: conversationID,
+            runID: runID,
+            requester: requester,
+            requestId: requestId
+        )
+    }
+
     /// Delivers a signal to a parked call: the in-process equivalent of
     /// `POST /conversations/{id}/runs/{runId}/signals/{key}`. Webhook ingest calls this with ``SignalSender/webhook(route:)``
     /// once the route's own verification passed.

@@ -33,6 +33,8 @@ implementing it.
 | Tool parks: a tool returns `ToolPark`; the call waits out its park between groups and runs again with `ToolParkWake.current` | `ToolPark`, `TurnLoop.settlingParks`, `parkToolCallAndWait` |
 | Signals with per-key rules resolved on arrival, committed before the response; `delivered` / `duplicate` / `closed` / `not_found` | `signalRun`, `InputAdmissionCoordinator.deliverSignal`, `POST /conversations/{id}/runs/{runId}/signals/{key}`, `HarnessRuntimeSession.signalRun` |
 | Tool parks survive a restart; `until` and deadline timers; cancel hooks on cancel, supersede and refused wakes | `rearmToolPark`, `armToolParkTimers`, `setToolParkCancelHook` |
+| Deliberate pause: `pauseRun` / `resumeRun`, a self-park at the next steering boundary on the `resume` signal, `onPauseExpiry`, survives a restart; `POST /conversations/{id}/pause` and `/resume` | `AgentRuntimeSessionService+Pause`, `InputAdmissionCoordinator.requestPause` / `beginPause` / `resumePause`, `HarnessRuntimeSession.pauseRun` / `resumeRun` |
+| `run.parked` carries a park summary (`park`); the state topic carries `recovery {status, reason, nextAttemptAt}` while recovery is deferred and `parks` while the run is parked | `ParkSummary`, `ConversationRecoveryState`, `runControlSnapshotForAPI`, `ConversationStateSnapshotBuilder` |
 
 ## Deliberate departures from the spec
 
@@ -130,6 +132,41 @@ implementing it.
     now gets a `run_errored` entry carrying its terminal reason. Before, such a run had no closing entry and read
     back as `stale_running_reconciled`.
 
+32. **Where a pause parks.** The loop checks for a pause at the top of each iteration: at run start and after each
+    batch, before anything the next model call reads (the conversation, its tools, the runtime policy), so a run
+    resumed hours later works from what is current then. It doesn't park between the groups of a batch. Steers
+    pending at that point wait out the pause, as they do behind any park, and are delivered first on resume.
+33. **Where the pause request lives.** `pauseRequested` is kept on the run's in-flight record in the admission
+    catalog, not on the conversation's state, so it isn't shown on the conversation resource.
+34. **Pausing a paused run** answers `202 pause-requested` again rather than an error; the spec names only a run
+    parked on something else (`409 RunParked`).
+35. **Resume answers before the wake.** `resume` returns `200 running` once the `resume` signal is committed. The
+    wake is then admitted like any wake, so a requester whose authority was revoked meanwhile still ends the run
+    `wake_refused` after that `200`.
+36. **Pause and resume request ids.** Both are kept on the run's in-flight record, scoped to the sender, for as long
+    as the run is in flight. A retry gets the original answer and changes nothing: a retried pause doesn't pause
+    the run again after a resume, and a retried resume doesn't resume a later pause. The same id used for a pause
+    and then a resume is `422` (`idempotency_key_reused`). After the run ends, a retry gets `409 RunNotInFlight`,
+    as signals get `404` (27).
+37. **Resume and the boundary don't race.** Clearing a pause that hasn't been reached and committing `resume` to a
+    stored pause happen in one admission step (`resumePause`), and the boundary takes the request and stores the
+    park in one step (`beginPause`). Whichever comes first, the other sees it, so a resume is never answered
+    `409 RunNotPaused` while the run parks.
+38. **A pause in the past.** A pause whose `until` is not in the future is refused with `400`, since it would expire
+    (and, by default, cancel the run) at once. That's also what a caller who sent seconds instead of milliseconds
+    gets.
+39. **Expiry acts on its own pause only.** An expiry ends the pause it was armed for (matched by `parkedAt`) and
+    does nothing once the process is shutting down; the next process re-arms the park. A cancelling expiry takes
+    the park first, so a resume that lands after it is answered `409 RunNotPaused` rather than having its run
+    cancelled.
+40. **A pause asked for during a wake is kept.** Reopening a woken run keeps a `pauseRequested` (and request ids)
+    written while the wake was being admitted, so the run pauses at its next boundary.
+41. **A second pause doesn't change `until`.** A pause sent while one is requested or in place answers `202` and
+    keeps the first one's `until`. The spec doesn't say whether a later `until` should replace it.
+42. **Park summaries.** `run.parked` and the state topic carry `{kind, toolCallIds, signals, until?, deadline}`.
+    The state topic lists every park the run holds (`parks`), since a parallel group can park several calls; the
+    spec speaks of "a park summary".
+
 ## Gaps and open questions in the spec
 
 1. **In-process child completion after a restart.** The sub-agent pool spec says a continued child's completion
@@ -160,4 +197,13 @@ implementing it.
 12. **Key reuse within a run.** Signal keys are scoped to the run. A tool that parks again on a key that already
     took a value or closed waits until its deadline, and senders get `duplicate` or `closed`.
 13. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
-    sub-agent; nor do pause and resume.
+    sub-agent; nor do pause and resume. A paused local delegate is also still subject to the pool's idle timeout
+    (see 11).
+14. **Units of a pause's `until`.** The pause body types `until` as a number without units. Swift reads it as Unix
+    time in milliseconds.
+15. **Expiry at `until`.** The spec says a pause ends at its `until` or at `maxParkDuration`, and that
+    `onPauseExpiry` decides what happens on expiry. Swift applies `onPauseExpiry` at both, so with the default
+    (`cancel`) a pause with an `until` cancels the run at that time rather than resuming it. If `until` is meant as
+    "resume at", the spec should say so.
+16. **Pause and resume during startup.** Before startup re-arms a paused run, pause and resume answer
+    `409 RunNotInFlight`; the spec doesn't say whether that window should be `503` with `Retry-After`.

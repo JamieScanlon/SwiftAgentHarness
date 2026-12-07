@@ -40,6 +40,31 @@ public struct ParkWakeSources: Codable, Sendable, Equatable {
     }
 }
 
+/// What a parked run waits on, as `run.parked` and the conversation's state show it.
+public struct ParkSummary: Codable, Sendable, Equatable {
+    public var kind: ParkKind
+    /// The parked calls; empty for a pause, which parks no call.
+    public var toolCallIds: [String]
+    /// The signal keys that wake it.
+    public var signals: [String]
+    /// When a timer wakes it, if one does.
+    public var until: Date?
+    /// When the wait ends whatever happens.
+    public var deadline: Date
+
+    public init(kind: ParkKind, toolCallIds: [String], signals: [String], until: Date?, deadline: Date) {
+        self.kind = kind
+        self.toolCallIds = toolCallIds
+        self.signals = signals
+        self.until = until
+        self.deadline = deadline
+    }
+
+    init(_ park: ParkRecord) {
+        self.init(kind: park.kind, toolCallIds: park.toolCallIds, signals: park.wake.signals, until: park.wake.until, deadline: park.deadline)
+    }
+}
+
 /// What an approval park needs to ask again after a restart and to recheck the decision against the same call.
 struct ApprovalParkDetail: Codable, Sendable, Equatable {
     /// Where the prompt is shown: the conversation itself, or the root a sub-agent's approvals route to.
@@ -68,6 +93,16 @@ struct ParkRecord: Codable, Sendable, Equatable {
     var toolName: String?
     /// Who may signal each key, resolved when a signal arrives.
     var signalRules: [String: SignalAuthorizationRule]?
+
+    /// Whether this is the park stored at `date`. Dates read back from the catalog can differ in the last bits.
+    func isParked(at date: Date) -> Bool {
+        abs(parkedAt.timeIntervalSince(date)) < 0.001
+    }
+
+    /// The key a pause waits on.
+    static let resumeSignalKey = "resume"
+    /// Stands in for a tool call id in the waiter key of a pause, which parks no call.
+    static let pauseWaitKey = "pause"
 
     static func approvalSignalKey(toolCallID: String) -> String {
         "approval:\(toolCallID)"

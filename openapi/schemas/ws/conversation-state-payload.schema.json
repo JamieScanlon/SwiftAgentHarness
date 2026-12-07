@@ -55,7 +55,10 @@
         "additionalProperties": true
       }
     },
-    "resourceRunStatus": { "type": "string" },
+    "resourceRunStatus": {
+      "type": "string",
+      "description": "`idle`, `running`, `awaitingApproval`, `errored`, `recovering` (restart recovery is deferred; see `recovery`), or `parked` (the run holds no runtime and waits on `parks`). Clients should tolerate new values."
+    },
     "currentRunID": { "type": "string", "format": "uuid" },
     "pendingApprovals": {
       "description": "Approvals still waiting on the user, oldest first. Omitted when none are waiting. Rebroadcast whenever one is raised, resolved, or withdrawn, so a client that connects late can show and resolve it with POST /api/approvals/{approvalID}.",
@@ -84,6 +87,33 @@
         "held": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": true
+    },
+    "recovery": {
+      "description": "Restart recovery of the in-flight run while it is deferred (`resourceRunStatus: recovering`): the requester's authority could not be checked yet, and recovery tries again at `nextAttemptAt`. Omitted otherwise.",
+      "type": "object",
+      "required": ["status", "reason", "nextAttemptAt"],
+      "properties": {
+        "status": { "type": "string", "enum": ["deferred"] },
+        "reason": { "type": "string" },
+        "nextAttemptAt": { "type": "string", "format": "date-time", "description": "When recovery tries the check again." }
+      },
+      "additionalProperties": true
+    },
+    "parks": {
+      "description": "What the in-flight run is parked on (`resourceRunStatus: parked` or `awaitingApproval`), oldest first. Omitted when it holds no park.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "toolCallIds", "signals", "deadline"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["approval", "tool", "pause"] },
+          "toolCallIds": { "type": "array", "items": { "type": "string" } },
+          "signals": { "type": "array", "items": { "type": "string" } },
+          "until": { "type": "string", "format": "date-time", "description": "When a timer wakes it, if one does." },
+          "deadline": { "type": "string", "format": "date-time", "description": "When the wait ends whatever happens." }
+        },
+        "additionalProperties": true
+      }
     }
   },
   "additionalProperties": true

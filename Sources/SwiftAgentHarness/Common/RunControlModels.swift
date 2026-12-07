@@ -27,6 +27,7 @@ public enum RunControlConflictCode: String, Codable, Sendable, Equatable {
     case signalClosed = "signal_closed"
     case runParked = "run_parked"
     case runNotPaused = "run_not_paused"
+    case idempotencyKeyReused = "idempotency_key_reused"
 }
 
 public struct RunControlConflictBody: Codable, Sendable, Equatable {
@@ -37,4 +38,80 @@ public struct RunControlConflictBody: Codable, Sendable, Equatable {
         self.code = code
         self.runId = runId
     }
+}
+
+/// Body of `POST /conversations/{id}/pause`. `until` is a Unix time in milliseconds.
+public struct PauseRunRequest: Codable, Sendable {
+    public var runId: UUID
+    public var until: Date?
+    public var requestId: String?
+
+    public init(runId: UUID, until: Date? = nil, requestId: String? = nil) {
+        self.runId = runId
+        self.until = until
+        self.requestId = requestId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case runId, until, requestId
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runId = try container.decode(UUID.self, forKey: .runId)
+        until = try container.decodeIfPresent(Double.self, forKey: .until).map { Date(timeIntervalSince1970: $0 / 1000) }
+        requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(runId, forKey: .runId)
+        try container.encodeIfPresent(until.map { ($0.timeIntervalSince1970 * 1000).rounded() }, forKey: .until)
+        try container.encodeIfPresent(requestId, forKey: .requestId)
+    }
+}
+
+/// Body of `POST /conversations/{id}/resume`.
+public struct ResumeRunRequest: Codable, Sendable {
+    public var runId: UUID
+    public var requestId: String?
+
+    public init(runId: UUID, requestId: String? = nil) {
+        self.runId = runId
+        self.requestId = requestId
+    }
+}
+
+/// Where a pause or resume left the run.
+public enum RunControlState: String, Codable, Sendable, Equatable {
+    case pauseRequested = "pause-requested"
+    case running
+}
+
+/// `202` body of a pause, `200` body of a resume.
+public struct RunControlResponse: Codable, Sendable, Equatable {
+    public var runId: UUID
+    public var state: RunControlState
+
+    public init(runId: UUID, state: RunControlState) {
+        self.runId = runId
+        self.state = state
+    }
+}
+
+/// Why a pause or resume was refused.
+public enum RunControlError: Error, Sendable, Equatable {
+    /// No run with that id is in flight.
+    case runNotInFlight
+    /// Pause of a run that is already parked on something else.
+    case runParked
+    /// Resume of a run that is neither paused nor pause-requested.
+    case runNotPaused
+    /// The caller may not cancel this run, and so may not pause or resume it.
+    case forbidden
+    case shuttingDown(retryAfterSeconds: Int)
+    /// A pause `until` that is not in the future.
+    case invalidUntil
+    /// The request id was already used for the other of pause and resume.
+    case requestIdReused
 }

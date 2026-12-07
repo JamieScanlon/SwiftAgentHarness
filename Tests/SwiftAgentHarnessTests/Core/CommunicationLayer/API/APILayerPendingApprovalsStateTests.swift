@@ -59,6 +59,27 @@ struct APILayerPendingApprovalsStateTests {
         #expect(none.pendingApprovals == nil)
     }
 
+    @Test("The snapshot carries a deferred recovery and the run's parks, and omits both when there are none")
+    func recoveryAndParks() async {
+        let row = Self.conversation()
+        let stub = SnapshotConversationStub(conversation: row)
+        let recovery = ConversationRecoveryState(status: .deferred, reason: "directory_down", nextAttemptAt: Date(timeIntervalSince1970: 9))
+        let park = ParkSummary(kind: .pause, toolCallIds: [], signals: ["resume"], until: nil, deadline: Date(timeIntervalSince1970: 20))
+        let listed = await ConversationStateSnapshotBuilder.build(
+            conversationID: row.id,
+            conversation: stub,
+            runtime: ProtocolOnlyRuntimeGatewayStub(runControlSnapshot: RunControlSnapshot(recovery: recovery, parks: [park]))
+        )
+        #expect(listed.recovery == recovery)
+        #expect(listed.parks == [park])
+
+        let none = await ConversationStateSnapshotBuilder.build(
+            conversationID: row.id, conversation: stub, runtime: ProtocolOnlyRuntimeGatewayStub()
+        )
+        #expect(none.recovery == nil)
+        #expect(none.parks == nil)
+    }
+
     @Test("Raising and resolving an approval rebroadcasts the conversation's state")
     func rebroadcasts() async throws {
         let row = Self.conversation()

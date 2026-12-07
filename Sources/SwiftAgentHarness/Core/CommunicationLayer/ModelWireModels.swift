@@ -1405,6 +1405,10 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
     public var pendingApprovals: [PendingApprovalSummary]?
     /// Pending-input queue sizes, so a client can badge the queue from the snapshot it already watches.
     public var pendingInputs: PendingInputCounts?
+    /// Restart recovery of the in-flight run while it is deferred. Omitted otherwise.
+    public var recovery: ConversationRecoveryState?
+    /// What the in-flight run is parked on, oldest first. Omitted when it holds no park.
+    public var parks: [ParkSummary]?
 
     public init(
         schemaVersion: Int = ConversationStatePayload.schemaVersionV2,
@@ -1434,7 +1438,9 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         currentRunID: UUID? = nil,
         attachmentsCatalog: [ConversationAttachmentDescriptor]? = nil,
         pendingApprovals: [PendingApprovalSummary]? = nil,
-        pendingInputs: PendingInputCounts? = nil
+        pendingInputs: PendingInputCounts? = nil,
+        recovery: ConversationRecoveryState? = nil,
+        parks: [ParkSummary]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.conversationID = conversationID
@@ -1464,6 +1470,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         self.attachmentsCatalog = attachmentsCatalog
         self.pendingApprovals = pendingApprovals
         self.pendingInputs = pendingInputs
+        self.recovery = recovery
+        self.parks = parks
     }
 
     /// After ``ConversationStateTopicHub`` broadcasts a tombstone for a deleted conversation.
@@ -1666,6 +1674,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var recoveryAction: RunRecoveryAction?
     /// `run.recovered`: the run that continues the interrupted one, when the action is `continued`.
     public var continuedRunID: UUID?
+    /// `run.parked`: what the run waits on.
+    public var park: ParkSummary?
     public var updatedAt: Date
 
     public init(
@@ -1723,6 +1733,7 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         outcome: String? = nil,
         recoveryAction: RunRecoveryAction? = nil,
         continuedRunID: UUID? = nil,
+        park: ParkSummary? = nil,
         updatedAt: Date = Date()
     ) {
         self.schemaVersion = schemaVersion
@@ -1779,6 +1790,7 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         self.outcome = outcome
         self.recoveryAction = recoveryAction
         self.continuedRunID = continuedRunID
+        self.park = park
         self.updatedAt = updatedAt
     }
 }

@@ -85,6 +85,71 @@ struct InputAdmissionWireSchemaTests {
     }
 }
 
+extension InputAdmissionWireSchemaTests {
+    private static func parkPayloads() -> [RuntimeLifecycleEventPayload] {
+        let conversationID = UUID()
+        let runID = UUID()
+        let park = ParkSummary(
+            kind: .tool,
+            toolCallIds: ["call-1"],
+            signals: ["job:1"],
+            until: Date(timeIntervalSince1970: 100),
+            deadline: Date(timeIntervalSince1970: 200)
+        )
+        return [
+            RuntimeLifecycleEventPayload(name: .runParked, conversationID: conversationID, runID: runID, toolCallID: "call-1", park: park),
+            RuntimeLifecycleEventPayload(name: .runWoken, conversationID: conversationID, runID: runID, toolCallID: "call-1", reason: "signal"),
+            RuntimeLifecycleEventPayload(
+                name: .runRecovered,
+                conversationID: conversationID,
+                runID: runID,
+                reason: "restart",
+                recoveryAction: .continued,
+                continuedRunID: UUID()
+            ),
+        ]
+    }
+
+    @Test("run.parked, run.woken and run.recovered payloads use only declared names and keys")
+    func parkPayloadsMatchSchema() throws {
+        let schema = try Self.schema("runtime-lifecycle-event-payload.schema.json")
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let names = try #require((properties["name"] as? [String: Any])?["enum"] as? [String])
+        let actions = try #require((properties["recoveryAction"] as? [String: Any])?["enum"] as? [String])
+        #expect(Set(actions) == Set(RunRecoveryAction.allCases.map(\.rawValue)))
+        let parkProperties = try #require((properties["park"] as? [String: Any])?["properties"] as? [String: Any])
+        for payload in Self.parkPayloads() {
+            let object = try Self.encodedObject(payload)
+            #expect(names.contains(payload.name.rawValue))
+            let undeclared = Set(object.keys).subtracting(properties.keys)
+            #expect(undeclared.isEmpty, "\(payload.name.rawValue) encodes undeclared keys \(undeclared.sorted())")
+            if let park = object["park"] as? [String: Any] {
+                #expect(Set(park.keys).isSubset(of: Set(parkProperties.keys)))
+            }
+        }
+    }
+
+    @Test("recovery and parks on the state payload carry the declared keys")
+    func recoveryAndParksMatchSchema() throws {
+        let schema = try Self.schema("conversation-state-payload.schema.json")
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let recovery = try #require(properties["recovery"] as? [String: Any])
+        let recoveryObject = try Self.encodedObject(
+            ConversationRecoveryState(status: .deferred, reason: "directory_down", nextAttemptAt: Date(timeIntervalSince1970: 10))
+        )
+        #expect(Set(recoveryObject.keys) == Set(try #require(recovery["properties"] as? [String: Any]).keys))
+        #expect(Set(recoveryObject.keys) == Set(try #require(recovery["required"] as? [String])))
+
+        let parks = try #require(properties["parks"] as? [String: Any])
+        let item = try #require(parks["items"] as? [String: Any])
+        let parkObject = try Self.encodedObject(
+            ParkSummary(kind: .pause, toolCallIds: [], signals: ["resume"], until: Date(timeIntervalSince1970: 1), deadline: Date(timeIntervalSince1970: 2))
+        )
+        #expect(Set(parkObject.keys) == Set(try #require(item["properties"] as? [String: Any]).keys))
+        #expect(Set(try #require(item["required"] as? [String])).isSubset(of: Set(parkObject.keys)))
+    }
+}
+
 private extension RuntimeLifecycleEventName {
     static let allInputEventNames: [RuntimeLifecycleEventName] = [
         .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld,

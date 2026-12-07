@@ -387,9 +387,16 @@ actor InputAdmissionCoordinator {
 
     /// Records the run as in flight, with the request id that opened it, in one catalog write. Called right before
     /// the run's opening entry is appended to `rawEvents`.
+    /// Reopening a run that is already in flight (a wake) keeps a pause asked for, and the pause and resume request
+    /// ids taken, while it was being woken.
     func recordRunOpening(conversationID: UUID, inFlight: InFlightRunRecord, request: RequestIdempotencyBinding?, response: AppendInputResponseBody?) {
         var record = loadRecord(conversationID)
-        record.inFlight = inFlight
+        var opening = inFlight
+        if let stored = record.inFlight, stored.runId == inFlight.runId {
+            opening.pauseRequested = opening.pauseRequested ?? stored.pauseRequested
+            opening.controlRequests = opening.controlRequests ?? stored.controlRequests
+        }
+        record.inFlight = opening
         if let request, let response {
             record.idempotency.removeAll { $0.key == request.key && $0.principal == request.principal }
             record.idempotency.append(
@@ -850,6 +857,122 @@ actor InputAdmissionCoordinator {
         record.parks.removeAll { $0.runId == park.runId && !Set($0.toolCallIds).isDisjoint(with: park.toolCallIds) }
         record.parks.append(park)
         saveRecord(record)
+    }
+
+    enum PauseRequestOutcome: Sendable, Equatable {
+        case requested
+        case alreadyPaused
+        case parked
+        case notInFlight
+        /// The request id was taken by a resume.
+        case requestIdReused
+    }
+
+    /// Records a pause for the run in flight, unless it is parked. A retry under the request id of an accepted pause
+    /// is answered `requested` and changes nothing.
+    func requestPause(conversationID: UUID, runID: UUID, request: PauseRequest, requestId: String? = nil) -> PauseRequestOutcome {
+        var record = loadRecord(conversationID)
+        guard var inFlight = record.inFlight, inFlight.runId == runID else { return .notInFlight }
+        if let requestId, let prior = inFlight.controlRequest(requestId, principal: request.by) {
+            return prior.action == .pause ? .requested : .requestIdReused
+        }
+        let parks = record.parks.filter { $0.runId == runID }
+        let outcome: PauseRequestOutcome
+        if parks.contains(where: { $0.kind == .pause }) {
+            outcome = .alreadyPaused
+        } else if !parks.isEmpty {
+            return .parked
+        } else {
+            outcome = .requested
+            if inFlight.pauseRequested == nil { inFlight.pauseRequested = request }
+        }
+        if let requestId {
+            inFlight.controlRequests = (inFlight.controlRequests ?? []) + [RunControlRequestRecord(action: .pause, requestId: requestId, principal: request.by)]
+        }
+        record.inFlight = inFlight
+        saveRecord(record)
+        return outcome
+    }
+
+    enum ResumeOutcome: Sendable, Equatable {
+        /// `resume` was committed to this pause park; the caller wakes it.
+        case woke(ParkRecord)
+        /// The run hadn't reached its boundary; the pause request is gone.
+        case cleared
+        /// The pause already has its `resume`, and its wake is under way.
+        case alreadyResumed
+        /// A retry under the request id of an accepted resume.
+        case replayed
+        case notPaused
+        case notInFlight
+        /// The request id was taken by a pause.
+        case requestIdReused
+    }
+
+    /// Resumes the run in one step: commits `resume` to its pause park or, with `clearingRequest`, clears a pause it
+    /// hasn't reached. Either the boundary stores the park first and this commits to it, or this clears the request
+    /// first and the boundary finds none; a resume is never lost between the two.
+    func resumePause(
+        conversationID: UUID,
+        runID: UUID,
+        requestId: String?,
+        principal: String?,
+        clearingRequest: Bool
+    ) -> ResumeOutcome {
+        var record = loadRecord(conversationID)
+        guard var inFlight = record.inFlight, inFlight.runId == runID else { return .notInFlight }
+        if let requestId, let prior = inFlight.controlRequest(requestId, principal: principal) {
+            return prior.action == .resume ? .replayed : .requestIdReused
+        }
+        let key = ParkRecord.resumeSignalKey
+        let outcome: ResumeOutcome
+        if let park = record.parks.first(where: { $0.runId == runID && $0.kind == .pause }) {
+            if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
+                return stored.valueJSON == nil ? .notPaused : .alreadyResumed
+            }
+            record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: "{}", at: now(), requestId: requestId))
+            outcome = .woke(park)
+        } else if clearingRequest, inFlight.pauseRequested != nil {
+            inFlight.pauseRequested = nil
+            outcome = .cleared
+        } else {
+            return .notPaused
+        }
+        if let requestId {
+            inFlight.controlRequests = (inFlight.controlRequests ?? []) + [RunControlRequestRecord(action: .resume, requestId: requestId, principal: principal)]
+        }
+        record.inFlight = inFlight
+        saveRecord(record)
+        return outcome
+    }
+
+    /// Takes the pause park stored at `parkedAt`, so an expiry acts only on the pause it was armed for. `false` when
+    /// that pause already woke.
+    func claimPausePark(conversationID: UUID, runID: UUID, parkedAt: Date) -> Bool {
+        guard loadRecord(conversationID).parks.contains(where: { $0.runId == runID && $0.kind == .pause && $0.isParked(at: parkedAt) })
+        else { return false }
+        return !removeParks(conversationID: conversationID, runID: runID, kind: .pause).isEmpty
+    }
+
+    /// Clears a pause the run hasn't reached yet. `false` when none was pending.
+    func clearPauseRequest(conversationID: UUID, runID: UUID) -> Bool {
+        var record = loadRecord(conversationID)
+        guard record.inFlight?.runId == runID, record.inFlight?.pauseRequested != nil else { return false }
+        record.inFlight?.pauseRequested = nil
+        saveRecord(record)
+        return true
+    }
+
+    /// Takes the pause request and stores the pause park in one step, so a resume finds one or the other. `false`
+    /// when the request was cleared first. The `resume` key opens afresh for this pause.
+    func beginPause(conversationID: UUID, park: ParkRecord) -> Bool {
+        var record = loadRecord(conversationID)
+        guard record.inFlight?.runId == park.runId, record.inFlight?.pauseRequested != nil else { return false }
+        record.inFlight?.pauseRequested = nil
+        record.signals.removeAll { $0.runId == park.runId && park.wake.signals.contains($0.key) }
+        record.parks.append(park)
+        saveRecord(record)
+        return true
     }
 
     /// Puts back a park a wake claimed but couldn't use: its keys that closed when it was claimed take signals again.

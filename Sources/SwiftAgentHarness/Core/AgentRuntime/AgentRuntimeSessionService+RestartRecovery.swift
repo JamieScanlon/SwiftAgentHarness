@@ -265,6 +265,7 @@ extension AgentRuntimeSessionService {
     ) async {
         await cancelParkedApprovals(conversationID: conversationID, runID: runID)
         await cancelParkedTools(conversationID: conversationID, runID: runID, reason: .cancelled)
+        let reason = takeCancellationReason(runID: runID) ?? "user_cancelled"
         await closeWithoutRuntime(
             runID: runID,
             conversationID: conversationID,
@@ -272,8 +273,8 @@ extension AgentRuntimeSessionService {
             marker: RunLifecycleTranscriptMarkerPayload(
                 kind: .run_cancelled,
                 runId: runID,
-                reason: "user_cancelled",
-                terminalReason: ConversationRunTerminalReason(category: .externalCancellation, detail: "user_cancelled")
+                reason: reason,
+                terminalReason: ConversationRunTerminalReason(category: .externalCancellation, detail: reason)
             ),
             queue: .runEnded(.cancelled(canceller: canceller?.principal, pending: pending))
         )

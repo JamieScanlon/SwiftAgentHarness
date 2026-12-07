@@ -289,6 +289,12 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
     ) async throws -> [UUID]
     /// Delivers a signal to a parked call of the run.
     func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
+    /// Asks the run to park at its next steering boundary. Throws ``RunControlError``.
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    /// Resumes a paused run. Throws ``RunControlError``.
+    func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    /// The in-flight run's deferred recovery and parks, for the conversation's state.
+    func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot
 }
 
 extension APILayerChatRuntimeManaging {
@@ -296,6 +302,23 @@ extension APILayerChatRuntimeManaging {
     public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
         _ = (conversationID, runID, key, value, sender, requestId)
         return .notFound
+    }
+
+    /// Default for runtimes without parked runs or restart recovery.
+    public func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        _ = conversationID
+        return .empty
+    }
+
+    /// Default for runtimes without parked runs: nothing is in flight to pause.
+    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        _ = (conversationID, runID, until, requester, requestId)
+        throw RunControlError.runNotInFlight
+    }
+
+    public func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        _ = (conversationID, runID, requester, requestId)
+        throw RunControlError.runNotInFlight
     }
 
     /// Default for runtimes without input admission: every input starts a run or is refused with `RunInProgress`.

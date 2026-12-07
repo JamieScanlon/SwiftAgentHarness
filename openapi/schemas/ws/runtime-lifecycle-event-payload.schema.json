@@ -34,7 +34,10 @@
         "input.received",
         "input.withdrawn",
         "input.converted",
-        "input.held"
+        "input.held",
+        "run.recovered",
+        "run.parked",
+        "run.woken"
       ]
     },
     "conversationID": {
@@ -271,6 +274,29 @@
       "type": "string",
       "enum": ["skipped"],
       "description": "`skipped` on a `tool.callCompleted` for a call a pending steer skipped; absent otherwise."
+    },
+    "recoveryAction": {
+      "type": "string",
+      "enum": ["continued", "refused", "manual", "trigger-policy", "scope-changed", "restart-limit"],
+      "description": "`run.recovered`: what restart recovery did with the interrupted run. `reason` says why."
+    },
+    "continuedRunID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "`run.recovered` with `recoveryAction: continued`: the run that continues the interrupted one."
+    },
+    "park": {
+      "type": "object",
+      "description": "`run.parked`: what the run waits on. `run.woken` carries the wake `reason` (`signal`, `until`, `children`, `deadline`, `superseded`, `cancelled`) instead.",
+      "required": ["kind", "toolCallIds", "signals", "deadline"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["approval", "tool", "pause"] },
+        "toolCallIds": { "type": "array", "items": { "type": "string" }, "description": "The parked calls; empty for a pause." },
+        "signals": { "type": "array", "items": { "type": "string" }, "description": "Signal keys that wake it." },
+        "until": { "type": "string", "format": "date-time", "description": "When a timer wakes it, if one does." },
+        "deadline": { "type": "string", "format": "date-time", "description": "When the wait ends whatever happens." }
+      },
+      "additionalProperties": false
     },
     "updatedAt": {
       "type": "string",

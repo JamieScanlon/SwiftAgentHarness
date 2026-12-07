@@ -190,6 +190,10 @@ struct RestartRecoveryTests {
         #expect(record.deferral?.reason == "directory_down")
         let conversation = try #require(await second.runtime.modelConversation(id: conversationID))
         #expect(conversation.resourceRunStatus == .recovering)
+        let recovery = try #require(await second.runtime.runControlSnapshotForAPI(conversationID: conversationID).recovery)
+        #expect(recovery.status == .deferred)
+        #expect(recovery.reason == "directory_down")
+        #expect(recovery.nextAttemptAt == record.deferral?.nextAttemptAt)
         let queued = try await second.append("new message", conversationID: conversationID, from: bob)
         #expect(queued.response.disposition == "followup")
 
@@ -199,6 +203,7 @@ struct RestartRecoveryTests {
         let orphaned = try #require(await second.transcriptMarkers(conversationID).first { $0.customType == "run_orphaned" })
         #expect(orphaned.recovery?.action == .continued)
         #expect(await second.llm.answeredUserTexts.first == "work on it")
+        #expect(await second.runtime.runControlSnapshotForAPI(conversationID: conversationID).recovery == nil)
     }
 
     @Test("a run whose cancel was accepted before the crash is closed as cancelled, never continued")

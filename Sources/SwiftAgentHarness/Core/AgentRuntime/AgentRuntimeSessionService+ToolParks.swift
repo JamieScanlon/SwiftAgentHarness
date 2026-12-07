@@ -210,7 +210,7 @@ extension AgentRuntimeSessionService {
         await deps.inputAdmission.addPark(conversationID: conversationID, park: record)
         await setResourceRunStatus(.parked, conversationID: conversationID)
         await publishRuntimeLifecycleEventIfBound(
-            RuntimeLifecycleEventPayload(name: .runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID)
+            RuntimeLifecycleEventPayload(name: .runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID, park: ParkSummary(record))
         )
         armToolParkTimers(record, conversationID: conversationID)
         return record
@@ -240,14 +240,14 @@ extension AgentRuntimeSessionService {
             guard await self.deps.inputAdmission.parks(conversationID: conversationID).contains(where: {
                 $0.runId == park.runId && $0.toolCallIds.contains(toolCallID) && $0.parkedAt == park.parkedAt
             }) else { return }
-            await self.wakeToolPark(conversationID: conversationID, runID: park.runId, toolCallID: toolCallID, event: ParkWakeEvent(reason: reason))
+            await self.wakePark(conversationID: conversationID, runID: park.runId, toolCallID: toolCallID, event: ParkWakeEvent(reason: reason))
         }
     }
 
-    /// Wakes a parked tool call wherever it waits: the in-process wait if this process holds its runtime, otherwise
-    /// a wake admitted like a continuation.
-    func wakeToolPark(conversationID: UUID, runID: UUID, toolCallID: String, event: ParkWakeEvent) async {
-        if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID), event) { return }
+    /// Wakes a parked call (or, for a `nil` call, the run's pause) wherever it waits: the in-process wait if this
+    /// process holds its runtime, otherwise a wake admitted like a continuation.
+    func wakePark(conversationID: UUID, runID: UUID, toolCallID: String?, event: ParkWakeEvent) async {
+        if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID ?? ParkRecord.pauseWaitKey), event) { return }
         await deps.restartRecovery.startupFinished.wait()
         await wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: event.reason)
     }
@@ -281,7 +281,7 @@ extension AgentRuntimeSessionService {
         for key in park.wake.signals {
             if await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key)?.valueJSON != nil {
                 Task.detached { [weak self] in
-                    await self?.wakeToolPark(
+                    await self?.wakePark(
                         conversationID: conversationID,
                         runID: park.runId,
                         toolCallID: toolCallID,
@@ -306,6 +306,15 @@ extension AgentRuntimeSessionService {
         requestId: String? = nil
     ) async -> SignalDeliveryResult {
         let admission = deps.inputAdmission
+        if key == ParkRecord.resumeSignalKey,
+           await admission.parks(conversationID: conversationID).contains(where: { $0.runId == runID && $0.kind == .pause }) {
+            // A pause's `resume` takes the same rule as pause and resume themselves: cancel authority.
+            guard case .submitter(let submitter) = sender,
+                  let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
+                  Self.hasCancelAuthority(submitter, over: inFlight)
+            else { return .forbidden }
+            return await deliverResume(conversationID: conversationID, runID: runID, requestId: requestId, principal: submitter.principal)
+        }
         guard let park = await admission.parks(conversationID: conversationID).first(where: {
             $0.runId == runID && $0.kind == .tool && $0.wake.signals.contains(key)
         }) else {
@@ -333,7 +342,7 @@ extension AgentRuntimeSessionService {
         let event = ParkWakeEvent(reason: .signal, signal: ToolParkSignal(key: key, value: value))
         if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID), event) { return .delivered }
         Task.detached { [weak self] in
-            await self?.wakeToolPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
+            await self?.wakePark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
         }
         return .delivered
     }
@@ -397,7 +406,7 @@ extension AgentRuntimeSessionService {
             guard let toolCallID = park.toolCallIds.first else { continue }
             let runID = park.runId
             Task.detached { [weak self] in
-                await self?.wakeToolPark(
+                await self?.wakePark(
                     conversationID: conversationID,
                     runID: runID,
                     toolCallID: toolCallID,

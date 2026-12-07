@@ -20,6 +20,10 @@ struct InputAdmissionSteeringPort: RuntimeSteeringPort {
     func pinPendingSteers(conversationID: UUID, runID: UUID) async -> UUID? {
         await runtime.deps.inputAdmission.pinPendingSteers(conversationID: conversationID, runID: runID)
     }
+
+    func parkIfPauseRequested(conversationID: UUID, runID: UUID) async throws -> PauseBoundaryOutcome {
+        try await runtime.parkForPauseIfRequested(conversationID: conversationID, runID: runID)
+    }
 }
 
 extension AgentRuntimeSessionService {

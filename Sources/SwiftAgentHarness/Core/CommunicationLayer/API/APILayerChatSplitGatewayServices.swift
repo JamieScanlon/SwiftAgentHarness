@@ -429,6 +429,18 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
         await backend.apiSignalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
     }
 
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        try await backend.apiPauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
+    }
+
+    func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        try await backend.apiResumeRun(conversationID: conversationID, runID: runID, requester: requester, requestId: requestId)
+    }
+
+    func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        await backend.apiRunControlSnapshot(conversationID: conversationID)
+    }
+
     func apiSetOrchestrationStateTopicRefreshHandler(
         _ handler: @escaping @Sendable (UUID, ConversationOrchestrationState) async -> Void
     ) async {

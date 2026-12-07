@@ -16,6 +16,10 @@ private actor InputRouteRecorder {
     func recordCancel(_ canceller: InputSubmitter?, _ pending: CancelPendingInputs) { cancels.append((canceller, pending)) }
     func recordWithdraw(_ requester: InputSubmitter) { withdrawRequesters.append(requester) }
     func recordSignal(_ runID: UUID, _ key: String, _ value: JSON, _ sender: SignalSender) { signals.append((runID, key, value, sender)) }
+    var runControls: [(action: String, runID: UUID, until: Date?, requestID: String?)] = []
+    func recordRunControl(_ action: String, _ runID: UUID, _ until: Date?, _ requestID: String?) {
+        runControls.append((action, runID, until, requestID))
+    }
 }
 
 /// Answers `appendInput` with a scripted outcome or error and records what the route sent.
@@ -26,18 +30,21 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
     let withdrawError: InputAdmissionError?
     let returnedOnCancel: [UUID]
     let signalResult: SignalDeliveryResult
+    let runControlError: RunControlError?
 
     init(
         pending: [PendingInput] = [],
         withdrawError: InputAdmissionError? = nil,
         returnedOnCancel: [UUID] = [],
         signalResult: SignalDeliveryResult = .notFound,
+        runControlError: RunControlError? = nil,
         appendResult: @escaping @Sendable (AppendInputCommand) throws -> AppendInputOutcome
     ) {
         self.pending = pending
         self.withdrawError = withdrawError
         self.returnedOnCancel = returnedOnCancel
         self.signalResult = signalResult
+        self.runControlError = runControlError
         self.appendResult = appendResult
     }
 
@@ -104,6 +111,20 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         _ = (conversationID, requestId)
         await recorder.recordSignal(runID, key, value, sender)
         return signalResult
+    }
+
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        _ = (conversationID, requester)
+        await recorder.recordRunControl("pause", runID, until, requestId)
+        if let runControlError { throw runControlError }
+        return .pauseRequested
+    }
+
+    func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        _ = (conversationID, requester)
+        await recorder.recordRunControl("resume", runID, nil, requestId)
+        if let runControlError { throw runControlError }
+        return .running
     }
 }
 
@@ -440,5 +461,86 @@ struct APILayerInputAdmissionRouteTests {
                 })
             }
         }
+    }
+
+    @Test("POST /pause asks for the pause (202) with until in milliseconds; POST /resume answers 200 running")
+    func pauseAndResumeRoutes() async throws {
+        let conversationID = UUID()
+        let runID = UUID()
+        let runtime = InputRouteRuntimeStub { _ in throw InputAdmissionError.runNotInFlight }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, currentRunID: runID, runtime: runtime) { app in
+            try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/pause", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(string: #"{"runId":"\#(runID.uuidString)","until":1800000000000,"requestId":"pause-1"}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .accepted)
+                let body = try InputRouteSupport.json(res)
+                #expect(body["state"] as? String == "pause-requested")
+                #expect(body["runId"] as? String == runID.uuidString)
+            })
+            try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/resume", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.headers.replaceOrAdd(name: "Idempotency-Key", value: "resume-1")
+                req.body = .init(string: #"{"runId":"\#(runID.uuidString)"}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .ok)
+                #expect(try InputRouteSupport.json(res)["state"] as? String == "running")
+            })
+        }
+        let controls = await runtime.recorder.runControls
+        #expect(controls.map(\.action) == ["pause", "resume"])
+        #expect(controls.first?.until == Date(timeIntervalSince1970: 1_800_000_000))
+        #expect(controls.first?.requestID == "pause-1")
+        #expect(controls.last?.requestID == "resume-1")
+    }
+
+    @Test("pause and resume map their refusals to 409 codes, 400, 403, 422 and 503 with Retry-After")
+    func runControlRefusals() async throws {
+        let conversationID = UUID()
+        let runID = UUID()
+        for (error, status, code) in [
+            (RunControlError.runNotInFlight, HTTPStatus.conflict, "run_not_in_flight" as String?),
+            (.runParked, .conflict, "run_parked"),
+            (.runNotPaused, .conflict, "run_not_paused"),
+            (.forbidden, .forbidden, nil),
+            (.invalidUntil, .badRequest, nil),
+            (.requestIdReused, .unprocessableEntity, "idempotency_key_reused"),
+            (.shuttingDown(retryAfterSeconds: 5), .serviceUnavailable, nil),
+        ] {
+            for path in ["pause", "resume"] {
+                let runtime = InputRouteRuntimeStub(runControlError: error) { _ in throw InputAdmissionError.runNotInFlight }
+                try await InputRouteSupport.withRoutes(conversationID: conversationID, currentRunID: runID, runtime: runtime) { app in
+                    try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/\(path)", beforeRequest: { req in
+                        req.headers.contentType = .json
+                        req.body = .init(string: #"{"runId":"\#(runID.uuidString)"}"#)
+                    }, afterResponse: { res async throws in
+                        #expect(res.status == status, "\(path) \(error)")
+                        if let code {
+                            #expect(try InputRouteSupport.json(res)["code"] as? String == code)
+                        }
+                        if case .shuttingDown = error {
+                            #expect(res.headers.first(name: .retryAfter) == "5")
+                        }
+                    })
+                }
+            }
+        }
+    }
+
+    @Test("a pause whose If-Match names another run is refused with 412")
+    func pausePrecondition() async throws {
+        let conversationID = UUID()
+        let runID = UUID()
+        let runtime = InputRouteRuntimeStub { _ in throw InputAdmissionError.runNotInFlight }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, currentRunID: runID, runtime: runtime) { app in
+            try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/pause", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.headers.replaceOrAdd(name: .ifMatch, value: "\"run-\(UUID().uuidString)\"")
+                req.body = .init(string: #"{"runId":"\#(runID.uuidString)"}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .preconditionFailed)
+            })
+        }
+        #expect(await runtime.recorder.runControls.isEmpty)
     }
 }

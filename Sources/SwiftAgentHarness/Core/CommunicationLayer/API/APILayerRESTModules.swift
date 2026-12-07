@@ -1672,6 +1672,63 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             }
         }
 
+        conversationsPath.post(":id", "pause") { req async -> Response in
+            let uuid: UUID
+            switch await APIRunControlHTTP.target(req, path: "pause", dependencies: dependencies) {
+            case .success(let id): uuid = id
+            case .failure(let refusal): return refusal.response
+            }
+            let body: PauseRunRequest
+            let requestID: String?
+            do {
+                body = try req.content.decode(PauseRunRequest.self)
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            do {
+                let state = try await dependencies.runtime.apiPauseRun(
+                    conversationID: uuid,
+                    runID: body.runId,
+                    until: body.until,
+                    requester: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                    requestId: requestID
+                )
+                await dependencies.notifyConversationStateChanged(uuid)
+                return APIRunControlHTTP.json(.accepted, RunControlResponse(runId: body.runId, state: state))
+            } catch {
+                return APIRunControlHTTP.errorResponse(error, runID: body.runId, dependencies: dependencies)
+            }
+        }
+
+        conversationsPath.post(":id", "resume") { req async -> Response in
+            let uuid: UUID
+            switch await APIRunControlHTTP.target(req, path: "resume", dependencies: dependencies) {
+            case .success(let id): uuid = id
+            case .failure(let refusal): return refusal.response
+            }
+            let body: ResumeRunRequest
+            let requestID: String?
+            do {
+                body = try req.content.decode(ResumeRunRequest.self)
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            do {
+                let state = try await dependencies.runtime.apiResumeRun(
+                    conversationID: uuid,
+                    runID: body.runId,
+                    requester: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                    requestId: requestID
+                )
+                await dependencies.notifyConversationStateChanged(uuid)
+                return APIRunControlHTTP.json(.ok, RunControlResponse(runId: body.runId, state: state))
+            } catch {
+                return APIRunControlHTTP.errorResponse(error, runID: body.runId, dependencies: dependencies)
+            }
+        }
+
         // Canonical cancel route: explicit run id body with deterministic conflict semantics.
         conversationsPath.post(":id", "cancel") { req async -> Response in
             guard let uuid = Self.parseConversationID(req) else {
@@ -3126,5 +3183,70 @@ private extension JSONEncoder {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         return encoder
+    }
+}
+
+/// A response a run-control route returns instead of acting.
+struct RunControlRouteRefusal: Error {
+    let response: Response
+    init(_ response: Response) { self.response = response }
+}
+
+/// Shared HTTP handling of the pause and resume routes.
+enum APIRunControlHTTP {
+    static func json(_ status: HTTPStatus, _ payload: some Encodable, headers extra: HTTPHeaders = HTTPHeaders()) -> Response {
+        guard let data = try? JSONEncoder().encode(payload) else { return Response(status: .internalServerError) }
+        var headers = extra
+        headers.replaceOrAdd(name: .contentType, value: "application/json")
+        return Response(status: status, headers: headers, body: .init(data: data))
+    }
+
+    static func errorResponse(_ error: any Error, runID: UUID, dependencies: APILayerRouteDependencies) -> Response {
+        switch error {
+        case RunControlError.runNotInFlight:
+            return json(.conflict, RunControlConflictBody(code: .runNotInFlight, runId: runID))
+        case RunControlError.runParked:
+            return json(.conflict, RunControlConflictBody(code: .runParked, runId: runID))
+        case RunControlError.runNotPaused:
+            return json(.conflict, RunControlConflictBody(code: .runNotPaused, runId: runID))
+        case RunControlError.forbidden:
+            return Response(status: .forbidden)
+        case RunControlError.invalidUntil:
+            return Response(status: .badRequest)
+        case RunControlError.requestIdReused:
+            return json(.unprocessableEntity, RunControlConflictBody(code: .idempotencyKeyReused, runId: runID))
+        case RunControlError.shuttingDown(let retryAfterSeconds):
+            var headers = HTTPHeaders()
+            headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
+            return Response(status: .serviceUnavailable, headers: headers)
+        case ConversationServiceError.conversationNotFound:
+            return Response(status: .notFound)
+        default:
+            dependencies.logger.error("run control failed: \(error)")
+            return Response(status: .internalServerError)
+        }
+    }
+
+    /// The conversation, after tenancy and the `If-Match: "run-<runId>"` precondition; or the response refusing it.
+    static func target(_ req: Request, path: String, dependencies: APILayerRouteDependencies) async -> Result<UUID, RunControlRouteRefusal> {
+        guard let uuid = req.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
+            return .failure(RunControlRouteRefusal(Response(status: .badRequest)))
+        }
+        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+            return .failure(RunControlRouteRefusal(forbidden))
+        }
+        guard let conversation = await dependencies.conversation.apiGetConversation(id: uuid) else {
+            return .failure(RunControlRouteRefusal(Response(status: .notFound)))
+        }
+        let currentRunETag = APILayer.runETag(runID: conversation.currentRunID)
+        if let ifMatch = APILayer.ifMatchHeader(from: req.headers),
+           !APILayer.ifMatchSatisfied(currentETag: currentRunETag, headerValue: ifMatch) {
+            return .failure(RunControlRouteRefusal(APILayer.preconditionFailedResponse(
+                currentETag: currentRunETag,
+                yourVersion: ifMatch,
+                resourceUrl: "/api/conversations/\(uuid.uuidString)/\(path)"
+            )))
+        }
+        return .success(uuid)
     }
 }

@@ -163,6 +163,10 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
     /// Provenance a restart continuation runs under.
     public var turnProvenance: PendingInputTurnProvenance?
     public var cancelling: Cancelling?
+    /// A pause accepted for the run; it parks at its next steering boundary.
+    public var pauseRequested: PauseRequest?
+    /// Pauses and resumes accepted under a request id, kept while the run is in flight so a retry gets the same answer.
+    public var controlRequests: [RunControlRequestRecord]?
 
     public init(
         runId: UUID,
@@ -178,7 +182,9 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
         deferral: RecoveryDeferral? = nil,
         runOptions: PendingInputRunOptions? = nil,
         turnProvenance: PendingInputTurnProvenance? = nil,
-        cancelling: Cancelling? = nil
+        cancelling: Cancelling? = nil,
+        pauseRequested: PauseRequest? = nil,
+        controlRequests: [RunControlRequestRecord]? = nil
     ) {
         self.runId = runId
         self.inputId = inputId
@@ -194,6 +200,46 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
         self.runOptions = runOptions
         self.turnProvenance = turnProvenance
         self.cancelling = cancelling
+        self.pauseRequested = pauseRequested
+        self.controlRequests = controlRequests
+    }
+
+    /// The pause or resume `principal` sent under `requestId`, if any.
+    func controlRequest(_ requestId: String, principal: String?) -> RunControlRequestRecord? {
+        controlRequests?.first { $0.requestId == requestId && $0.principal == principal }
+    }
+}
+
+/// A pause or resume accepted under a request id.
+public struct RunControlRequestRecord: Codable, Sendable, Equatable {
+    public enum Action: String, Codable, Sendable, Equatable {
+        case pause
+        case resume
+    }
+
+    public var action: Action
+    public var requestId: String
+    /// The principal that sent it; request ids are scoped to their sender.
+    public var principal: String?
+
+    public init(action: Action, requestId: String, principal: String?) {
+        self.action = action
+        self.requestId = requestId
+        self.principal = principal
+    }
+}
+
+/// `pauseRun` accepted: the run parks at its next steering boundary, until a resume or `until`.
+public struct PauseRequest: Codable, Sendable, Equatable {
+    public var at: Date
+    public var until: Date?
+    /// The principal that asked.
+    public var by: String?
+
+    public init(at: Date, until: Date? = nil, by: String? = nil) {
+        self.at = at
+        self.until = until
+        self.by = by
     }
 }
 
@@ -210,6 +256,41 @@ public struct RecoveryDeferral: Codable, Sendable, Equatable {
         self.nextAttemptAt = nextAttemptAt
         self.attempts = attempts
     }
+}
+
+/// Restart recovery of the conversation's in-flight run while it waits, as the conversation's state shows it.
+public struct ConversationRecoveryState: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable, Equatable {
+        /// The requester's authority couldn't be checked yet; recovery tries again at `nextAttemptAt`.
+        case deferred
+    }
+
+    public var status: Status
+    public var reason: String
+    public var nextAttemptAt: Date
+
+    public init(status: Status, reason: String, nextAttemptAt: Date) {
+        self.status = status
+        self.reason = reason
+        self.nextAttemptAt = nextAttemptAt
+    }
+
+    init(_ deferral: RecoveryDeferral) {
+        self.init(status: .deferred, reason: deferral.reason, nextAttemptAt: deferral.nextAttemptAt)
+    }
+}
+
+/// The in-flight run's durable waits: a recovery that is waiting, and the parks it holds.
+public struct RunControlSnapshot: Sendable, Equatable {
+    public var recovery: ConversationRecoveryState?
+    public var parks: [ParkSummary]
+
+    public init(recovery: ConversationRecoveryState? = nil, parks: [ParkSummary] = []) {
+        self.recovery = recovery
+        self.parks = parks
+    }
+
+    public static let empty = RunControlSnapshot()
 }
 
 /// What restart recovery did with an interrupted run.

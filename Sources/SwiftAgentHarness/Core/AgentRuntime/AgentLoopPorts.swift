@@ -225,6 +225,12 @@ protocol RuntimeSteeringPort: Sendable {
     func hasPendingSteer(conversationID: UUID, runID: UUID) async -> Bool
     /// Commits the pending steers to delivery so they can no longer be withdrawn; returns the earliest one's id.
     func pinPendingSteers(conversationID: UUID, runID: UUID) async -> UUID?
+    /// At a boundary: parks the run if a pause was requested, and returns once it resumed (or was refused).
+    func parkIfPauseRequested(conversationID: UUID, runID: UUID) async throws -> PauseBoundaryOutcome
+}
+
+extension RuntimeSteeringPort {
+    func parkIfPauseRequested(conversationID: UUID, runID: UUID) async throws -> PauseBoundaryOutcome { .carryOn }
 }
 
 protocol RuntimeMemoryPort: Sendable {

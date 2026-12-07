@@ -93,6 +93,12 @@ struct TurnLoop {
         }
         for iteration in 1...maxIterations {
             try Task.checkCancellation()
+            // A requested pause parks the run at the top of the iteration, before anything below reads the
+            // conversation, tools or policy, so a run resumed hours later works from what is current then.
+            if let runID, let steering = ports.steering,
+               case .failed(let detail) = try await steering.parkIfPauseRequested(conversationID: conversationID, runID: runID) {
+                return ConversationRunTerminalReason(category: .failure, detail: detail)
+            }
             guard let conv = await ports.conversation.conversation(id: conversationID) else {
                 return ConversationRunTerminalReason(category: .naturalStop, detail: "conversation_not_found")
             }
@@ -145,14 +151,16 @@ struct TurnLoop {
             }
 
             // Run start, and after each tool batch: pending steers enter the run before the model is called again.
-            if let runID, let steering = ports.steering,
-               try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: false) > 0 {
-                hasTranscriptDeltaAcrossRun = true
-                // New input is progress, not a stall, and replaces any recovery posture.
-                iterState = .neutral
-                toolChoice = .auto
-                temperatureOverride = nil
-                ephemeralTail = []
+            if let runID, let steering = ports.steering {
+                let delivered = try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: false)
+                if delivered > 0 {
+                    hasTranscriptDeltaAcrossRun = true
+                    // New input is progress, not a stall, and replaces any recovery posture.
+                    iterState = .neutral
+                    toolChoice = .auto
+                    temperatureOverride = nil
+                    ephemeralTail = []
+                }
             }
 
             var messages: [Message]
