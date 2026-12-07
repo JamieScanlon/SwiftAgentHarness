@@ -20,6 +20,8 @@ struct InputAdmissionRequest: Sendable {
     var startTraits: InputAdmissionRunTraits
     /// A run the runtime reports as streaming that admission has not registered (started by another path).
     var unregisteredActiveRunID: UUID?
+    /// Inbound guardrails already passed this content. Only screened input may queue.
+    var inboundScreened: Bool = false
 }
 
 /// What admission resolves once, when a run opens.
@@ -37,6 +39,8 @@ enum InputAdmissionDecision: Sendable, Equatable {
     case queued(PendingInput, position: Int, startDrain: Bool)
     /// A repeat of an earlier request with the same idempotency key and body.
     case replay(AppendInputResponseBody)
+    /// The input would queue but has not been screened. Nothing changed; screen it and admit again.
+    case needsScreening
 }
 
 /// Queue transitions published on `conversation/{id}/events`.
@@ -226,6 +230,7 @@ actor InputAdmissionCoordinator {
             }
             // Held or still-waiting inputs drain first; the new input queues behind them whatever it asked for.
             try checkCapacity(record: record, policy: request.policy)
+            guard request.inboundScreened else { return .needsScreening }
             let released = releaseHeldAsFollowups(record: &record)
             let input = makePendingInput(request: request, delivery: .followup, targetRunID: nil)
             record.inputs.append(input)
@@ -259,6 +264,7 @@ actor InputAdmissionCoordinator {
         }
 
         try checkCapacity(record: record, policy: request.policy)
+        guard request.inboundScreened else { return .needsScreening }
         let input = makePendingInput(
             request: request,
             delivery: delivery,
@@ -339,6 +345,14 @@ actor InputAdmissionCoordinator {
         record.inputs.removeAll { takenIDs.contains($0.inputId) }
         saveRecord(record)
         return steers
+    }
+
+    /// Puts steers whose delivery failed back at the front of the queue, in their original order.
+    func restoreUndeliveredSteers(conversationID: UUID, _ steers: [PendingInput]) {
+        guard !steers.isEmpty else { return }
+        var record = loadRecord(conversationID)
+        record.inputs.insert(contentsOf: steers, at: 0)
+        saveRecord(record)
     }
 
     func hasPendingSteer(conversationID: UUID, runID: UUID) -> Bool {

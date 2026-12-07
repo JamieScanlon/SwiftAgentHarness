@@ -140,6 +140,10 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
     public let openedBy: ConversationRunOpenedBy
     /// When `openedBy` is `continue`: the run it resumed.
     public let continuesRunId: UUID?
+    /// Input messages delivered into this run as steers.
+    public let steeredInputCount: Int
+    /// Tool calls closed with a synthetic `skipped` result.
+    public let skippedToolCallCount: Int
 
     public init(
         id: UUID,
@@ -158,10 +162,14 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
         costRollup: ConversationRunCostRollup? = nil,
         projectionDetail: ConversationRunProjectionDetail? = nil,
         openedBy: ConversationRunOpenedBy = .input,
-        continuesRunId: UUID? = nil
+        continuesRunId: UUID? = nil,
+        steeredInputCount: Int = 0,
+        skippedToolCallCount: Int = 0
     ) {
         self.openedBy = openedBy
         self.continuesRunId = continuesRunId
+        self.steeredInputCount = max(0, steeredInputCount)
+        self.skippedToolCallCount = max(0, skippedToolCallCount)
         self.id = id
         self.conversationID = conversationID
         self.startedAt = startedAt
@@ -182,7 +190,7 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, conversationID, startedAt, endedAt, outcome, iterationCount, toolCallCount, firstMessageId, lastMessageId
         case cancellationReason, errorDetails, terminalReason, tokenRollup, costRollup, projectionDetail
-        case openedBy, continuesRunId
+        case openedBy, continuesRunId, steeredInputCount, skippedToolCallCount
     }
 
     public init(from decoder: any Decoder) throws {
@@ -204,7 +212,9 @@ public struct ConversationRunInfo: Codable, Sendable, Equatable {
             costRollup: try c.decodeIfPresent(ConversationRunCostRollup.self, forKey: .costRollup),
             projectionDetail: try c.decodeIfPresent(ConversationRunProjectionDetail.self, forKey: .projectionDetail),
             openedBy: try c.decodeIfPresent(ConversationRunOpenedBy.self, forKey: .openedBy) ?? .input,
-            continuesRunId: try c.decodeIfPresent(UUID.self, forKey: .continuesRunId)
+            continuesRunId: try c.decodeIfPresent(UUID.self, forKey: .continuesRunId),
+            steeredInputCount: try c.decodeIfPresent(Int.self, forKey: .steeredInputCount) ?? 0,
+            skippedToolCallCount: try c.decodeIfPresent(Int.self, forKey: .skippedToolCallCount) ?? 0
         )
     }
 }

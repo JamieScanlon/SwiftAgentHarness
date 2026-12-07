@@ -16,6 +16,7 @@ actor RuntimeTurnStreamTransportAdapter {
 
     func consume(_ event: RuntimeLifecycleEventPayload) async {
         if event.name == .toolCallCompleted,
+           event.outcome == nil,
            let toolName = event.toolName?.trimmingCharacters(in: .whitespacesAndNewlines),
            !toolName.isEmpty {
             completedToolNames.append(toolName)

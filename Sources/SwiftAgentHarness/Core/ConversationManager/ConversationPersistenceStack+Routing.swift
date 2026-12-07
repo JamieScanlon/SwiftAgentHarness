@@ -16,7 +16,8 @@ extension ConversationPersistenceStack {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) throws -> Message {
         try saveMessage(
             message,
@@ -24,7 +25,8 @@ extension ConversationPersistenceStack {
             resourceManager: resourceManager,
             logger: logger,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 

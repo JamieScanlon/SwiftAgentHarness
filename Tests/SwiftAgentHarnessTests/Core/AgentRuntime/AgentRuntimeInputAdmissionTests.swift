@@ -12,6 +12,8 @@ struct AdmissionScriptedFailure: Error {}
 actor AdmissionScriptedLLM: LLMProtocol {
     private var released = false
     private var healed = false
+    /// True while a `hold` turn is waiting inside the model call.
+    private(set) var isHolding = false
     private(set) var answeredUserTexts: [String] = []
 
     nonisolated var currentState: LLMRuntimeState { .idle(.ready) }
@@ -28,6 +30,8 @@ actor AdmissionScriptedLLM: LLMProtocol {
             return MessageOutputTestSupport.emptyTurnStopLLMResponse()
         }
         if last.content.contains("hold") {
+            isHolding = true
+            defer { isHolding = false }
             while !released {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
@@ -60,12 +64,13 @@ struct InputAdmissionHost {
     let conversationID: UUID
     let publisher: Section6ConversationEventCapture
 
-    static func make(metadata: JSON? = nil) async throws -> InputAdmissionHost {
+    static func make(metadata: JSON? = nil, guardrails: GuardrailDecisionBattery? = nil) async throws -> InputAdmissionHost {
         let llm = AdmissionScriptedLLM()
         let host = HarnessRuntimeSession(
             container: try section6Container(),
             llmFactory: ScriptedLLMFactory(llm: llm),
-            harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence()
+            harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence(),
+            decisionConsumers: DecisionConsumers(guardrails: guardrails)
         )
         let publisher = Section6ConversationEventCapture()
         await host.setConversationTopicPublisher(publisher)
@@ -148,6 +153,13 @@ struct InputAdmissionHost {
 
     func pending() async -> [PendingInput] {
         await runtime.pendingInputsForAPI(conversationID: conversationID)
+    }
+
+    /// Waits until the run is inside its held model call, past the run-start steering boundary.
+    func awaitModelCallInFlight(timeoutMS: Int = 10_000) async {
+        await waitUntil(timeoutMS: timeoutMS) {
+            await llm.isHolding
+        }
     }
 
     func awaitIdle(timeoutMS: Int = 10_000) async {
@@ -353,6 +365,111 @@ struct AgentRuntimeInputAdmissionTests {
     }
 }
 
+@Suite("Steering through the agent runtime")
+struct AgentRuntimeSteeringTests {
+    @Test("a steer sent mid-run is answered in the same run and counted on it")
+    func steerAnsweredInSameRun() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        let first = try await fixture.append("hold first")
+        let runID = try #require(first.response.runId)
+        await fixture.awaitModelCallInFlight()
+        let steer = try await fixture.append("also second", delivery: .steer)
+        #expect(steer.response.disposition == "steer")
+        #expect(steer.response.targetRunId == runID)
+
+        await fixture.llm.release()
+        await fixture.awaitIdle()
+
+        #expect(await fixture.llm.answeredUserTexts == ["hold first", "also second"])
+        #expect(await fixture.pending().isEmpty)
+        let received = await fixture.inputEvents(.inputReceived)
+        #expect(received.contains { $0.inputID == steer.response.inputId && $0.admission == .steer && $0.runID == runID })
+        let runs = await fixture.runtime.listRunsForAPI(conversationID: fixture.conversationID, filter: ConversationRunListFilter()).runs
+        #expect(runs.map(\.id) == [runID])
+        #expect(runs.first?.steeredInputCount == 1)
+        #expect(runs.first?.outcome == .completed)
+    }
+
+    @Test("a steer from another principal falls back to a followup run")
+    func foreignSteerFallsBackToFollowup() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        let first = try await fixture.append("hold first")
+        let runID = try #require(first.response.runId)
+        let foreign = try await fixture.append("from bob", from: InputAdmissionHost.submitter("bob"), delivery: .steer)
+        #expect(foreign.response.disposition == "followup")
+        await fixture.llm.release()
+        await waitUntil(timeoutMS: 10_000) {
+            await fixture.llm.answeredUserTexts.contains("from bob")
+        }
+        await fixture.awaitIdle()
+        let received = await fixture.inputEvents(.inputReceived)
+        let delivery = try #require(received.first { $0.inputID == foreign.response.inputId })
+        #expect(delivery.admission == .followup)
+        #expect(delivery.runID != runID)
+    }
+}
+
+@Suite("Inbound screening at admission")
+struct AgentRuntimeAdmissionScreeningTests {
+    /// Blocks inbound text containing `sk-live` on the `secrets` check; counts every screening call.
+    static func secretsBattery(counter: CallCounter) -> GuardrailDecisionBattery {
+        let provider = ConsumerFixtures.provider({ request in
+            var text = ""
+            if case .object(let state) = request.state, case .string(let value)? = state["text"] {
+                text = value
+            }
+            return ["secrets": .yesNo(pYes: text.contains("sk-live") ? 0.99 : 0.01)]
+        }, counter: counter)
+        return GuardrailDecisionBattery(
+            dispatcher: ConsumerFixtures.dispatcher(role: .guardrail, provider: provider),
+            configuration: GuardrailConfiguration(
+                inbound: [GuardrailCheck(id: "secrets", instructions: "Does the text contain a credential?")],
+                outbound: [],
+                policies: ["secrets": ConsumerFixtures.lowActs("secrets")]
+            )
+        )
+    }
+
+    @Test("input that would queue is refused at admission when a guardrail blocks it")
+    func blockedInputIsRefusedNotQueued() async throws {
+        let fixture = try await InputAdmissionHost.make(guardrails: Self.secretsBattery(counter: CallCounter()))
+        _ = try await fixture.append("hold first")
+        await fixture.awaitModelCallInFlight()
+
+        for delivery in [InputDelivery.followup, .steer] {
+            await #expect(throws: InputAdmissionError.inputBlocked(guardrailIDs: ["secrets"])) {
+                _ = try await fixture.append("my key is sk-live-123", delivery: delivery)
+            }
+        }
+        #expect(await fixture.pending().isEmpty)
+        #expect(await fixture.inputEvents(.inputQueued).isEmpty)
+
+        await fixture.llm.release()
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["hold first"])
+    }
+
+    @Test("a queued followup is screened once, at admission, not again at delivery")
+    func queuedInputIsScreenedOnce() async throws {
+        let counter = CallCounter()
+        let fixture = try await InputAdmissionHost.make(guardrails: Self.secretsBattery(counter: counter))
+        _ = try await fixture.append("hold first")
+        await fixture.awaitModelCallInFlight()
+        #expect(await counter.count == 1)
+
+        let followup = try await fixture.append("then second", delivery: .followup)
+        #expect(followup.response.disposition == "followup")
+        #expect(await counter.count == 2)
+
+        await fixture.llm.release()
+        await waitUntil(timeoutMS: 10_000) {
+            await fixture.llm.answeredUserTexts.contains("then second")
+        }
+        await fixture.awaitIdle()
+        #expect(await counter.count == 2)
+    }
+}
+
 @Suite("Continue through the agent runtime")
 struct AgentRuntimeContinueTests {
     @Test("continue resumes an errored run in a new linked run, then drains the held followups after it")
@@ -430,6 +547,7 @@ struct AgentRuntimeContinueTests {
     func heldSteerDeliveredAtContinuedRunStart() async throws {
         let fixture = try await InputAdmissionHost.make()
         _ = try await fixture.append("hold flaky work")
+        await fixture.awaitModelCallInFlight()
         let steer = try await fixture.append("actually use v2", delivery: .steer)
         #expect(steer.response.disposition == "steer")
         await fixture.llm.release()

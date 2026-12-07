@@ -21,7 +21,8 @@ protocol ConversationPersistenceCoordinating: AnyObject {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) throws -> Message
 
     func appendMessageJournalEntries(

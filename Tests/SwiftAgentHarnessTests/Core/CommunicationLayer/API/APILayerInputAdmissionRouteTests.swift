@@ -221,6 +221,7 @@ struct APILayerInputAdmissionRouteTests {
             (.continueForbidden, .forbidden, "ContinueForbidden"),
             (.idempotencyKeyReused, .unprocessableEntity, "IdempotencyKeyReused"),
             (.conversationNotActive(lifecycle: .archived), .conflict, "ConversationNotActive"),
+            (.inputBlocked(guardrailIDs: ["secrets"]), .unprocessableEntity, "InputBlocked"),
         ]
         for (error, status, code) in cases {
             let runtime = InputRouteRuntimeStub { _ in throw error }
@@ -237,6 +238,9 @@ struct APILayerInputAdmissionRouteTests {
                     }
                     if case .inputQueueFull = error {
                         #expect(body["maxPending"] as? Int == 20)
+                    }
+                    if case .inputBlocked = error {
+                        #expect(body["guardrailIds"] as? [String] == ["secrets"])
                     }
                 })
             }

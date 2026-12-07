@@ -153,7 +153,8 @@ public actor ConversationPersistenceDomain {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) throws -> Message {
         try stack.routingSaveMessage(
             message,
@@ -161,7 +162,8 @@ public actor ConversationPersistenceDomain {
             resourceManager: resourceManager,
             logger: logger,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 

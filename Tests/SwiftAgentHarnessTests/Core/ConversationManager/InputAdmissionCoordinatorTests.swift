@@ -31,7 +31,8 @@ enum InputAdmissionTestSupport {
         bodyDigest: String? = nil,
         policy: InputQueuePolicy = InputQueuePolicy(),
         isChannel: Bool = false,
-        traits: InputAdmissionRunTraits = .permissive
+        traits: InputAdmissionRunTraits = .permissive,
+        inboundScreened: Bool = true
     ) -> InputAdmissionRequest {
         InputAdmissionRequest(
             conversationID: conversationID,
@@ -45,7 +46,8 @@ enum InputAdmissionTestSupport {
             policy: policy,
             isChannelConversation: isChannel,
             startTraits: traits,
-            unregisteredActiveRunID: nil
+            unregisteredActiveRunID: nil,
+            inboundScreened: inboundScreened
         )
     }
 

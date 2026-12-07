@@ -18,6 +18,8 @@ extension AgentRuntimeTurnConfiguration {
             originSenderIsOwner: managerConfiguration.originSenderIsOwner,
             turnThinkingOverride: managerConfiguration.turnThinkingOverride,
             turnModelSlug: managerConfiguration.turnModelSlug,
+            turnMaxIterations: managerConfiguration.turnMaxIterations,
+            turnToolAllowlist: managerConfiguration.turnToolAllowlist,
             runLaneOrigin: managerConfiguration.runLaneOrigin
         )
     }
@@ -41,7 +43,9 @@ extension HarnessRuntimeSession.Configuration {
             originSenderIsOwner: runtimeConfiguration.originSenderIsOwner,
             turnThinkingOverride: runtimeConfiguration.turnThinkingOverride,
             turnModelSlug: runtimeConfiguration.turnModelSlug,
-            runLaneOrigin: runtimeConfiguration.runLaneOrigin
+            runLaneOrigin: runtimeConfiguration.runLaneOrigin,
+            turnMaxIterations: runtimeConfiguration.turnMaxIterations,
+            turnToolAllowlist: runtimeConfiguration.turnToolAllowlist
         )
     }
 }

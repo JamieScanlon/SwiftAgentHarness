@@ -13,6 +13,7 @@ struct InputAdmissionErrorBody: Codable, Sendable, Equatable {
     var maxPending: Int?
     var inputId: UUID?
     var lifecycle: String?
+    var guardrailIds: [String]?
 }
 
 /// `GET /conversations/{id}/inputs` entry. `content` and `idempotencyKey` are present only for the submitter or an owner.
@@ -177,6 +178,9 @@ enum APIInputAdmissionHTTP {
             status = .notFound
         case .idempotencyKeyReused:
             status = .unprocessableEntity
+        case let .inputBlocked(guardrailIDs):
+            body.guardrailIds = guardrailIDs
+            status = .unprocessableEntity
         case .invalidRequest:
             status = .badRequest
         case let .runPreconditionFailed(currentRunID):
@@ -203,6 +207,7 @@ enum APIInputAdmissionHTTP {
         case .invalidRequest(let reason): reason
         case .conversationNotActive(let lifecycle): "Conversation is \(lifecycle.rawValue)."
         case .runPreconditionFailed: "The asserted run is not the one in flight."
+        case .inputBlocked(let ids): GuardrailDecisionBattery.blockedInboundReply(ids)
         }
     }
 

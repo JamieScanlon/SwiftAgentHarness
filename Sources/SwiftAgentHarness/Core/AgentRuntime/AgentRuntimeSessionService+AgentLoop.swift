@@ -616,18 +616,7 @@ extension AgentRuntimeSessionService {
         let conversationPort = SessionRuntimeConversationPort(
             conversationFn: { [self] id in await self.runtimeConversation(id: id) },
             appendFn: { [self] (message: Message, conversationID: UUID, runID: UUID?) in
-                // TurnLoop is the sole transcript writer during a run; optimistic tail checks are intentionally skipped.
-                _ = try await self.messaging.saveMessageToCache(
-                    message,
-                    for: conversationID,
-                    expectedPreviousTailHarnessMessageID: nil,
-                    transcriptRunID: runID
-                )
-                await self.messaging.refreshProjectedConversationMessages(
-                    conversationID: conversationID,
-                    baseMessagesOverride: nil
-                )
-                await self.messaging.syncProjectionFromRegistry(conversationID: conversationID)
+                try await self.appendAgentLoopMessage(message, conversationID: conversationID, runID: runID, metadata: nil)
             },
             markerFn: { [self] (conversationID: UUID, runID: UUID?, iteration: Int) in
                 guard let runID else { return }
@@ -667,6 +656,9 @@ extension AgentRuntimeSessionService {
             },
             stopRequestedFn: { [self] conversationID in
                 await self.turnLoopStopRequested(for: conversationID)
+            },
+            appendWithMetadataFn: { [self] message, conversationID, runID, metadata in
+                try await self.appendAgentLoopMessage(message, conversationID: conversationID, runID: runID, metadata: metadata)
             }
         )
         let memoryPort = SessionRuntimeMemoryPort(
@@ -710,7 +702,8 @@ extension AgentRuntimeSessionService {
             modeRegistry: deps.modeRegistry,
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
-            skillShortlist: makeSkillShortlistPort()
+            skillShortlist: makeSkillShortlistPort(),
+            steering: InputAdmissionSteeringPort(runtime: self)
         )
     }
 

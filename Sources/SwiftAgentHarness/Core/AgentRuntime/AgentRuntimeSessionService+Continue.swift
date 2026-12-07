@@ -62,12 +62,15 @@ extension AgentRuntimeSessionService {
         let markerID = UUID()
         let interruptedResults = Self.interruptedToolResults(for: conversation.messages)
         let steerMessages = heldSteers.map { steer in
-            Message(
-                id: UUID(),
-                role: .user,
-                content: steer.content.text,
-                images: pendingInputImages(for: steer),
-                inputTrustRaw: MessageInputTrustCodec.sanitizedInputTrustRaw(steer.submitter.inputTrustRaw)
+            (
+                message: Message(
+                    id: UUID(),
+                    role: .user,
+                    content: steer.content.text,
+                    images: pendingInputImages(for: steer),
+                    inputTrustRaw: MessageInputTrustCodec.sanitizedInputTrustRaw(steer.submitter.inputTrustRaw)
+                ),
+                metadata: TranscriptEntryMetadata.input(.steer, inputId: steer.inputId)
             )
         }
         let stream: ChatStreamResponse
@@ -90,10 +93,22 @@ extension AgentRuntimeSessionService {
                 )
                 // Never re-dispatched: an unpaired call may already have had side effects.
                 for result in interruptedResults {
-                    _ = try await saveMessageToCache(result, for: conversationID, expectedPreviousTailHarnessMessageID: nil, transcriptRunID: runID)
+                    _ = try await saveMessageToCache(
+                        result,
+                        for: conversationID,
+                        expectedPreviousTailHarnessMessageID: nil,
+                        transcriptRunID: runID,
+                        transcriptMetadata: .interrupted
+                    )
                 }
-                for message in steerMessages {
-                    _ = try await saveMessageToCache(message, for: conversationID, expectedPreviousTailHarnessMessageID: nil, transcriptRunID: runID)
+                for steer in steerMessages {
+                    _ = try await saveMessageToCache(
+                        steer.message,
+                        for: conversationID,
+                        expectedPreviousTailHarnessMessageID: nil,
+                        transcriptRunID: runID,
+                        transcriptMetadata: steer.metadata
+                    )
                 }
                 return RunOpening(anchorUserMessageID: nil, messageID: markerID)
             }

@@ -118,7 +118,8 @@ actor RecordingConversationMessagingPort: ConversationMessagingPort {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) async throws -> Message {
         message
     }

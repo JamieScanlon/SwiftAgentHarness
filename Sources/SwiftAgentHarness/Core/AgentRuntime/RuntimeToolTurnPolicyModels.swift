@@ -34,6 +34,19 @@ struct RuntimeToolTurnPolicySnapshot: Sendable {
             ?? ModePolicyContext(interactionMode: .agent, resolvedProfile: .builtIn(for: .agent))
     }
 
+    /// This snapshot with only the tools whose registry name is in `allowlist`. Name resolution is unchanged, so a
+    /// call to a removed tool still resolves, and is refused as unavailable.
+    func restricted(to allowlist: Set<String>) -> RuntimeToolTurnPolicySnapshot {
+        RuntimeToolTurnPolicySnapshot(
+            availabilitySnapshots: availabilitySnapshots.filter { allowlist.contains($0.entry.name) },
+            effectiveEntries: effectiveEntries.filter { allowlist.contains($0.name) },
+            dispatchContract: dispatchContract,
+            groupIndex: groupIndex,
+            nameIndex: nameIndex,
+            modePolicyContext: modePolicyContext
+        )
+    }
+
     var effectiveTools: [ToolDefinition] {
         effectiveEntries.map(\.definition)
     }

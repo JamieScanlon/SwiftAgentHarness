@@ -6,7 +6,8 @@ protocol ConversationMessagingPort: Sendable {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) async throws -> Message
     func update(conversation: ModelConversation) async
     func appendMessagesToConversation(_ messages: [Message], conversationID: UUID) async
@@ -35,6 +36,23 @@ protocol ConversationMessagingPort: Sendable {
     func registerAgentToolResultMiddleware(_ middleware: AgentToolResultMiddleware) async
     func rollbackLatestAssistantTurnForRuntime(conversationID: UUID, assistantMessageID: UUID?) async
     func persistDelegateSpendSnapshot(conversationID: UUID) async
+}
+
+extension ConversationMessagingPort {
+    func saveMessageToCache(
+        _ message: Message,
+        for conversationID: UUID,
+        expectedPreviousTailHarnessMessageID: UUID?,
+        transcriptRunID: UUID?
+    ) async throws -> Message {
+        try await saveMessageToCache(
+            message,
+            for: conversationID,
+            expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: nil
+        )
+    }
 }
 
 /// Forwards `ConversationMessagingPort` calls to a `ConversationMessagingRuntimeService` actor.
@@ -78,14 +96,16 @@ final class ConversationMessagingPortAdapter: ConversationMessagingPort, Sendabl
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) async throws -> Message {
         guard let messagingService = backing.messagingService else { throw ConversationServiceError.failedToInitialize }
         return try await messagingService.saveMessageToCache(
             message,
             for: conversationID,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 

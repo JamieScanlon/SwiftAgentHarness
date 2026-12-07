@@ -177,14 +177,17 @@ public actor AgentRuntimeSessionService {
     }
 
     /// Starts a run for `text`. `reservedRunID` is the id input admission reserved for it; `additionalUserMessages`
-    /// are coalesced followups appended after the opening message, each its own user message.
+    /// are coalesced followups appended after the opening message, each its own user message. `inboundScreened`
+    /// skips the inbound guardrails for queued input, which admission already screened.
     func sendMessageAndStreamResponse(
         _ text: String,
         images: [Message.Image],
         conversationID: UUID,
         configuration: Configuration = .init(),
         reservedRunID: UUID? = nil,
-        additionalUserMessages: [Message] = []
+        additionalUserMessages: [Message] = [],
+        inputMetadata: RunInputMetadata = RunInputMetadata(),
+        inboundScreened: Bool = false
     ) async throws -> ChatStreamResponse {
         guard let conv = await modelConversation(id: conversationID) else {
             throw ConversationServiceError.conversationNotFound
@@ -196,7 +199,9 @@ public actor AgentRuntimeSessionService {
             shouldTouchCurrentMessagesProjection: false,
             configuration: configuration,
             reservedRunID: reservedRunID,
-            additionalUserMessages: additionalUserMessages
+            additionalUserMessages: additionalUserMessages,
+            inputMetadata: inputMetadata,
+            inboundScreened: inboundScreened
         )
     }
 
@@ -207,7 +212,9 @@ public actor AgentRuntimeSessionService {
         shouldTouchCurrentMessagesProjection: Bool,
         configuration: Configuration = .init(),
         reservedRunID: UUID? = nil,
-        additionalUserMessages: [Message] = []
+        additionalUserMessages: [Message] = [],
+        inputMetadata: RunInputMetadata = RunInputMetadata(),
+        inboundScreened: Bool = false
     ) async throws -> ChatStreamResponse {
         let conversation = initial
         let logger = deps.logger
@@ -249,7 +256,7 @@ public actor AgentRuntimeSessionService {
             break
         }
 
-        if let blocked = await inboundGuardrailBlock(text: effectiveText, conversation: conversation) {
+        if !inboundScreened, let blocked = await inboundGuardrailBlock(text: effectiveText, conversation: conversation) {
             return blocked
         }
 
@@ -267,18 +274,26 @@ public actor AgentRuntimeSessionService {
                 newMessage,
                 for: conversation.id,
                 expectedPreviousTailHarnessMessageID: resolvedConfiguration.expectedPreviousTailHarnessMessageID,
-                transcriptRunID: runID
+                transcriptRunID: runID,
+                transcriptMetadata: inputMetadata.opening
             )
             for additional in additionalUserMessages {
                 _ = try await saveMessageToCache(
                     additional,
                     for: conversation.id,
                     expectedPreviousTailHarnessMessageID: nil,
-                    transcriptRunID: runID
+                    transcriptRunID: runID,
+                    transcriptMetadata: inputMetadata.additionalByMessageID[additional.id]
                 )
             }
             return RunOpening(anchorUserMessageID: newMessage.id, messageID: newMessage.id)
         }
+    }
+
+    /// Transcript metadata for the input messages a run opens with: the head message, and the rest by message id.
+    struct RunInputMetadata: Sendable {
+        var opening: TranscriptEntryMetadata?
+        var additionalByMessageID: [UUID: TranscriptEntryMetadata] = [:]
     }
 
     /// The entries that opened a run: the user message the turn loop anchors on (none for a `continue`) and the id
@@ -855,12 +870,18 @@ extension AgentRuntimeSessionService {
     /// message; `review` lets it through (the battery logs and records it). Child conversations are skipped because
     /// their input is the parent model's own output.
     func inboundGuardrailBlock(text: String, conversation: ModelConversation) async -> ChatStreamResponse? {
+        guard let ids = await inboundGuardrailBlockingIDs(text: text, conversation: conversation) else { return nil }
+        return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
+    }
+
+    /// The ids of the inbound guardrails that block `text`, or `nil` when it may go through.
+    func inboundGuardrailBlockingIDs(text: String, conversation: ModelConversation) async -> [String]? {
         guard let battery = deps.decisionConsumers.guardrails, conversation.parentConversationID == nil else { return nil }
         let patches = await DecisionRolePatchLoader.patches(for: conversation, modeRegistry: deps.modeRegistry, logger: deps.logger)
         guard case .block(let ids) = await battery.evaluate(
             .inbound, text: text, conversationID: conversation.id, rolePatches: patches
         ) else { return nil }
-        return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
+        return ids
     }
 
     /// Asks the Model Pool for this turn's `main` model. Selection is the Pool's job; the runtime only acquires an

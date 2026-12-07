@@ -24,10 +24,51 @@ struct TurnLoop {
         orchestrator: SwiftAgentKitOrchestrator,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter
     ) async throws -> ConversationRunTerminalReason {
+        do {
+            let terminal = try await runIterations(
+                conversationID: conversationID,
+                runID: runID,
+                anchorUserMessageID: anchorUserMessageID,
+                configuration: configuration,
+                orchestrator: orchestrator,
+                lifecycleEmitter: lifecycleEmitter
+            )
+            await closeSteering(conversationID: conversationID, runID: runID)
+            return terminal
+        } catch {
+            await closeSteering(conversationID: conversationID, runID: runID)
+            throw error
+        }
+    }
+
+    /// However the run stops, steer admission closes; anything still pending goes to the end-of-run disposition.
+    private func closeSteering(conversationID: UUID, runID: UUID?) async {
+        guard let runID, let steering = ports.steering else { return }
+        await steering.closeSteering(conversationID: conversationID, runID: runID)
+    }
+
+    /// Model-facing result for a tool call skipped because the user sent a steer mid-batch.
+    static let skippedForSteerText =
+        "Not run: the user sent a new message while this batch was running, so this call was skipped. "
+        + "Read the new message before deciding whether to make it again."
+
+    private func runIterations(
+        conversationID: UUID,
+        runID: UUID?,
+        anchorUserMessageID: UUID?,
+        configuration: AgentRuntimeTurnConfiguration,
+        orchestrator: SwiftAgentKitOrchestrator,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    ) async throws -> ConversationRunTerminalReason {
         await ports.context.bootstrap(conversationID: conversationID, runID: runID)
 
         let agentHarness = await resolveHarness()
-        let maxIterations = await resolveMaxIterations(conversationID: conversationID)
+        let maxIterations: Int
+        if let requested = configuration.turnMaxIterations {
+            maxIterations = max(1, requested)
+        } else {
+            maxIterations = await resolveMaxIterations(conversationID: conversationID)
+        }
         var iterState = RuntimeTerminationIterationState.neutral
         var toolChoice = RuntimeToolChoicePosture.auto
         var temperatureOverride: Double? = nil
@@ -58,12 +99,15 @@ struct TurnLoop {
                 runID: runID
             )
 
-            let snapshot = await ports.tools.effectiveTools(
+            var snapshot = await ports.tools.effectiveTools(
                 conversationID: conversationID,
                 runID: runID,
                 configuration: configuration,
                 orchestrator: orchestrator
             )
+            if let allowlist = configuration.turnToolAllowlist {
+                snapshot = snapshot.restricted(to: allowlist)
+            }
             let runtimePolicy = await resolveRuntimePolicy(for: conv)
             if toolChoice == .required, runtimePolicy.termination?.policy != .terminalTool {
                 toolChoice = .auto
@@ -88,6 +132,17 @@ struct TurnLoop {
                         sessionEnabled: sessionActiveMemoryEnabled
                     )
                 }
+            }
+
+            // Run start, and after each tool batch: pending steers enter the run before the model is called again.
+            if let runID, let steering = ports.steering,
+               try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: false) > 0 {
+                hasTranscriptDeltaAcrossRun = true
+                // New input is progress, not a stall, and replaces any recovery posture.
+                iterState = .neutral
+                toolChoice = .auto
+                temperatureOverride = nil
+                ephemeralTail = []
             }
 
             var messages: [Message]
@@ -475,6 +530,7 @@ struct TurnLoop {
                 && contract.parallelDispatchEnabled
 
             let orderedOutcomes: [(call: ToolCallRequest, outcome: ToolDispatchOutcome, timedOut: Bool, elapsedMs: Int)]
+            var skippedForSteer: (inputID: UUID?, calls: [ToolCallRequest])?
             if useParallelDispatch {
                 orderedOutcomes = await dispatchToolsInParallel(
                     toolRequests: toolRequests,
@@ -522,6 +578,16 @@ struct TurnLoop {
                             )
                             serial.append((skipped, .denied(halted), false, 0))
                         }
+                        break
+                    }
+                    // Each serial call is its own group: the first always runs, the one in flight finishes, and a
+                    // pending steer skips the rest.
+                    if callIndex < toolRequests.count - 1, let runID, let steering = ports.steering,
+                       await steering.hasPendingSteer(conversationID: conversationID, runID: runID) {
+                        skippedForSteer = (
+                            inputID: await steering.pinPendingSteers(conversationID: conversationID, runID: runID),
+                            calls: Array(toolRequests.dropFirst(callIndex + 1))
+                        )
                         break
                     }
                 }
@@ -572,6 +638,34 @@ struct TurnLoop {
                         failRunAfterTimeout = true
                         break toolDispatchLoop
                     }
+                }
+            }
+
+            if let skippedForSteer, !failRunAfterTimeout, !sawDispatchApprovalRequired {
+                // In call order, after the results of the calls that ran. Never started, so no `tool.callStarted`.
+                for call in skippedForSteer.calls {
+                    let message = AgentLoopToolDispatch.toolResultMessage(
+                        toolCallId: call.id,
+                        content: Self.skippedForSteerText
+                    )
+                    try await ports.conversation.append(
+                        message,
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .skippedForSteer(inputId: skippedForSteer.inputID)
+                    )
+                    await lifecycleEmitter.emit(
+                        .toolCallCompleted(
+                            iteration: iteration,
+                            modelID: handle.modelID,
+                            toolName: call.name,
+                            toolCallID: call.id,
+                            outcome: TranscriptToolResultOutcome.skipped.rawValue,
+                            inputID: skippedForSteer.inputID
+                        ),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
                 }
             }
 
@@ -650,6 +744,24 @@ struct TurnLoop {
                 conversationID: conversationID,
                 runID: runID
             )
+
+            // Before the natural stop: a pending steer overrides it, but only while the loop can still call the
+            // model. Otherwise admission closes atomically so no steer is accepted into a run that is ending.
+            if let terminal = decision.terminalReason,
+               terminal.category == ConversationRunTerminalCategory.naturalStop,
+               assistant.toolCalls.isEmpty,
+               iteration < maxIterations,
+               let runID, let steering = ports.steering,
+               try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: true) > 0 {
+                hasTranscriptDeltaAcrossRun = true
+                iterState = .neutral
+                toolChoice = .auto
+                temperatureOverride = nil
+                ephemeralTail = []
+                retriedCompactionThisIteration = false
+                continuationsUsed += 1
+                continue
+            }
 
             if let terminal = decision.terminalReason {
                 if terminal.category == ConversationRunTerminalCategory.externalCancellation {

@@ -21,6 +21,7 @@ enum SessionTranscriptPayloadAllowlist {
         "finishReason",
         "responseFormat",
         "contentBlocks",
+        "metadata",
     ]
 
     /// Allowed top-level keys for ``RunLifecycleTranscriptMarkerPayload`` (`custom` transcript rows).

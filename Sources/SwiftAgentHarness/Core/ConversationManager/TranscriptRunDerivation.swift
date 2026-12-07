@@ -21,10 +21,13 @@ private struct RunDerivationMessagePayload: Codable {
     var transcriptRunID: UUID?
     var inputTrustRaw: String?
     var finishReason: String?
+    var metadata: TranscriptEntryMetadata?
 }
 
 private struct RunRollupAccumulator {
     private(set) var assistantMessageCount: Int = 0
+    private(set) var steeredInputCount: Int = 0
+    private(set) var skippedToolCallCount: Int = 0
     private var toolCallNameCounts: [String: Int] = [:]
     private(set) var totalToolCallSlots: Int = 0
 
@@ -38,7 +41,18 @@ private struct RunRollupAccumulator {
         }
     }
 
+    mutating func ingestInputOrToolResult(_ payload: RunDerivationMessagePayload) {
+        if payload.role == MessageRole.user.rawValue, payload.metadata?.admission == .steer {
+            steeredInputCount += 1
+        }
+        if payload.role == MessageRole.tool.rawValue, payload.metadata?.outcome == .skipped {
+            skippedToolCallCount += 1
+        }
+    }
+
     mutating func reset() {
+        steeredInputCount = 0
+        skippedToolCallCount = 0
         assistantMessageCount = 0
         toolCallNameCounts.removeAll(keepingCapacity: false)
         totalToolCallSlots = 0
@@ -236,7 +250,9 @@ enum TranscriptRunDerivation {
                     costRollup: rollups?.cost,
                     projectionDetail: rollupSnapshot.projectionDetailIfNeeded(includeProjectionDetail),
                     openedBy: run.openedBy,
-                    continuesRunId: run.continuesRunId
+                    continuesRunId: run.continuesRunId,
+                    steeredInputCount: rollupSnapshot.steeredInputCount,
+                    skippedToolCallCount: rollupSnapshot.skippedToolCallCount
                 )
             )
         }
@@ -347,6 +363,10 @@ enum TranscriptRunDerivation {
             }
 
             guard let current = active else { continue }
+
+            if payload.transcriptRunID == nil || payload.transcriptRunID == current.id {
+                rollupAccumulator.ingestInputOrToolResult(payload)
+            }
 
             if payload.role == MessageRole.assistant.rawValue {
                 let toolNames = payload.toolCallNames.compactMap {
@@ -559,7 +579,8 @@ enum TranscriptRunDerivation {
             toolCallNames: wire.resolvedToolCallNames(),
             transcriptRunID: wire.transcriptRunID,
             inputTrustRaw: wire.inputTrustRaw,
-            finishReason: wire.finishReason
+            finishReason: wire.finishReason,
+            metadata: wire.metadata
         )
     }
 }

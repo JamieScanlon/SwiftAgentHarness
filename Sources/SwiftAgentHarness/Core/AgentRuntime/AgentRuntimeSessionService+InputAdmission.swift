@@ -97,7 +97,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             }
         }
 
-        let request = InputAdmissionRequest(
+        var request = InputAdmissionRequest(
             conversationID: conversation.id,
             content: PendingInputContent(
                 text: command.text,
@@ -120,7 +120,19 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversation.id)
         )
 
-        switch try await deps.inputAdmission.admit(request) {
+        var decision = try await deps.inputAdmission.admit(request)
+        if decision == .needsScreening {
+            // Screening is settled before the input is accepted, so a blocked input never sits in the queue.
+            if let ids = await inboundGuardrailBlockingIDs(text: command.text, conversation: conversation) {
+                throw InputAdmissionError.inputBlocked(guardrailIDs: ids)
+            }
+            request.inboundScreened = true
+            decision = try await deps.inputAdmission.admit(request)
+        }
+
+        switch decision {
+        case .needsScreening:
+            throw InputAdmissionError.invalidRequest(reason: "input was not screened")
         case .replay(let body):
             return AppendInputOutcome(response: body)
         case let .start(inputID, runID):
@@ -133,7 +145,8 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                     images: command.images,
                     conversationID: conversation.id,
                     configuration: Configuration(runtimeConfiguration: configuration),
-                    reservedRunID: runID
+                    reservedRunID: runID,
+                    inputMetadata: RunInputMetadata(opening: .input(.start, inputId: inputID))
                 )
             } catch {
                 await deps.inputAdmission.abandonReservation(conversationID: conversation.id, runID: runID)
@@ -287,14 +300,17 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             )
             return nil
         }
+        var metadata = RunInputMetadata(opening: .input(.followup, inputId: head.inputId))
         let additional = start.inputs.dropFirst().map { input in
-            Message(
+            let message = Message(
                 id: UUID(),
                 role: .user,
                 content: input.content.text,
                 images: pendingInputImages(for: input),
                 inputTrustRaw: MessageInputTrustCodec.sanitizedInputTrustRaw(input.submitter.inputTrustRaw)
             )
+            metadata.additionalByMessageID[message.id] = .input(.followup, inputId: input.inputId)
+            return message
         }
         let stream: ChatStreamResponse
         do {
@@ -304,7 +320,9 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 conversationID: conversationID,
                 configuration: Configuration(runtimeConfiguration: Self.turnConfiguration(forQueued: head)),
                 reservedRunID: start.runID,
-                additionalUserMessages: additional
+                additionalUserMessages: additional,
+                inputMetadata: metadata,
+                inboundScreened: true
             )
         } catch {
             let holdReason = Self.followupHoldReason(for: error)

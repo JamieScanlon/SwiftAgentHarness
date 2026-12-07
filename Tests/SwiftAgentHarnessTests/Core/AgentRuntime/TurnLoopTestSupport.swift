@@ -35,9 +35,18 @@ actor TurnLoopConversationState {
 
 actor TurnLoopTranscriptRecorder {
     private var toolMessages: [Message] = []
+    private var metadataByMessageID: [UUID: TranscriptEntryMetadata] = [:]
 
     func recordTool(_ message: Message) {
         toolMessages.append(message)
+    }
+
+    func recordMetadata(_ metadata: TranscriptEntryMetadata?, messageID: UUID) {
+        metadataByMessageID[messageID] = metadata
+    }
+
+    func metadata(for messageID: UUID) -> TranscriptEntryMetadata? {
+        metadataByMessageID[messageID]
     }
 
     func appendedToolMessages() -> [Message] {
@@ -228,7 +237,9 @@ enum TurnLoopTestPorts {
         hangDispatchSeconds: TimeInterval? = nil,
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
-        batchHaltedFn: (@Sendable (String) async -> Bool)? = nil
+        batchHaltedFn: (@Sendable (String) async -> Bool)? = nil,
+        steering: (any RuntimeSteeringPort)? = nil,
+        streamCallCounter: TurnLoopStreamCallCounter? = nil
     ) -> AgentLoopPorts {
         let emptySnapshot = RuntimeToolTurnPolicySnapshot(
             availabilitySnapshots: effectiveToolEntries.map {
@@ -285,9 +296,19 @@ enum TurnLoopTestPorts {
                     return await stopRequestedFn(conversationID)
                 }
                 return false
+            },
+            appendWithMetadataFn: { message, _, _, metadata in
+                if let recorder {
+                    if message.role == .tool {
+                        await recorder.recordTool(message)
+                    }
+                    await recorder.recordMetadata(metadata, messageID: message.id)
+                }
+                await state.append(message)
             }
         )
         let resolvedStream: @Sendable () async -> AsyncThrowingStream<ModelStreamEvent, Error> = {
+            await streamCallCounter?.increment()
             if assistantToolCalls.isEmpty {
                 return await streamFactory()
             }
@@ -363,8 +384,17 @@ enum TurnLoopTestPorts {
             modeRegistry: modeRegistry ?? ModeRegistryTestSupport.makePort(seedingBuiltIns: true),
             logger: nil,
             reconnectMCPClient: reconnectMCPClient,
-            settlementSink: settlementSink
+            settlementSink: settlementSink,
+            steering: steering
         )
+    }
+}
+
+actor TurnLoopStreamCallCounter {
+    private(set) var count = 0
+
+    func increment() {
+        count += 1
     }
 }
 

@@ -54,6 +54,10 @@ public actor HarnessRuntimeSession {
         var turnModelSlug: String? = nil
         /// Resolved global run-lane origin for admission (interactive, cron trigger, sub-agent, etc.).
         var runLaneOrigin: RunLaneOriginKind = .interactive
+        /// Per-run iteration cap from the input's run options; `nil` uses the mode's.
+        var turnMaxIterations: Int? = nil
+        /// Per-run tool restriction from the input's run options; `nil` leaves the turn's tools as they are.
+        var turnToolAllowlist: Set<String>? = nil
     }
 
     typealias ToolAvailabilitySnapshot = RuntimeToolAvailabilitySnapshot

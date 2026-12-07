@@ -330,6 +330,8 @@ struct SessionRuntimeConversationPort: RuntimeConversationPort {
     let rollbackFn: @Sendable (UUID, UUID) async -> Void
     let stampFinishReasonFn: @Sendable (UUID, UUID, String) async -> Void
     let stopRequestedFn: @Sendable (UUID) async -> Bool
+    /// Persists transcript metadata with the message. Without it, metadata is dropped.
+    var appendWithMetadataFn: (@Sendable (Message, UUID, UUID?, TranscriptEntryMetadata?) async throws -> Void)? = nil
 
     func conversation(id: UUID) async -> ModelConversation? {
         await conversationFn(id)
@@ -337,6 +339,14 @@ struct SessionRuntimeConversationPort: RuntimeConversationPort {
 
     func append(_ message: Message, conversationID: UUID, runID: UUID?) async throws {
         try await appendFn(message, conversationID, runID)
+    }
+
+    func append(_ message: Message, conversationID: UUID, runID: UUID?, metadata: TranscriptEntryMetadata?) async throws {
+        if let appendWithMetadataFn {
+            try await appendWithMetadataFn(message, conversationID, runID, metadata)
+        } else {
+            try await appendFn(message, conversationID, runID)
+        }
     }
 
     func appendRunCancelledMarker(conversationID: UUID, runID: UUID?, iteration: Int) async {

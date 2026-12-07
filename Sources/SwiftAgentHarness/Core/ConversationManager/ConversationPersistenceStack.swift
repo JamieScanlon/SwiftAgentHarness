@@ -512,7 +512,8 @@ final class ConversationPersistenceStack {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID? = nil,
-        transcriptRunID: UUID? = nil
+        transcriptRunID: UUID? = nil,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) throws -> Message {
         if message.role == .tool {
             if let tid = message.toolCallId, !tid.isEmpty {
@@ -530,7 +531,8 @@ final class ConversationPersistenceStack {
                 resourceManager: resourceManager,
                 logger: logger,
                 expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-                transcriptRunID: transcriptRunID
+                transcriptRunID: transcriptRunID,
+                transcriptMetadata: transcriptMetadata
             )
         }
 
@@ -543,7 +545,8 @@ final class ConversationPersistenceStack {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) throws -> Message {
         let harness = conversationManager.harnessSessionPersistence
         let transcriptLock = try harness.acquireTranscriptWriteLock(conversationID: conversationID, allowReentrant: false)
@@ -613,7 +616,8 @@ final class ConversationPersistenceStack {
             sequence: v2Sequence,
             parentEntryId: parentEntryId,
             transcriptRunID: resolvedTranscriptRunID,
-            attachmentIngestRefs: ingestResult.ingestRefs.isEmpty ? nil : ingestResult.ingestRefs
+            attachmentIngestRefs: ingestResult.ingestRefs.isEmpty ? nil : ingestResult.ingestRefs,
+            metadata: transcriptMetadata
         )
         try harness.appendMirroredTranscriptEntry(conversationID: conversationID, entry: entry)
         conversationManager.appendPersistedMessageToRegistry(persistedMessage, conversationID: conversationID)

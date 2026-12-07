@@ -11,13 +11,15 @@ extension HarnessRuntimeSession {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID? = nil,
-        transcriptRunID: UUID? = nil
+        transcriptRunID: UUID? = nil,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) async throws -> Message {
         try await conversationMessagingRuntimeService.saveMessageToCache(
             message,
             for: conversationID,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 

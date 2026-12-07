@@ -403,6 +403,8 @@ public enum InputAdmissionError: Error, Sendable, Equatable {
     case conversationNotActive(lifecycle: ConversationLifecycleState)
     /// `412`: `If-Match: "run-<runId>"` named a run that is not the one in flight.
     case runPreconditionFailed(currentRunID: UUID?)
+    /// `422 InputBlocked`: an inbound guardrail blocked input that would have queued.
+    case inputBlocked(guardrailIDs: [String])
 
     public var code: String {
         switch self {
@@ -418,6 +420,7 @@ public enum InputAdmissionError: Error, Sendable, Equatable {
         case .invalidRequest: "InvalidRequest"
         case .conversationNotActive: "ConversationNotActive"
         case .runPreconditionFailed: "PreconditionFailed"
+        case .inputBlocked: "InputBlocked"
         }
     }
 }
@@ -465,4 +468,47 @@ public struct AppendInputResponseBody: Codable, Sendable, Equatable {
         guard let delivery = InputDelivery(rawValue: disposition), delivery != .reject, let position else { return nil }
         return .queued(delivery: delivery, inputID: inputId, targetRunID: targetRunId, position: position)
     }
+}
+
+/// Transcript metadata on an input message (how it entered its run) or on a tool result the harness wrote in place
+/// of running the call.
+public struct TranscriptEntryMetadata: Codable, Sendable, Equatable {
+    /// On an input message: `start`, `steer`, or `followup`.
+    public var admission: InputAdmissionKind?
+    /// The pending input this entry delivered, or the steer that caused a skipped call.
+    public var inputId: UUID?
+    /// On a synthetic tool result: ``TranscriptToolResultOutcome``.
+    public var outcome: TranscriptToolResultOutcome?
+    /// On a skipped tool result: why it was skipped (`steer`).
+    public var reason: String?
+
+    public init(
+        admission: InputAdmissionKind? = nil,
+        inputId: UUID? = nil,
+        outcome: TranscriptToolResultOutcome? = nil,
+        reason: String? = nil
+    ) {
+        self.admission = admission
+        self.inputId = inputId
+        self.outcome = outcome
+        self.reason = reason
+    }
+
+    public static func input(_ admission: InputAdmissionKind, inputId: UUID?) -> TranscriptEntryMetadata {
+        TranscriptEntryMetadata(admission: admission, inputId: inputId)
+    }
+
+    public static func skippedForSteer(inputId: UUID?) -> TranscriptEntryMetadata {
+        TranscriptEntryMetadata(inputId: inputId, outcome: .skipped, reason: "steer")
+    }
+
+    public static let interrupted = TranscriptEntryMetadata(outcome: .interrupted)
+}
+
+/// Why a tool result was written by the harness instead of the tool.
+public enum TranscriptToolResultOutcome: String, Codable, Sendable, Equatable {
+    /// Never run: a steer arrived and the rest of the batch was skipped.
+    case skipped
+    /// Its run stopped before it completed; its effects are unknown.
+    case interrupted
 }

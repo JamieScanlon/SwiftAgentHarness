@@ -12,7 +12,8 @@ enum SessionTranscriptMapping {
         parentEntryId: SessionEntryID?,
         transcriptRunID: UUID? = nil,
         finishReason: String? = nil,
-        attachmentIngestRefs: [AttachmentIngestRef]? = nil
+        attachmentIngestRefs: [AttachmentIngestRef]? = nil,
+        metadata: TranscriptEntryMetadata? = nil
     ) throws -> SessionTranscriptEntry {
         let roleType: SessionTranscriptEntryType = message.role == .system ? .system : .message
         let contentBlocks = HarnessMessageEnvelopeStore.envelope(for: message.id)?.contentBlocks
@@ -21,7 +22,8 @@ enum SessionTranscriptMapping {
             transcriptRunID: transcriptRunID,
             finishReason: finishReason,
             contentBlocks: contentBlocks,
-            attachmentIngestRefs: attachmentIngestRefs
+            attachmentIngestRefs: attachmentIngestRefs,
+            metadata: metadata
         )
         return SessionTranscriptEntry(
             sequence: sequence,

@@ -45,6 +45,8 @@ struct AgentLoopPorts: Sendable {
     let settlementSink: ModelCompletionSettlementSink?
     /// Skill pre-filter: a per-turn shortlist note for the first model call, or `nil` to add nothing.
     let skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)?
+    /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
+    let steering: (any RuntimeSteeringPort)?
 
     init(
         model: any RuntimeModelPort,
@@ -58,8 +60,10 @@ struct AgentLoopPorts: Sendable {
         logger: Logger?,
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
-        skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil
+        skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
+        steering: (any RuntimeSteeringPort)? = nil
     ) {
+        self.steering = steering
         self.model = model
         self.context = context
         self.tools = tools
@@ -163,10 +167,30 @@ extension RuntimeToolPort {
 protocol RuntimeConversationPort: Sendable {
     func conversation(id: UUID) async -> ModelConversation?
     func append(_ message: Message, conversationID: UUID, runID: UUID?) async throws
+    func append(_ message: Message, conversationID: UUID, runID: UUID?, metadata: TranscriptEntryMetadata?) async throws
     func appendRunCancelledMarker(conversationID: UUID, runID: UUID?, iteration: Int) async
     func rollbackAssistantTurn(messageID: UUID, conversationID: UUID) async
     func stampAssistantFinishReason(messageID: UUID, conversationID: UUID, finishReason: String) async
     func stopRequested(conversationID: UUID) async -> Bool
+}
+
+extension RuntimeConversationPort {
+    func append(_ message: Message, conversationID: UUID, runID: UUID?, metadata: TranscriptEntryMetadata?) async throws {
+        try await append(message, conversationID: conversationID, runID: runID)
+    }
+}
+
+/// Steering admission for the run in flight: the boundaries where pending steers enter the run, and the
+/// atomic close that keeps a steer from being accepted into a run that can no longer deliver it.
+protocol RuntimeSteeringPort: Sendable {
+    /// Appends the run's pending steers as input messages and returns how many. With `closeIfEmpty`, closes steer
+    /// admission when none are pending, in the same locked step.
+    func deliverPendingSteers(conversationID: UUID, runID: UUID, closeIfEmpty: Bool) async throws -> Int
+    /// Closes steer admission unconditionally; pending steers go to the end-of-run disposition.
+    func closeSteering(conversationID: UUID, runID: UUID) async
+    func hasPendingSteer(conversationID: UUID, runID: UUID) async -> Bool
+    /// Commits the pending steers to delivery so they can no longer be withdrawn; returns the earliest one's id.
+    func pinPendingSteers(conversationID: UUID, runID: UUID) async -> UUID?
 }
 
 protocol RuntimeMemoryPort: Sendable {

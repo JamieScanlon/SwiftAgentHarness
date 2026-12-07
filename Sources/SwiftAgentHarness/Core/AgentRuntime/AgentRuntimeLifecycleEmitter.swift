@@ -45,12 +45,15 @@ enum AgentRuntimeLifecycleEmit: Sendable {
     /// model carries one. Defaulted so the case stays source-compatible.
     case modelCallCompleted(iteration: Int, modelID: UUID, usage: DelegateCompletionUsagePayload? = nil)
     case toolCallStarted(iteration: Int, modelID: UUID, toolName: String, toolCallID: String?)
+    /// `outcome` is `skipped` for a call that never ran because a steer arrived; `inputID` is that steer.
     case toolCallCompleted(
         iteration: Int,
         modelID: UUID,
         toolName: String,
         toolCallID: String?,
-        resultTruncated: Bool? = nil
+        resultTruncated: Bool? = nil,
+        outcome: String? = nil,
+        inputID: UUID? = nil
     )
     case toolCallFailed(
         iteration: Int,
@@ -154,7 +157,7 @@ struct AgentRuntimeLifecycleEmitter {
                     source: source
                 )
             )
-        case .toolCallCompleted(let iteration, let modelID, let toolName, let toolCallID, let resultTruncated):
+        case .toolCallCompleted(let iteration, let modelID, let toolName, let toolCallID, let resultTruncated, let outcome, let inputID):
             await publishPayload(
                 RuntimeLifecycleEventPayload(
                     name: .toolCallCompleted,
@@ -165,7 +168,10 @@ struct AgentRuntimeLifecycleEmitter {
                     toolName: toolName,
                     toolCallID: toolCallID,
                     resultTruncated: resultTruncated,
-                    source: source
+                    source: source,
+                    inputID: inputID,
+                    reason: outcome == nil ? nil : "steer",
+                    outcome: outcome
                 )
             )
         case .toolCallFailed(
