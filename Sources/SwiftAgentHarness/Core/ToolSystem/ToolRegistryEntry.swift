@@ -37,6 +37,8 @@ struct ToolRegistryEntry: Sendable {
         /// Enforces its own wall-clock budget, such as a sub-agent's run timeout, so the per-call tool timeout
         /// doesn't cut it short.
         case boundsOwnRunTime = "bounds-own-run-time"
+        /// Listed first, always with its signature, in its namespace's code-mode declarations.
+        case codeModePrimary = "code-mode:primary"
     }
 
     enum ExecutionEnvironmentKind: String, Sendable, Codable, Equatable {
