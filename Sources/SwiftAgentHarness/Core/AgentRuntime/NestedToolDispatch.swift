@@ -93,7 +93,8 @@ extension AgentLoopToolDispatch {
         conversation: ModelConversation?,
         gateway: (any ToolSystemGatewaying)?,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
-        tenancyPolicy: TenancyPolicySettings
+        tenancyPolicy: TenancyPolicySettings,
+        approval: NestedToolApproval? = nil
     ) -> NestedToolDispatcher {
         NestedToolDispatcher(
             callableEntries: snapshot.callableEntries,
@@ -110,7 +111,8 @@ extension AgentLoopToolDispatch {
                 conversation: conversation,
                 gateway: gateway,
                 parentLookup: parentLookup,
-                tenancyPolicy: tenancyPolicy
+                tenancyPolicy: tenancyPolicy,
+                approval: approval
             )
         }
     }
@@ -128,7 +130,8 @@ extension AgentLoopToolDispatch {
         conversation: ModelConversation? = nil,
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
-        tenancyPolicy: TenancyPolicySettings = .disabled
+        tenancyPolicy: TenancyPolicySettings = .disabled,
+        approval: NestedToolApproval? = nil
     ) async -> NestedToolCallOutcome {
         guard let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.callableEntries) else {
             return .refused(nestedResolutionFailure(name: call.name, parent: parent, snapshot: snapshot))
@@ -148,6 +151,7 @@ extension AgentLoopToolDispatch {
         )
         switch gate {
         case .approvalRequired:
+            if let approval { return await approval(nested, parent) }
             return .approvalRequired(toolName: entry.name, toolCallID: callID)
         case .denied(let outcome):
             return .refused(deniedText(outcome) + parent.reasonSuffix)
@@ -174,6 +178,7 @@ extension AgentLoopToolDispatch {
             let reason = metadata.policyDecision?.reasonText ?? "Tool dispatch denied."
             return .refused(reason + parent.reasonSuffix)
         case .approvalRequired:
+            if let approval { return await approval(nested, parent) }
             return .approvalRequired(toolName: entry.name, toolCallID: callID)
         }
     }

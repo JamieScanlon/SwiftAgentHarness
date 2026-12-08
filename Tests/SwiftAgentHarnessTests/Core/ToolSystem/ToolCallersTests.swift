@@ -178,6 +178,47 @@ struct ToolCallersTests {
         #expect(!recorder.contexts.contains { $0.request.toolName == "ask_user" }, "refused before reaching the orchestrator")
     }
 
+    @Test("A nested call that needs approval goes to the approval handler, with its parent, instead of failing")
+    func nestedApproval() async throws {
+        let recorder = PreDispatchRecorder(requiringApprovalFor: ["inner"])
+        let orchestrator = SwiftAgentKitOrchestrator(
+            llm: StubTurnLoopLLM(),
+            config: OrchestratorConfig(streamingEnabled: true, mcpEnabled: false, a2aEnabled: false, preDispatchPolicyEvaluator: recorder),
+            toolManager: ToolManager(providers: [CompositeToolProvider()])
+        )
+        let entries = [entry("outer"), entry("inner", tags: [ToolCallers.tag([.tools])]), entry("ask_user")]
+        let decisions = entries.map { (entry: $0, decision: ToolAvailabilityDecision.allowedDefault) }
+        let conversation = conversation()
+        let offered = ToolOfferResolution.offered(decisions, conversation: conversation)
+        let snapshot = RuntimeToolTurnPolicySnapshot(
+            availabilitySnapshots: offered.map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            effectiveEntries: offered.filter { $0.decision.isAdvertisedToModel }.map(\.entry),
+            callableSnapshots: ToolOfferResolution.callable(decisions).map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            dispatchContract: .conservativeDefault
+        )
+        let asked = Mutex<[(String, ToolCallParent)]>([])
+        let outcome = await AgentLoopToolDispatch.dispatch(
+            call: ToolCallRequest(id: "outer-1", name: "outer", arguments: .object([:])),
+            conversationID: conversation.id,
+            runID: nil,
+            orchestrator: orchestrator,
+            snapshot: snapshot,
+            conversation: conversation,
+            nestedApproval: { call, parent in
+                asked.withLock { $0.append((call.name, parent)) }
+                return .completed(ToolResult(success: true, content: "approved and ran", toolCallId: call.id))
+            }
+        )
+        guard case .completed(let message) = outcome else {
+            Issue.record("expected completion, got \(outcome)")
+            return
+        }
+        #expect(message.content.contains("inner: approved and ran"))
+        let requests = asked.withLock { $0 }
+        #expect(requests.map(\.0) == ["inner"])
+        #expect(requests.first?.1 == ToolCallParent(toolCallID: "outer-1", toolName: "outer", callerKind: .tool))
+    }
+
     @Test("A model call to a tools-only tool fails as if the tool were unknown")
     func modelCallToToolsOnly() async {
         let orchestrator = SwiftAgentKitOrchestrator(
@@ -242,11 +283,16 @@ private struct CompositeToolProvider: ToolProvider {
 
 private final class PreDispatchRecorder: ToolPreDispatchPolicyEvaluating {
     private let recorded = Mutex<[ToolPreDispatchPolicyContext]>([])
+    private let approvalTools: Set<String>
+
+    init(requiringApprovalFor approvalTools: Set<String> = []) {
+        self.approvalTools = approvalTools
+    }
 
     var contexts: [ToolPreDispatchPolicyContext] { recorded.withLock { $0 } }
 
     func decide(_ context: ToolPreDispatchPolicyContext) async -> ToolPreDispatchPolicyDecision {
         recorded.withLock { $0.append(context) }
-        return ToolPreDispatchPolicyDecision(decision: .allow)
+        return ToolPreDispatchPolicyDecision(decision: approvalTools.contains(context.request.toolName) ? .requireApproval : .allow)
     }
 }

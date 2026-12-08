@@ -506,7 +506,8 @@ enum AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil,
-        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil
+        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
+        nestedApproval: NestedToolApproval? = nil
     ) async -> ToolDispatchOutcome {
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
         if !admitted.isEmpty { await loadDeferredTools?(admitted) }
@@ -519,7 +520,8 @@ enum AgentLoopToolDispatch {
             conversation: conversation,
             gateway: gateway,
             parentLookup: parentLookup,
-            tenancyPolicy: tenancyPolicy
+            tenancyPolicy: tenancyPolicy,
+            approval: nestedApproval
         )
         return await NestedToolDispatcher.$current.withValue(nested) {
             await dispatchModelCall(
