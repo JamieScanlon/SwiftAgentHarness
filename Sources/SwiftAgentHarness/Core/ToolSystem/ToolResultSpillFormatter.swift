@@ -5,6 +5,51 @@ import SwiftAgentKit
 
 enum ToolResultSpillEnvelope {
     static let marker = "[tool result spilled]"
+    /// Result metadata through which a tool asks to spill sooner than its entry allows, or for a preview of the
+    /// output's head and tail: `{"maxBytes": Int, "preview": "headAndTail"}`.
+    static let requestKey = "harness.spill"
+
+    struct Request: Sendable, Equatable {
+        var maxBytes: Int?
+        var headAndTail: Bool
+    }
+
+    static func requestMetadata(maxBytes: Int?, headAndTail: Bool) -> JSON {
+        var fields: [String: JSON] = [:]
+        if let maxBytes { fields["maxBytes"] = .integer(maxBytes) }
+        if headAndTail { fields["preview"] = .string("headAndTail") }
+        return .object([requestKey: .object(fields)])
+    }
+
+    static func request(in result: ToolResult) -> Request {
+        guard case .object(let root) = result.metadata, case .object(let fields)? = root[requestKey] else {
+            return Request(maxBytes: nil, headAndTail: false)
+        }
+        var maxBytes: Int?
+        if case .integer(let value)? = fields["maxBytes"], value > 0 { maxBytes = value }
+        var headAndTail = false
+        if case .string("headAndTail")? = fields["preview"] { headAndTail = true }
+        return Request(maxBytes: maxBytes, headAndTail: headAndTail)
+    }
+
+    /// The first and last parts of `content` within `maxBytes`, with the size of what was left out between them.
+    static func previewHeadAndTail(for content: String, maxBytes: Int) -> String {
+        let data = Data(content.utf8)
+        guard data.count > maxBytes else { return content }
+        let half = max(0, maxBytes / 2)
+        let head = previewPrefix(for: content, maxBytes: half)
+        var tailStart = data.count - half
+        var tail = ""
+        while tailStart < data.count {
+            if let decoded = String(data: data.suffix(from: tailStart), encoding: .utf8) {
+                tail = decoded
+                break
+            }
+            tailStart += 1
+        }
+        let omitted = data.count - Data(head.utf8).count - Data(tail.utf8).count
+        return head + "\n… [\(omitted) bytes omitted] …\n" + tail
+    }
 
     static func isSpillEnvelope(_ content: String) -> Bool {
         content.contains(marker)
@@ -151,9 +196,10 @@ enum ToolResultSpillFormatter {
               !toolCallId.isEmpty else {
             return ApplyResult(result: result, spilled: false)
         }
-        let threshold = ToolRegistrySpillPolicy.effectiveMaxResultSizeBeforeSpill(
-            entry: spillContext.entry,
-            configuration: configuration
+        let request = ToolResultSpillEnvelope.request(in: result)
+        let threshold = min(
+            ToolRegistrySpillPolicy.effectiveMaxResultSizeBeforeSpill(entry: spillContext.entry, configuration: configuration),
+            request.maxBytes ?? .max
         )
         let byteCount = Data(result.content.utf8).count
         guard byteCount > threshold else {
@@ -170,10 +216,9 @@ enum ToolResultSpillFormatter {
                 )
                 return ApplyResult(result: result, spilled: false)
             }
-            let preview = ToolResultSpillEnvelope.previewPrefix(
-                for: result.content,
-                maxBytes: configuration.spillPreviewMaxBytes
-            )
+            let preview = request.headAndTail
+                ? ToolResultSpillEnvelope.previewHeadAndTail(for: result.content, maxBytes: configuration.spillPreviewMaxBytes)
+                : ToolResultSpillEnvelope.previewPrefix(for: result.content, maxBytes: configuration.spillPreviewMaxBytes)
             let envelope = ToolResultSpillEnvelope.make(
                 preview: preview,
                 spillPath: writeResult.fileURL.path,

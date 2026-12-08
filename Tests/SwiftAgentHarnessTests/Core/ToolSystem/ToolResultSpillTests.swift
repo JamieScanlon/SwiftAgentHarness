@@ -65,6 +65,58 @@ struct ToolResultSpillTests {
         #expect(spilled == content)
     }
 
+    @Test("A result can ask to spill below its entry's limit, previewed by head and tail")
+    func requestedSpill() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spill-request-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let harness = try makeHarness(root: root)
+        let content = "HEAD" + String(repeating: "m", count: 300) + "TAIL"
+        let config = ToolResultFormattingConfiguration(
+            enabled: true,
+            spillEnabled: true,
+            spillPreviewMaxBytes: 40,
+            defaultMaxResultSizeBeforeSpill: 10_000
+        )
+        let plain = ToolResult(success: true, content: content, metadata: .object([:]), toolCallId: "call-plain")
+        let untouched = ToolResultFormattingStack.apply(
+            result: plain,
+            stage: .runtime,
+            configuration: config,
+            spillContext: spillContext(conversationID: UUID(), persistence: harness)
+        )
+        #expect(untouched.content == content)
+
+        let asking = ToolResult(
+            success: true,
+            content: content,
+            metadata: ToolResultSpillEnvelope.requestMetadata(maxBytes: 100, headAndTail: true),
+            toolCallId: "call-asking"
+        )
+        let spilled = ToolResultFormattingStack.apply(
+            result: asking,
+            stage: .runtime,
+            configuration: config,
+            spillContext: spillContext(conversationID: UUID(), persistence: harness)
+        )
+        #expect(spilled.content.contains(ToolResultSpillEnvelope.marker))
+        #expect(spilled.content.contains("HEAD"))
+        #expect(spilled.content.contains("TAIL"))
+        #expect(spilled.content.contains("bytes omitted"))
+    }
+
+    @Test("A head-and-tail preview keeps whole characters and says how much it left out")
+    func headAndTailPreview() {
+        let content = String(repeating: "é", count: 50)
+        let preview = ToolResultSpillEnvelope.previewHeadAndTail(for: content, maxBytes: 21)
+        #expect(preview.hasPrefix("ééééé"))
+        #expect(preview.hasSuffix("ééééé"))
+        #expect(preview.contains("[80 bytes omitted]"))
+        #expect(ToolResultSpillEnvelope.previewHeadAndTail(for: "short", maxBytes: 21) == "short")
+    }
+
     @Test("re-spill for same tool call id is idempotent")
     func idempotentRespill() throws {
         let root = FileManager.default.temporaryDirectory

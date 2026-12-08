@@ -108,6 +108,14 @@ struct CodeToolProviderTests {
         #expect(!CodeToolProvider.isUntrusted(result))
     }
 
+    @Test("A code result asks to spill past its output budget, with a head-and-tail preview")
+    func spillRequest() {
+        let run = CodeModeRun(ending: .returned(valueJSON: "1"), output: [], nestedCalls: [], untrusted: false)
+        let result = CodeToolProvider.assemble(run, title: nil, toolCallId: "outer", maxOutputTokens: 2_000)
+        #expect(ToolResultSpillEnvelope.request(in: result) == ToolResultSpillEnvelope.Request(maxBytes: 8_000, headAndTail: true))
+        #expect(!CodeToolProvider.isUntrusted(result), "the spill request leaves the code metadata intact")
+    }
+
     @Test("A thrown error carries its stack and the nested calls already made")
     func assembleThrew() {
         let run = CodeModeRun(

@@ -44,6 +44,7 @@ struct CodeToolProvider: ToolProvider {
     static let toolName = "code"
     static let resultMetadataKey = "codeMode"
     static let checkpointKey = "codeMode"
+    static let approximateBytesPerToken = 4
 
     /// The fixed part of the description; the TypeScript declarations section is appended per turn.
     static let baseDescription = """
@@ -154,10 +155,16 @@ struct CodeToolProvider: ToolProvider {
             do {
                 try await installation.store.commitStore(services.pendingWrites, outerCallID: outerCallID, conversationID: conversationID)
             } catch {
-                return Self.assemble(run, title: Self.title(arguments), toolCallId: toolCall.id, storeError: "\(error)")
+                return Self.assemble(
+                    run,
+                    title: Self.title(arguments),
+                    toolCallId: toolCall.id,
+                    maxOutputTokens: start.start.limits.maxOutputTokens,
+                    storeError: "\(error)"
+                )
             }
         }
-        return Self.assemble(run, title: Self.title(arguments), toolCallId: toolCall.id)
+        return Self.assemble(run, title: Self.title(arguments), toolCallId: toolCall.id, maxOutputTokens: start.start.limits.maxOutputTokens)
     }
 
     // MARK: - Parking
@@ -186,7 +193,13 @@ struct CodeToolProvider: ToolProvider {
 
     /// The program's output in order, then its return value as JSON, then on failure the error with program line
     /// numbers. Every case lists the nested calls already made.
-    static func assemble(_ run: CodeModeRun, title: String?, toolCallId: String?, storeError: String? = nil) -> ToolResult {
+    static func assemble(
+        _ run: CodeModeRun,
+        title: String?,
+        toolCallId: String?,
+        maxOutputTokens: Int? = nil,
+        storeError: String? = nil
+    ) -> ToolResult {
         var parts: [ToolResultContentPart] = []
         var text: [String] = []
         func flushText() {
@@ -244,10 +257,18 @@ struct CodeToolProvider: ToolProvider {
             "nestedCalls": .array(run.nestedCalls.map(recordJSON)),
         ]
         if let title { metadata["title"] = .string(title) }
+        var root: [String: JSON] = [resultMetadataKey: .object(metadata)]
+        // Past the program's output budget the result spills to a file, previewed by its head and tail.
+        if case .object(let spill) = ToolResultSpillEnvelope.requestMetadata(
+            maxBytes: maxOutputTokens.map { $0 * approximateBytesPerToken },
+            headAndTail: true
+        ) {
+            root.merge(spill) { _, new in new }
+        }
         return ToolResult(
             success: success,
             parts: parts,
-            metadata: .object([resultMetadataKey: .object(metadata)]),
+            metadata: .object(root),
             toolCallId: toolCallId,
             error: error
         )
