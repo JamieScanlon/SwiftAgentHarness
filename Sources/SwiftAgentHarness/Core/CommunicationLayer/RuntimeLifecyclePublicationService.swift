@@ -122,7 +122,8 @@ actor RuntimeLifecyclePublicationService {
             executionEnvironmentAdapterID: payload.executionEnvironmentAdapterID,
             executionIsolationLevel: payload.executionIsolationLevel,
             source: payload.source,
-            createdAt: payload.updatedAt
+            createdAt: payload.updatedAt,
+            parentToolCallID: payload.parentToolCallID
         )
         do {
             try await deps.persistenceDomain.routingPersistToolAuditLifecycleEvent(

@@ -85,7 +85,6 @@ struct CodeToolProvider: ToolProvider {
 
     let installation: CodeModeInstallation
     let resolveConversationID: @Sendable () -> UUID?
-    var onRecord: @Sendable (UUID, CodeModeNestedCallRecord) async -> Void = { _, _ in }
 
     var name: String { "CodeMode" }
 
@@ -140,15 +139,13 @@ struct CodeToolProvider: ToolProvider {
             provenance: provenance
         )
         let calls = CodeModeNestedCalls(dispatcher: dispatcher, catalog: catalog, outerCallID: outerCallID)
-        let record = onRecord
         let run = await CodeModeExecutor(engine: engine, journals: installation.journals).execute(
             conversationID: conversationID,
             start: start,
             services: services,
             calls: calls,
             resume: Self.resume(from: ToolParkWake.current),
-            provenance: provenance,
-            onRecord: { await record(conversationID, $0) }
+            provenance: provenance
         )
         if case .suspended(let nestedCallID, let park) = run.ending {
             return Self.outerPark(park, nestedCallID: nestedCallID).toolResult(toolCallId: toolCall.id)

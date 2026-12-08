@@ -219,6 +219,79 @@ struct ToolCallersTests {
         #expect(requests.first?.1 == ToolCallParent(toolCallID: "outer-1", toolName: "outer", callerKind: .tool))
     }
 
+    @Test("Nested calls are observed from start to outcome, with their parent")
+    func nestedObserver() async throws {
+        let orchestrator = SwiftAgentKitOrchestrator(
+            llm: StubTurnLoopLLM(),
+            config: OrchestratorConfig(streamingEnabled: true, mcpEnabled: false, a2aEnabled: false),
+            toolManager: ToolManager(providers: [CompositeToolProvider()])
+        )
+        let entries = [entry("outer"), entry("inner", tags: [ToolCallers.tag([.tools])]), entry("ask_user")]
+        let decisions = entries.map { (entry: $0, decision: ToolAvailabilityDecision.allowedDefault) }
+        let conversation = conversation()
+        let offered = ToolOfferResolution.offered(decisions, conversation: conversation)
+        let snapshot = RuntimeToolTurnPolicySnapshot(
+            availabilitySnapshots: offered.map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            effectiveEntries: offered.filter { $0.decision.isAdvertisedToModel }.map(\.entry),
+            callableSnapshots: ToolOfferResolution.callable(decisions).map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            dispatchContract: .conservativeDefault
+        )
+        let seen = Mutex<[String]>([])
+        _ = await AgentLoopToolDispatch.dispatch(
+            call: ToolCallRequest(id: "outer-1", name: "outer", arguments: .object([:])),
+            conversationID: conversation.id,
+            runID: nil,
+            orchestrator: orchestrator,
+            snapshot: snapshot,
+            conversation: conversation,
+            nestedObserver: { call, parent, phase in
+                let label: String
+                switch phase {
+                case .started: label = "start"
+                case .finished(.completed, _): label = "completed"
+                case .finished(.refused, _): label = "refused"
+                case .finished: label = "other"
+                }
+                let hasID = call.id?.hasPrefix("outer-1.") == true
+                seen.withLock { $0.append("\(call.name):\(label):\(parent.toolCallID):\(hasID)") }
+            }
+        )
+        #expect(seen.withLock { $0 } == [
+            "inner:start:outer-1:true", "inner:completed:outer-1:true",
+            "ask_user:start:outer-1:true", "ask_user:refused:outer-1:true",
+            "missing:start:outer-1:true", "missing:refused:outer-1:true",
+        ])
+    }
+
+    @Test("Nested call events are tool events carrying the parent call")
+    func nestedLifecycleEvents() async throws {
+        let published = Mutex<[RuntimeLifecycleEventPayload]>([])
+        let emitter = AgentRuntimeLifecycleEmitter { _, payload in published.withLock { $0.append(payload) } }
+        let modelID = UUID()
+        let observer = AgentRuntimeSessionService.nestedToolCallObserver(
+            conversationID: UUID(),
+            runID: UUID(),
+            iteration: 2,
+            modelID: modelID,
+            lifecycleEmitter: emitter
+        )
+        let call = ToolCallRequest(id: "toolu_1.c1", name: "read_file", arguments: .object([:]))
+        let parent = ToolCallParent(toolCallID: "toolu_1", toolName: "code", callerKind: .program)
+        await observer(call, parent, .started)
+        await observer(call, parent, .finished(.refused("Unknown tool: read_file."), elapsedMilliseconds: 4))
+        let events = published.withLock { $0 }
+        #expect(events.map(\.name) == [.toolCallStarted, .toolCallFailed])
+        #expect(events.allSatisfy { $0.parentToolCallID == "toolu_1" && $0.toolCallID == "toolu_1.c1" && $0.toolName == "read_file" })
+        #expect(events.last?.errorClass == "refused")
+        #expect(events.last?.elapsedMs == 4)
+
+        let encoded = try JSONEncoder().encode(events[0])
+        var object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object.removeValue(forKey: "parentToolCallID")
+        let older = try JSONDecoder().decode(RuntimeLifecycleEventPayload.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(older.parentToolCallID == nil, "payloads written before the field still decode")
+    }
+
     @Test("A model call to a tools-only tool fails as if the tool were unknown")
     func modelCallToToolsOnly() async {
         let orchestrator = SwiftAgentKitOrchestrator(

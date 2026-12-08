@@ -4,6 +4,15 @@ import SwiftAgentKit
 import SwiftAgentKitOrchestrator
 
 /// How a nested call ended, as the tool or program that made it sees it.
+/// Where a nested call is: about to dispatch, or finished with its outcome.
+enum NestedToolCallPhase: Sendable {
+    case started
+    case finished(NestedToolCallOutcome, elapsedMilliseconds: Int)
+}
+
+/// Watches nested calls so they get the same events direct calls do, plus their parent.
+typealias NestedToolCallObserver = @Sendable (ToolCallRequest, ToolCallParent, NestedToolCallPhase) async -> Void
+
 enum NestedToolCallOutcome: Sendable {
     case completed(ToolResult)
     /// Refused before it ran: an unknown tool, one only the model may call, or a policy denial. The text says why
@@ -94,13 +103,22 @@ extension AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)?,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings,
-        approval: NestedToolApproval? = nil
+        approval: NestedToolApproval? = nil,
+        observer: NestedToolCallObserver? = nil
     ) -> NestedToolDispatcher {
         NestedToolDispatcher(
             callableEntries: snapshot.callableEntries,
             deferredToolNames: Set(snapshot.deferredSnapshots.map(\.entry.name))
         ) { call, parent in
-            await dispatchNested(
+            let call = ToolCallRequest(
+                id: call.id ?? "\(parent.toolCallID).\(UUID().uuidString.prefix(8).lowercased())",
+                name: call.name,
+                arguments: call.arguments,
+                parent: call.parent
+            )
+            await observer?(call, parent, .started)
+            let started = ContinuousClock.now
+            let outcome = await dispatchNested(
                 call: call,
                 parent: parent,
                 conversationID: conversationID,
@@ -114,6 +132,9 @@ extension AgentLoopToolDispatch {
                 tenancyPolicy: tenancyPolicy,
                 approval: approval
             )
+            let elapsed = started.duration(to: .now)
+            await observer?(call, parent, .finished(outcome, elapsedMilliseconds: Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)))
+            return outcome
         }
     }
 

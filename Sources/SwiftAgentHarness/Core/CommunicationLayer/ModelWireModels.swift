@@ -1676,6 +1676,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var continuedRunID: UUID?
     /// `run.parked`: what the run waits on.
     public var park: ParkSummary?
+    /// `tool.*` events for a nested call: the call it runs under, such as the `code` call whose program made it.
+    public var parentToolCallID: String?
     public var updatedAt: Date
 
     public init(
@@ -1734,8 +1736,10 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         recoveryAction: RunRecoveryAction? = nil,
         continuedRunID: UUID? = nil,
         park: ParkSummary? = nil,
+        parentToolCallID: String? = nil,
         updatedAt: Date = Date()
     ) {
+        self.parentToolCallID = parentToolCallID
         self.schemaVersion = schemaVersion
         self.name = name
         self.conversationID = conversationID

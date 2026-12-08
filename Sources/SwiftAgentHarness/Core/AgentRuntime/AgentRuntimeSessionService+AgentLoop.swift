@@ -450,6 +450,13 @@ extension AgentRuntimeSessionService {
                         modelID: modelID,
                         runtimePolicy: runtimePolicy,
                         lifecycleEmitter: lifecycleEmitter
+                    ),
+                    nestedObserver: Self.nestedToolCallObserver(
+                        conversationID: conversationID,
+                        runID: runID,
+                        iteration: iteration,
+                        modelID: modelID,
+                        lifecycleEmitter: lifecycleEmitter
                     )
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {

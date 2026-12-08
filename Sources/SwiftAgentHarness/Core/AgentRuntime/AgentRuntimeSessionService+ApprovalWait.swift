@@ -295,4 +295,49 @@ extension AgentRuntimeSessionService {
             }
         )
     }
+
+    /// Publishes a nested call's start and end as `tool.*` lifecycle events carrying the parent call.
+    static func nestedToolCallObserver(
+        conversationID: UUID,
+        runID: UUID?,
+        iteration: Int,
+        modelID: UUID,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    ) -> NestedToolCallObserver {
+        { call, parent, phase in
+            let lifecyclePhase: NestedToolCallLifecycleInfo.Phase
+            var elapsed: Int?
+            switch phase {
+            case .started:
+                lifecyclePhase = .started
+            case .finished(let outcome, let elapsedMilliseconds):
+                elapsed = elapsedMilliseconds
+                switch outcome {
+                case .completed(let result) where result.success:
+                    lifecyclePhase = .completed(outcome: nil)
+                case .completed(let result):
+                    lifecyclePhase = .failed(errorClass: "tool_error", message: result.error ?? result.content)
+                case .refused(let reason):
+                    lifecyclePhase = .failed(errorClass: "refused", message: reason)
+                case .approvalRequired:
+                    lifecyclePhase = .failed(errorClass: "approval_required", message: "\(call.name) needs approval.")
+                case .parked:
+                    lifecyclePhase = .completed(outcome: "parked")
+                }
+            }
+            await lifecycleEmitter.emit(
+                .nestedToolCall(NestedToolCallLifecycleInfo(
+                    phase: lifecyclePhase,
+                    iteration: iteration,
+                    modelID: modelID,
+                    toolName: call.name,
+                    toolCallID: call.id,
+                    parentToolCallID: parent.toolCallID,
+                    elapsedMs: elapsed
+                )),
+                conversationID: conversationID,
+                runID: runID
+            )
+        }
+    }
 }

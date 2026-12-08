@@ -139,6 +139,8 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     let executionIsolationLevel: String?
     let source: String?
     let createdAt: Date
+    /// Set for a nested call: the call it ran under.
+    var parentToolCallID: String? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {

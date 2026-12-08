@@ -68,6 +68,24 @@ enum AgentRuntimeLifecycleEmit: Sendable {
     case toolApprovalRequired(ToolApprovalRequiredInfo)
     case toolApprovalResolved(ToolApprovalResolvedInfo)
     case turnTerminal(ConversationRunTerminalReason)
+    /// The same `tool.*` events a direct call gets, for a call made from inside another call.
+    case nestedToolCall(NestedToolCallLifecycleInfo)
+}
+
+struct NestedToolCallLifecycleInfo: Sendable {
+    enum Phase: Sendable {
+        case started
+        case completed(outcome: String?)
+        case failed(errorClass: String, message: String)
+    }
+
+    var phase: Phase
+    var iteration: Int
+    var modelID: UUID
+    var toolName: String
+    var toolCallID: String?
+    var parentToolCallID: String
+    var elapsedMs: Int?
 }
 
 struct AgentRuntimeLifecycleEmitter {
@@ -247,6 +265,40 @@ struct AgentRuntimeLifecycleEmitter {
                     approvalPresentation: info.presentation,
                     toolCallID: info.toolCallID,
                     source: info.source
+                )
+            )
+        case .nestedToolCall(let info):
+            let name: RuntimeLifecycleEventName
+            var outcome: String?
+            var errorClass: String?
+            var message: String?
+            switch info.phase {
+            case .started:
+                name = .toolCallStarted
+            case .completed(let completedOutcome):
+                name = .toolCallCompleted
+                outcome = completedOutcome
+            case .failed(let failedClass, let failedMessage):
+                name = .toolCallFailed
+                errorClass = failedClass
+                message = failedMessage
+            }
+            await publishPayload(
+                RuntimeLifecycleEventPayload(
+                    name: name,
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: info.iteration,
+                    modelID: info.modelID,
+                    toolName: info.toolName,
+                    policyReason: errorClass,
+                    toolCallID: info.toolCallID,
+                    summaryText: message,
+                    errorClass: errorClass,
+                    elapsedMs: info.elapsedMs,
+                    source: source,
+                    outcome: outcome,
+                    parentToolCallID: info.parentToolCallID
                 )
             )
         case .turnTerminal(let reason):
