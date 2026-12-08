@@ -12,8 +12,11 @@ struct ProgramLimits: Sendable, Equatable, Codable {
     /// WebAssembly instructions the VM may execute. Unlike the deadline it is deterministic, so a program that
     /// ran out live runs out at the same point on replay.
     var instructionBudget: UInt64 = 20_000_000_000
-    var maxOutputCharacters: Int = 40_000
-    var maxOutputItems: Int = 200
+    /// Hard cap on `text()` / `console.*` output; past it the execution fails.
+    var maxOutputCharacters: Int = 1_000_000
+    var maxOutputItems: Int = 1_000
+    /// Soft budget for the result the model sees; past it the result spills to a file with a preview.
+    var maxOutputTokens: Int = 10_000
     var maxInFlightCalls: Int = 16
     var maxQueuedCalls: Int = 64
     var maxNestedCalls: Int = 50
@@ -35,7 +38,7 @@ struct ProgramLimits: Sendable, Equatable, Codable {
             limits.timeoutMilliseconds = min(limits.timeoutMilliseconds, timeout)
         }
         if let tokens = Self.positiveInteger(fields["max_output_tokens"]) {
-            limits.maxOutputCharacters = min(limits.maxOutputCharacters, tokens * 4)
+            limits.maxOutputTokens = min(limits.maxOutputTokens, tokens)
         }
         return limits
     }

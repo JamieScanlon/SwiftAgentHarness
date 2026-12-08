@@ -214,7 +214,7 @@ struct QuickJSWasmProgramEngineTests {
         let limits = ProgramLimits()
         let tighter = limits.tightened(bySource: "// @options: {\"timeout_ms\": 5000, \"max_output_tokens\": 100}\nreturn 1;")
         #expect(tighter.timeoutMilliseconds == 5000)
-        #expect(tighter.maxOutputCharacters == 400)
+        #expect(tighter.maxOutputTokens == 100)
         let looser = limits.tightened(bySource: "// @options: {\"timeout_ms\": 999999999}\nreturn 1;")
         #expect(looser == limits)
         #expect(limits.tightened(bySource: "return 1;") == limits)
