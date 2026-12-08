@@ -3,7 +3,7 @@
 This covers the Tool System pages updated alongside code mode: `schema-and-registration.md § Callers`,
 `deferred-tools.md`, and the three-channel rule in `result-formatting.md`. It lists where the Swift implementation
 knowingly departs from the spec, what isn't implemented yet, and questions about the spec itself. Code mode has its
-own plan in `CODE_MODE_PLAN.md`.
+own plan in `CODE_MODE_PLAN.md` and notes in `CODE_MODE_SPEC_NOTES.md`.
 
 ## What landed
 

@@ -5,6 +5,10 @@ This plan scopes the code-mode work, phase 4 of the tool-system update. The spec
 `callers` (`ToolCallers`, `NestedToolDispatcher`), deferred tools (`DeferredToolLoading`, `DeferredToolDirectory`)
 and result channels (`ToolResultChannels`).
 
+**Status:** every work item below has landed. The engine is WasmKit running QuickJS-ng. Departures, gaps and spec
+questions are in `CODE_MODE_SPEC_NOTES.md`. The protocol sketch under "Shape" predates the implementation; the
+shipped seam is `ProgramEngine.open(_:services:)`, which returns a `ProgramSession` the executor steps.
+
 ## Shape
 
 The `code` tool is an ordinary tool provider. Its executor runs a program in a VM, and every `tools.<name>(args)`
