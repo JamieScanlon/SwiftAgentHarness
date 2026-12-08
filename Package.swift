@@ -30,6 +30,7 @@ let package = Package(
     //    .package(url: "https://github.com/JamieScanlon/OllamaKit.git", revision: "56f78f94c1684bffd2bf61d62f4eb539cd04645f"),
         .package(url: "https://github.com/vapor/vapor.git", from: "4.121.4"),
         .package(url: "https://github.com/vapor/jwt-kit.git", from: "5.0.0"),
+        .package(url: "https://github.com/swiftwasm/WasmKit.git", from: "0.5.1"),
     ],
     targets: [
         .target(
@@ -43,9 +44,11 @@ let package = Package(
                 .product(name: "SwiftAgentKitA2A", package: "SwiftAgentKit"),
                 .product(name: "JWTKit", package: "jwt-kit"),
                 .product(name: "Vapor", package: "vapor"),
+                .product(name: "WasmKit", package: "WasmKit"),
             ],
             resources: [
                 .process("Backends/ExecutionEnvironments/manifests"),
+                .copy("Core/ToolSystem/CodeMode/Engine/quickjs-codemode.wasm"),
             ]
         ),
         .target(
