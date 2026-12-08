@@ -82,6 +82,7 @@ struct CodeModeExecutor: Sendable {
         services: any ProgramHostServices,
         calls: any CodeModeNestedCalling,
         resume: CodeModeResume? = nil,
+        provenance: CodeModeProvenance = CodeModeProvenance(),
         onRecord: @escaping @Sendable (CodeModeNestedCallRecord) async -> Void = { _ in }
     ) async -> CodeModeRun {
         let attemptStarted = ContinuousClock.now
@@ -93,6 +94,14 @@ struct CodeModeExecutor: Sendable {
                 return CodeModeRun(ending: .failed(.divergence(problem)), output: [], nestedCalls: [], untrusted: false)
             }
             journal = prior
+        } else if resume != nil {
+            // Starting over would repeat the nested calls already made, side effects and all.
+            return CodeModeRun(
+                ending: .failed(.journal("the parked program's journal is gone, so it can't resume")),
+                output: [],
+                nestedCalls: [],
+                untrusted: false
+            )
         } else {
             journal = CodeModeJournal(start: fresh)
             do {
@@ -152,6 +161,7 @@ struct CodeModeExecutor: Sendable {
                         return .failed(.divergence(problem))
                     }
                     let record = state.settleReplayed(entry)
+                    if entry.untrusted { provenance.markUntrusted() }
                     await onRecord(record)
                     do {
                         step = try await session.deliver(ProgramDelivery(callID: entry.callID, clock: entry.clock, outcome: entry.outcome))
@@ -210,6 +220,7 @@ struct CodeModeExecutor: Sendable {
                         session.abort()
                         return .failed(.journal("\(error)"))
                     }
+                    if untrusted { provenance.markUntrusted() }
                     await onRecord(state.settle(entry))
                     do {
                         step = try await session.deliver(ProgramDelivery(callID: id, clock: state.clock, outcome: outcome))
@@ -229,7 +240,12 @@ struct CodeModeExecutor: Sendable {
         } else {
             await journals.remove(conversationID: conversationID, outerCallID: fresh.outerCallID)
         }
-        return CodeModeRun(ending: ending, output: state.output, nestedCalls: state.records, untrusted: state.untrusted)
+        return CodeModeRun(
+            ending: ending,
+            output: state.output,
+            nestedCalls: state.records,
+            untrusted: state.untrusted || provenance.isUntrusted
+        )
     }
 
     private enum Event: Sendable {

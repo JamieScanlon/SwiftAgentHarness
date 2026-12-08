@@ -498,7 +498,7 @@ actor ConversationMessagingRuntimeService {
     private func applyInjectionProbeMiddleware(toolCall: ToolCall, result: ToolResult) async -> ToolResult {
         guard let probe = deps.decisionConsumers.injectionProbe else { return result }
         let entry = await toolEntryLookup.entry(named: toolCall.name)
-        let external = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry)
+        let external = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry, result: result)
         guard external.shouldWrap else { return result }
         let conversationID = await runtimeScopedConversationID()
         let patches = await DecisionRolePatchLoader.patches(

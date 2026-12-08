@@ -34,6 +34,8 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
     public var legacyStreamedTextSurfaces: Set<String>
     /// Rewrites remote images and data-carrying links in assistant text while the model's context holds external content.
     public var untrustedLinkPolicy: UntrustedLinkPolicy
+    /// When the model is offered the `code` tool instead of the full tool catalog.
+    public var codeMode: CodeModeConfiguration = CodeModeConfiguration()
 
     public static let `default` = AgentHarnessConfiguration(
         strictAgentHarnessPrompts: true,

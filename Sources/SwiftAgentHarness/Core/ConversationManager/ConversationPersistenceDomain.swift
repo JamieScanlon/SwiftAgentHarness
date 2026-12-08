@@ -190,6 +190,27 @@ public actor ConversationPersistenceDomain {
         )
     }
 
+    func appendCodeStoreCommittedEvent(conversationID: UUID, payload: CodeModeStoreCommittedEventPayload) throws {
+        try TranscriptConversationJournalWriter.appendRawJournalEntry(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID,
+            kind: .codeStoreCommitted,
+            innerPayloadJSON: ConversationEventCodec.encode(payload),
+            createdAt: Date(),
+            expectedRawSequence: nil
+        )
+    }
+
+    func codeStoreCommits(conversationID: UUID) -> [CodeModeStoreCommittedEventPayload] {
+        TranscriptConversationJournalWriter.loadEventsWithFrontier(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID
+        ).0.compactMap { event in
+            guard event.kind == ConversationEventKind.codeStoreCommitted.rawValue else { return nil }
+            return ConversationEventCodec.decode(CodeModeStoreCommittedEventPayload.self, from: event.payloadJSON)
+        }
+    }
+
     func routingAppendInteractionModeChangedEvent(
         conversationID: UUID,
         payload: InteractionModeChangedEventPayload,

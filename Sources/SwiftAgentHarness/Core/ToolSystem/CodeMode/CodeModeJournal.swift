@@ -94,3 +94,34 @@ struct FileCodeModeJournalStore: CodeModeJournalStoring {
             .appendingPathComponent(String(safe) + ".json")
     }
 }
+
+/// Journals kept with the conversation's persisted artifacts, so they work on every persistence backend and are
+/// deleted with the conversation.
+struct PersistedCodeModeJournalStore: CodeModeJournalStoring {
+    let domain: ConversationPersistenceDomain
+
+    func journal(conversationID: UUID, outerCallID: String) async -> CodeModeJournal? {
+        guard let data = try? await domain.getEngineArtifact(conversationID: conversationID, key: Self.key(outerCallID)) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(CodeModeJournal.self, from: data)
+    }
+
+    func save(_ journal: CodeModeJournal, conversationID: UUID) async throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try await domain.putEngineArtifact(
+            conversationID: conversationID,
+            key: Self.key(journal.start.outerCallID),
+            data: try encoder.encode(journal)
+        )
+    }
+
+    func remove(conversationID: UUID, outerCallID: String) async {
+        try? await domain.evictEngineArtifacts(conversationID: conversationID, key: Self.key(outerCallID))
+    }
+
+    static func key(_ outerCallID: String) -> String {
+        "code-journal-" + String(outerCallID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+    }
+}

@@ -780,6 +780,13 @@ public actor OrchestratorRuntimeService {
                 }
             )
         )
+        let codeConv = activeConversation
+        providers.append(
+            CodeToolProvider(
+                installation: deps.codeMode,
+                resolveConversationID: { ConversationScope.current?.selfID ?? codeConv?.id }
+            )
+        )
         let modeConv = activeConversation
         providers.append(
             ModeTransitionToolProvider(

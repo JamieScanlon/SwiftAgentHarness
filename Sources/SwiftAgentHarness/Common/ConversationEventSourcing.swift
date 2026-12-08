@@ -10,6 +10,9 @@ enum ConversationEventKind: String {
     /// Deferred tools loaded into the conversation (`DeferredToolsLoadedEventPayload`). Branches rebuild their loaded
     /// set from these, up to the fork point.
     case deferredToolsLoaded = "deferred_tools_loaded"
+    /// A successful code-mode program's store writes (`CodeModeStoreCommittedEventPayload`). The store is folded from
+    /// these, so it survives compaction and a branch sees it as it was at the fork point.
+    case codeStoreCommitted = "code_store_committed"
     /// Turn summary for UI projection (`SummaryCreatedEventPayload`).
     case turnSummaryEvent = "turn_summary_event"
     case turnFinalized = "turn_finalized"

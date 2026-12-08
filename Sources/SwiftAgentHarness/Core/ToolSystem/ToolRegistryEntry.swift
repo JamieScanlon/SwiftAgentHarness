@@ -304,8 +304,25 @@ struct ToolRegistryEntry: Sendable {
     func withExecutionEnvironment(
         _ executionEnvironment: ExecutionEnvironmentDescriptor
     ) -> ToolRegistryEntry {
+        copy(executionEnvironment: executionEnvironment)
+    }
+
+    /// The same entry with a different model-facing description, such as one computed for this turn.
+    func replacingDescription(_ description: String) -> ToolRegistryEntry {
+        copy(definition: ToolDefinition(
+            name: definition.name,
+            description: description,
+            parameters: definition.parameters,
+            type: definition.type
+        ))
+    }
+
+    private func copy(
+        definition: ToolDefinition? = nil,
+        executionEnvironment: ExecutionEnvironmentDescriptor? = nil
+    ) -> ToolRegistryEntry {
         ToolRegistryEntry(
-            definition: definition,
+            definition: definition ?? self.definition,
             source: source,
             transportKind: transportKind,
             effectClass: effectClass,
@@ -313,7 +330,7 @@ struct ToolRegistryEntry: Sendable {
             policyTags: policyTags,
             groupPolicyTags: groupPolicyTags,
             haltsLoop: haltsLoop,
-            executionEnvironment: executionEnvironment,
+            executionEnvironment: executionEnvironment ?? self.executionEnvironment,
             normalizedSchemaFingerprint: normalizedSchemaFingerprint,
             normalizedSchemaVersion: normalizedSchemaVersion,
             normalizedTopLevelType: normalizedTopLevelType,

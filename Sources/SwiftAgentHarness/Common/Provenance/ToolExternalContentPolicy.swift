@@ -1,4 +1,5 @@
 import Foundation
+import SwiftAgentKit
 
 struct ToolExternalContentDecision: Sendable, Equatable {
     var shouldWrap: Bool
@@ -50,6 +51,16 @@ enum ToolExternalContentPolicy {
         WorkspaceFilesystemToolProvider.bashToolName,
         WorkspaceFilesystemToolProvider.processToolName,
     ]
+
+    /// The decision for a finished call. A `code` result carries untrusted content only when one of its nested calls
+    /// returned some, so it is wrapped exactly then.
+    static func resolve(toolName: String, entry: ToolRegistryEntry?, result: ToolResult) -> ToolExternalContentDecision {
+        guard toolName.lowercased() == CodeToolProvider.toolName else { return resolve(toolName: toolName, entry: entry) }
+        guard CodeToolProvider.isUntrusted(result) else {
+            return ToolExternalContentDecision(shouldWrap: false, source: .unknown, includeSecurityPreamble: false, from: nil)
+        }
+        return wrapDecision(source: .unknown, from: toolName, preamble: true)
+    }
 
     static func resolve(toolName: String, entry: ToolRegistryEntry?) -> ToolExternalContentDecision {
         let normalized = toolName.lowercased()

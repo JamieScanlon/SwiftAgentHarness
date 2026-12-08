@@ -38,6 +38,10 @@ struct ConversationRuntimeDependencies {
     let computerUse: ComputerUseInstallation
     /// Each conversation's deferred tools `tool_search` can load, refreshed with every turn snapshot.
     let deferredTools = DeferredToolCatalog()
+    /// The code-mode engine and its durable state.
+    var codeMode: CodeModeInstallation {
+        .bundled(journals: PersistedCodeModeJournalStore(domain: persistenceDomain), store: persistenceDomain)
+    }
     /// Classifier-assisted gating between the rules and the human. `nil` means the layer is off.
     let toolApprovalClassifierGate: ToolApprovalClassifierGate?
     /// Optional `decide` consumers (memory gate, skill filter, guardrails, injection probe, router). `.none` = all off.

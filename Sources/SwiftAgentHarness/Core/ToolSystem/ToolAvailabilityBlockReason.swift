@@ -30,4 +30,7 @@ public enum ToolAvailabilityBlockReason: String, Sendable, CaseIterable, Equatab
     /// The tool's `callers` exclude the model: other tools and programs may call it, but it is never offered. Not a
     /// policy block.
     case modelNotACaller
+    /// Code mode is on: programs call this tool through `code`, so it isn't offered to the model directly. With code
+    /// mode off, the `code` tool itself carries this reason. Not a policy block.
+    case behindCodeMode
 }

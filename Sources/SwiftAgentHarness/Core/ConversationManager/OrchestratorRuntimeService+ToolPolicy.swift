@@ -326,18 +326,35 @@ extension OrchestratorRuntimeService {
         for name in await deps.deferredTools.newlyUnfitPins(unfitPins) {
             deps.logger?.warning("[ToolSearch] pinned tool \(name) doesn't fit the pinned-tool budget and stays deferred")
         }
-        let offered = resolved
+        let deferredNames = Set(candidates.map(\.name))
+        let callableDecisions = ToolOfferResolution.callable(decisions)
+        let presented = CodeModeActivation.offered(
+            resolved,
+            active: await isCodeModeActive(for: conversation),
+            callable: callableDecisions.map(\.entry),
+            deferredNames: deferredNames
+        )
+        let offered = presented
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
-        let callable = ToolOfferResolution.callable(decisions)
+        let callable = callableDecisions
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
-        let deferredNames = Set(DeferredToolLoading.candidates(resolved).map(\.name))
         let deferred = decisions
             .filter { deferredNames.contains($0.entry.name) }
             .map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) }
             .sorted { $0.entry.name < $1.entry.name }
         return (offered, callable, deferred)
+    }
+
+    /// Code mode for this conversation's model: configuration first, then the model's evaluated suitability.
+    func isCodeModeActive(for conversation: ModelConversation) async -> Bool {
+        let suitability = await deps.registryEntryProvider?(conversation.model.id)?.codeMode
+        return CodeModeActivation.isActive(
+            deps.agentHarness.codeMode,
+            modelName: conversation.model.modelName,
+            suitability: suitability
+        )
     }
 
     /// Keeps the directory of loadable tools in conversation metadata, where prompt assembly (and its replay) reads

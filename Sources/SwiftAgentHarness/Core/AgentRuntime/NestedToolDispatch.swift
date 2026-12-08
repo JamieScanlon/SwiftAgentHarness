@@ -23,8 +23,18 @@ struct NestedToolDispatcher: Sendable {
     @TaskLocal static var current: NestedToolDispatcher?
 
     private let dispatchCall: @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome
+    /// The tools nested calls may reach this turn: enabled, past the availability plane, `callers` including tools.
+    let callableEntries: [ToolRegistryEntry]
+    /// Callable tools that are deferred: reachable by programs, left out of declarations shown to the model.
+    let deferredToolNames: Set<String>
 
-    init(_ dispatch: @escaping @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome) {
+    init(
+        callableEntries: [ToolRegistryEntry] = [],
+        deferredToolNames: Set<String> = [],
+        _ dispatch: @escaping @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome
+    ) {
+        self.callableEntries = callableEntries
+        self.deferredToolNames = deferredToolNames
         self.dispatchCall = dispatch
     }
 
@@ -85,7 +95,10 @@ extension AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings
     ) -> NestedToolDispatcher {
-        NestedToolDispatcher { call, parent in
+        NestedToolDispatcher(
+            callableEntries: snapshot.callableEntries,
+            deferredToolNames: Set(snapshot.deferredSnapshots.map(\.entry.name))
+        ) { call, parent in
             await dispatchNested(
                 call: call,
                 parent: parent,

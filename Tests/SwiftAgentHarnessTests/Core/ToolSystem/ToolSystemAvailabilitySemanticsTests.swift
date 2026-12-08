@@ -29,7 +29,7 @@ struct ToolSystemAvailabilitySemanticsTests {
         #expect(ToolAvailabilityBlockReason.routingToolWhitelist.rawValue == "routingToolWhitelist")
         #expect(ToolAvailabilityBlockReason.deferredUntilLoaded.rawValue == "deferredUntilLoaded")
         #expect(ToolAvailabilityBlockReason.modelNotACaller.rawValue == "modelNotACaller")
-        #expect(ToolAvailabilityBlockReason.allCases.count == 12)
+        #expect(ToolAvailabilityBlockReason.allCases.count == 13)
     }
 
     @Test("registry entries classify local mcp a2a and unknown sources deterministically")
