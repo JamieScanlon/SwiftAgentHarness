@@ -489,6 +489,18 @@ actor ConversationMessagingRuntimeService {
                 ) { toolCall, result in
                     await self.applyExternalContentMiddleware(toolCall: toolCall, result: result)
                 },
+                ToolResultMiddlewareRegistration(
+                    id: "secret-redaction",
+                    stage: .runtimeDelivery,
+                    order: 1000
+                ) { _, result in
+                    let registry = self.deps.secrets.redactor
+                    if await registry.isEmpty, !SecretResultRedaction.mayCarryPlaceholder(result) { return result }
+                    let conversationID = await self.runtimeScopedConversationID()
+                    let owner = await conversationID.asyncFlatMap { await self.deps.persistenceDomain.modelConversation(id: $0) }
+                        .map { SecretOwnerScope(accountID: $0.ownerAccountID) } ?? .local
+                    return await SecretResultRedaction.scrub(result, owner: owner, registry: registry)
+                },
             ]
         )
     }

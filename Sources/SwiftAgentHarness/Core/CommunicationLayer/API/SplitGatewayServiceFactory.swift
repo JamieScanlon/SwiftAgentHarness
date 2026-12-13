@@ -10,6 +10,7 @@ public struct HarnessRuntimeGraph {
     let subAgentCompletionHost: any SubAgentCompletionIngressHosting
     let subAgentCompletion: any SubAgentCompletionIngressServicing
     var computerUse: ComputerUseInstallation?
+    var secrets: SecretsService?
 }
 
 /// Explicit gateway service instances built without a monolithic host owner.
@@ -25,6 +26,7 @@ public struct HarnessServiceGraph {
     let subAgentCompletion: any SubAgentCompletionIngressServicing
     let runtime: any APILayerChatRuntimeManaging
     var computerUse: ComputerUseInstallation?
+    var secrets: SecretsService?
 
     var conversationAdapter: APILayerConversationAdapter {
         APILayerConversationAdapter(
@@ -37,7 +39,8 @@ public struct HarnessServiceGraph {
             policy: policy,
             subAgentLifecycle: subAgentLifecycle,
             subAgentCompletion: subAgentCompletion,
-            computerUse: computerUse
+            computerUse: computerUse,
+            secrets: secrets
         )
     }
 
@@ -74,7 +77,8 @@ public enum SplitGatewayServiceFactory {
                 agentRuntime: runtimeGraph.agentRuntime,
                 conversationReplay: runtimeGraph.conversationReplay
             ),
-            computerUse: runtimeGraph.computerUse
+            computerUse: runtimeGraph.computerUse,
+            secrets: runtimeGraph.secrets
         )
     }
 
@@ -117,7 +121,8 @@ public enum SplitGatewayServiceFactory {
             subAgentLifecycleHost: subAgentLifecycleHost,
             subAgentCompletionHost: subAgentCompletionHost,
             subAgentCompletion: subAgentCompletion,
-            computerUse: services.subAgentSpawnService.deps.computerUse
+            computerUse: services.subAgentSpawnService.deps.computerUse,
+            secrets: services.subAgentSpawnService.deps.secrets
         )
     }
 
@@ -136,7 +141,8 @@ public enum SplitGatewayServiceFactory {
             subAgentLifecycleHost: subAgentLifecycleHost,
             subAgentCompletionHost: subAgentCompletionHost,
             subAgentCompletion: subAgentCompletion,
-            computerUse: host.runtimeDependencies.computerUse
+            computerUse: host.runtimeDependencies.computerUse,
+            secrets: host.runtimeDependencies.secrets
         )
     }
 

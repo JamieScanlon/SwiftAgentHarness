@@ -94,6 +94,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiCancelActiveSubAgentInvocation(parentConversationID: UUID, lifecycleID: String) async throws
     /// Controls for the computer-use specialists working for a conversation; nil when the host has no computer use.
     func apiComputerUseControl() async -> ComputerUseControlService?
+    /// The secrets backend, for answering masked credential prompts; nil when the host has none.
+    func apiSecrets() async -> SecretsService?
     /// A blob this conversation references: an attachment, a message image, or an image on a pending approval card.
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
     func apiPushCompletionAnnouncement(
@@ -631,6 +633,10 @@ extension APILayerConversationManaging {
     }
 
     func apiComputerUseControl() async -> ComputerUseControlService? {
+        nil
+    }
+
+    func apiSecrets() async -> SecretsService? {
         nil
     }
 

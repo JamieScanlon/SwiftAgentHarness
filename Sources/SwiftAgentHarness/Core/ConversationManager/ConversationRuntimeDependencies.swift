@@ -26,6 +26,9 @@ struct ConversationRuntimeDependencies {
     /// Each conversation's last real request, for cache-sharing internal calls.
     let cacheSharingBook: CacheSharingRequestBook = .shared
     let precomputedSummaries: PrecomputedSummaryStore = .shared
+    /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
+    /// installs a durable store.
+    let secrets = SecretsService(store: InMemorySecretStore())
     /// Computes compaction summaries while idle caches are still warm.
     let compactionPrecomputer = CompactionPrecomputer(
         summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),

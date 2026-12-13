@@ -754,7 +754,11 @@ public actor TUIApp {
                computerUseIndicator.liveView(for: lifecycleID) == nil {
                 await showComputerUseLiveView(lifecycleID)
             }
-        case .openFileForEdit:
+        case .secretInputRequired:
+            // The value is entered on the trusted link or in the settings page; the TUI never takes it in its composer.
+            guard let block = intent.secretInput else { return }
+            transcript.appendMessage(TUIMessage(role: .system, content: TUITextSanitizer.sanitizeSingleLine(block.textFallback)))
+        case .secretInputCleared, .openFileForEdit:
             break
         }
     }

@@ -1065,6 +1065,20 @@ public actor OrchestratorRuntimeService {
                 )
             }
         }
+        let secretsRuntime = agentRuntime
+        let secretsDomain = deps.persistenceDomain
+        await deps.secrets.installSurfaceDeliveryIfNeeded { [weak self] intent, conversationID in
+            await self?.publishSurfaceIntent(intent, conversationID: conversationID)
+        }
+        providers.append(
+            SecretsToolProvider(service: deps.secrets) {
+                guard let scope = ConversationScope.current,
+                      let conversation = await secretsDomain.modelConversation(id: scope.selfID),
+                      let runID = conversation.currentRunID else { return nil }
+                let origin = await secretsRuntime?.activeTurnConfiguration(conversationID: conversation.id, runID: runID)?.runLaneOrigin
+                return SecretRunContext.make(conversation: conversation, runID: runID, origin: origin, isSubAgent: scope.isSubAgent)
+            }
+        )
         if deps.conversationTransformConfiguration.contextCompaction.manualToolEnabled {
             providers.append(
                 ContextCompactionToolProvider(

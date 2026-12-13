@@ -307,6 +307,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
 
     /// Applies the end-of-run queue disposition and starts the next followup when the outcome allows one.
     func inputAdmissionRunDidEnd(conversationID: UUID, runID: UUID, result: AgentRuntimeRunResult) async {
+        await deps.secrets.runEnded(runID)
         let category = result.terminalReason?.category ?? Self.fallbackTerminalCategory(result.terminalState)
         let disposition = RunEndDisposition(terminalCategory: category, canceller: nil, pending: .return)
         let policy = await currentInputQueuePolicy(conversationID: conversationID)

@@ -126,6 +126,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         await backend.apiComputerUseControl()
     }
 
+    func apiSecrets() async -> SecretsService? {
+        await backend.apiSecrets()
+    }
+
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
         await backend.apiConversationBlob(conversationID: conversationID, blobID: blobID)
     }

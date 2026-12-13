@@ -41,6 +41,8 @@ actor SecretRedactionRegistry {
 
     func registeredCount(owner: SecretOwnerScope) -> Int { values[owner]?.count ?? 0 }
 
+    var isEmpty: Bool { values.values.allSatisfy(\.isEmpty) }
+
     func forget(owner: SecretOwnerScope) { values[owner] = nil }
 
     static func scrub(_ text: String, values: [(bytes: String, name: String)]) -> String {

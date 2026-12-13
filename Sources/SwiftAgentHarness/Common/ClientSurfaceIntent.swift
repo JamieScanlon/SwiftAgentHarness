@@ -10,6 +10,9 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
         case computerUseRequestCleared
         /// What a computer-use specialist is doing: the "agent is using <target>" indicator.
         case computerUseActivity
+        /// A masked credential prompt is open. Answer it on `POST …/secret-requests/{id}`, never in chat.
+        case secretInputRequired
+        case secretInputCleared
     }
 
     public var v: Int
@@ -25,6 +28,8 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
     public var presentation: ApprovalPresentation?
     /// Present on the `computerUse*` kinds.
     public var computerUse: ComputerUseSurfaceIntentPayload?
+    /// Present on `secretInputRequired`; `secretInputCleared` carries only `approvalID` (the request id).
+    public var secretInput: SecretInputBlock?
 
     public init(
         v: Int = 1,
@@ -35,8 +40,10 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
         approvalID: String? = nil,
         command: String? = nil,
         presentation: ApprovalPresentation? = nil,
-        computerUse: ComputerUseSurfaceIntentPayload? = nil
+        computerUse: ComputerUseSurfaceIntentPayload? = nil,
+        secretInput: SecretInputBlock? = nil
     ) {
+        self.secretInput = secretInput
         self.v = v
         self.kind = kind
         self.filePath = filePath
@@ -57,6 +64,14 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
             kind: .computerUseRequestCleared,
             computerUse: ComputerUseSurfaceIntentPayload(requestID: requestID, lifecycleID: lifecycleID)
         )
+    }
+
+    public static func secretInputRequired(_ block: SecretInputBlock) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .secretInputRequired, label: block.label, approvalID: block.requestId, secretInput: block)
+    }
+
+    public static func secretInputCleared(requestID: String) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .secretInputCleared, approvalID: requestID)
     }
 
     public static func computerUseActivity(_ payload: ComputerUseSurfaceIntentPayload) -> ClientSurfaceIntent {

@@ -18,6 +18,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
     private let subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing
     private let subAgentCompletion: any SubAgentCompletionIngressServicing
     private let computerUse: ComputerUseInstallation?
+    private let secrets: SecretsService?
 
     init(
         catalog: any ConversationCatalogServicing,
@@ -29,8 +30,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         policy: any ConversationToolModePolicyServicing,
         subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing,
         subAgentCompletion: any SubAgentCompletionIngressServicing,
-        computerUse: ComputerUseInstallation? = nil
+        computerUse: ComputerUseInstallation? = nil,
+        secrets: SecretsService? = nil
     ) {
+        self.secrets = secrets
         self.catalog = catalog
         self.controlPlane = controlPlane
         self.lifecycle = lifecycle
@@ -257,6 +260,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
 
     func apiComputerUseControl() async -> ComputerUseControlService? {
         computerUse.map(ComputerUseControlService.init)
+    }
+
+    func apiSecrets() async -> SecretsService? {
+        secrets
     }
 
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
