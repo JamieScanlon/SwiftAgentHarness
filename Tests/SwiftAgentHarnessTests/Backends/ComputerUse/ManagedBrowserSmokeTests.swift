@@ -24,6 +24,15 @@ struct ManagedBrowserSmokeTests {
 
     static let second = "<!doctype html><title>Second</title><p>You made it.</p>"
 
+    static let login = """
+    <!doctype html><html><head><title>Sign in</title></head><body><form>
+    <label>Email <input id="user" autocomplete="username"></label>
+    <label>Password <input id="pw" type="password" autocomplete="current-password"></label>
+    <label>New password <input id="np" type="password" autocomplete="new-password"></label>
+    <label>Full name <input id="fn" autocomplete="name"></label>
+    </form></body></html>
+    """
+
     static let bits = """
     <!doctype html><html><head><title>Bits</title></head><body>
     <form action="/second"><label>Amount <input id="amount"></label><button type="submit">Pay now</button></form>
@@ -52,7 +61,8 @@ struct ManagedBrowserSmokeTests {
                                 }
                                 let body = request.hasPrefix("GET /second") ? second
                                     : request.hasPrefix("GET /file") ? "payload"
-                                    : request.hasPrefix("GET /bits") ? bits : page
+                                    : request.hasPrefix("GET /bits") ? bits
+                                    : request.hasPrefix("GET /login") ? login : page
                                 let type = request.hasPrefix("GET /file")
                                     ? "application/octet-stream\r\nContent-Disposition: attachment; filename=\"setup.pkg\""
                                     : "text/html"
@@ -133,6 +143,44 @@ struct ManagedBrowserSmokeTests {
 
         let scheme = try await target.act(lease, ActionBatch([.openURL("file:///etc/hosts")]))
         #expect(scheme.first?.effect == .refused)
+        await target.release(lease, reason: .completed)
+    }
+
+    @Test("Fills report the page's own origin, write straight into the chosen fields, and refuse a changed origin")
+    func credentialFill() async throws {
+        let server = try await Self.server()
+        defer { Task { try? await server.channel.close(); await server.task.value } }
+        let target = ManagedBrowserDisplayTarget.localChromium(
+            configuration: ManagedBrowserConfiguration(network: BrowserNetworkPolicy(allowsPrivateNetwork: true)),
+            chromium: ManagedChromiumConfiguration(headless: true)
+        )
+        let lease = try await Self.lease(target)
+        _ = try await target.act(lease, ActionBatch([.openURL("http://127.0.0.1:\(server.port)/login")]))
+        let origin = try #require(try await target.fillOrigin(lease))
+        #expect(origin == .web("http://127.0.0.1:\(server.port)"))
+        let fields = try await target.fillableFields(lease)
+        #expect(fields.count == 4)
+        let password = try #require(CredentialFillPlanner.passwordField(in: fields))
+        #expect(password.purpose == "current-password")
+        let user = try #require(CredentialFillPlanner.identifierField(in: fields))
+        let name = try #require(fields.first { $0.purpose == "name" })
+
+        let wrongOrigin = try await target.fill(lease, writes: [FillWrite(fieldID: password.id, value: SecretBytes("pw-value-1"), mask: false)], expectedOrigin: .web("https://example.com"))
+        #expect(wrongOrigin == .originChanged)
+
+        let kept = try await target.fill(lease, writes: [
+            FillWrite(fieldID: user.id, value: SecretBytes("ada@example.com"), mask: false),
+            FillWrite(fieldID: password.id, value: SecretBytes("pw-value-1"), mask: false),
+            FillWrite(fieldID: name.id, value: SecretBytes("Ada Lovelace"), mask: true),
+        ], expectedOrigin: origin)
+        #expect(kept == .kept)
+        let observed = try await target.observe(lease, ObserveRequest(modes: [.accessibility], scope: .display(nil)))
+        let text = try #require(observed.tree?.text)
+        #expect(text.contains("value=\"ada@example.com\""))
+        #expect(text.contains("(10 characters)"))
+        #expect(!text.contains("pw-value-1"))
+        #expect(!text.contains("Ada Lovelace"), "a masked fill reads as a character count")
+        #expect(text.contains("(12 characters)"))
         await target.release(lease, reason: .completed)
     }
 

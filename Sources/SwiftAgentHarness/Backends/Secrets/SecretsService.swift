@@ -299,6 +299,10 @@ public actor SecretsService {
         return value
     }
 
+    func registerFilledField(_ value: SecretBytes, name: String, owner: SecretOwnerScope) async {
+        await redactor.register(value, name: name, owner: owner)
+    }
+
     // MARK: Masked requests
 
     public static func clampedTimeout(_ seconds: Double?) -> Double {

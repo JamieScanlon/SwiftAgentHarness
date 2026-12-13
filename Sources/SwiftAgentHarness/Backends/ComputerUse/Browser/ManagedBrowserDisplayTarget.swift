@@ -1385,3 +1385,134 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
         ActionOutcome(action: 0, effect: .refused, evidence: reason)
     }
 }
+
+// MARK: - Credential fills
+
+extension ManagedBrowserDisplayTarget: CredentialFillingTarget {
+    /// Filled plain fields render as discs inside the page, so screenshots, the live view and recordings all hide them.
+    public var fillMasking: FillMasking { .masksFields }
+
+    public func fillOrigin(_ lease: Lease) async throws -> FillOrigin? {
+        try await requireLease(lease)
+        let origin: String = try await evaluate(ManagedBrowserFillScript.origin)
+        guard let normalized = SecretOrigin.normalize(origin) else { return nil }
+        return .web(normalized)
+    }
+
+    public func fillableFields(_ lease: Lease) async throws -> [FillableField] {
+        try await requireLease(lease)
+        let fields: [ManagedBrowserFillScript.Field] = try await evaluate(ManagedBrowserFillScript.fields)
+        return fields.map { FillableField(id: $0.id, purpose: $0.purpose, inputType: $0.inputType, isSecure: $0.isSecure, label: $0.label) }
+    }
+
+    public func fill(_ lease: Lease, writes: [FillWrite], expectedOrigin: FillOrigin) async throws -> FillWriteOutcome {
+        try await requireLease(lease)
+        guard case .web(let origin) = expectedOrigin else { return .originChanged }
+        let written: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.write(writes, origin: origin))
+        guard written.outcome == "written" else { return FillWriteOutcome(rawValue: written.outcome) ?? .fieldMissing }
+        try await Task.sleep(for: .milliseconds(300))
+        let confirmed: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.confirm(origin: origin))
+        return FillWriteOutcome(rawValue: confirmed.outcome) ?? .reverted
+    }
+}
+
+/// Page scripts for fills, run in the harness's isolated world so the page's own scripts can't see them.
+enum ManagedBrowserFillScript {
+    struct Field: Decodable {
+        var id: String
+        var purpose: String?
+        var inputType: String?
+        var isSecure: Bool
+        var label: String?
+    }
+
+    struct Outcome: Decodable {
+        var outcome: String
+    }
+
+    static let origin = "JSON.stringify(location.origin)"
+
+    static let fields = """
+    JSON.stringify((() => {
+      const st = window.__sahFill || (window.__sahFill = { next: 1, map: new Map(), expected: new Map() });
+      st.map.clear();
+      const skip = ['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset', 'range', 'color'];
+      const out = [];
+      for (const el of document.querySelectorAll('input, textarea, select')) {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        if (r.width < 1 || r.height < 1 || cs.visibility === 'hidden' || cs.display === 'none' || el.disabled || el.readOnly) continue;
+        const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName.toLowerCase())).toLowerCase();
+        if (skip.includes(type)) continue;
+        const id = 'f' + (st.next++);
+        st.map.set(id, el);
+        const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\\s+/).filter(Boolean);
+        const labels = el.labels ? Array.from(el.labels).map(l => l.innerText).join(' ') : '';
+        const label = (labels || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '').trim().slice(0, 120);
+        out.push({ id, purpose: tokens.length ? tokens[tokens.length - 1] : null, inputType: type, isSecure: type === 'password', label: label || null });
+      }
+      return out;
+    })())
+    """
+
+    /// Re-asserts the origin, then writes each value through the native setter and fires input and change events.
+    static func write(_ writes: [FillWrite], origin: String) -> String {
+        let payload = writes.map { write -> [String: Any] in
+            ["id": write.fieldID, "value": write.value.utf8String ?? "", "mask": write.mask]
+        }
+        let json = (try? JSONSerialization.data(withJSONObject: payload)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        let expected = (try? JSONSerialization.data(withJSONObject: [origin])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
+        return """
+        JSON.stringify((() => {
+          const st = window.__sahFill;
+          if (!st) return { outcome: 'fieldMissing' };
+          if (location.origin !== \(expected)[0]) return { outcome: 'originChanged' };
+          const writes = \(json);
+          for (const w of writes) {
+            const el = st.map.get(w.id);
+            if (!el || !el.isConnected) return { outcome: 'fieldMissing' };
+          }
+          st.expected.clear();
+          for (const w of writes) {
+            const el = st.map.get(w.id);
+            el.focus();
+            const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : (el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype);
+            Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, w.value);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            st.expected.set(w.id, w.value);
+            if (w.mask) {
+              el.style.setProperty('-webkit-text-security', 'disc', 'important');
+              const filled = w.value;
+              const unmask = () => {
+                if (el.value !== filled) {
+                  el.style.removeProperty('-webkit-text-security');
+                  el.removeEventListener('input', unmask);
+                }
+              };
+              el.addEventListener('input', unmask);
+            }
+          }
+          return { outcome: 'written' };
+        })())
+        """
+    }
+
+    /// The page still holds every value, on the same origin.
+    static func confirm(origin: String) -> String {
+        let expected = (try? JSONSerialization.data(withJSONObject: [origin])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
+        return """
+        JSON.stringify((() => {
+          const st = window.__sahFill;
+          if (!st) return { outcome: 'originChanged' };
+          if (location.origin !== \(expected)[0]) return { outcome: 'originChanged' };
+          for (const [id, value] of st.expected) {
+            const el = st.map.get(id);
+            if (!el || !el.isConnected || el.value !== value) { st.expected.clear(); return { outcome: 'reverted' }; }
+          }
+          st.expected.clear();
+          return { outcome: 'kept' };
+        })())
+        """
+    }
+}

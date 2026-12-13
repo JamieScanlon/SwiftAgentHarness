@@ -1122,6 +1122,7 @@ public actor OrchestratorRuntimeService {
                 } else {
                     providers.append(ComputerUseToolProvider(session: session))
                 }
+                providers.append(CredentialFillToolProvider(session: session, service: deps.secrets, runContext: secretRunContextProvider()))
             } else {
                 providers.append(ComputerUseDelegateToolProvider(
                     targets: await computerUse.registry.manifests,
