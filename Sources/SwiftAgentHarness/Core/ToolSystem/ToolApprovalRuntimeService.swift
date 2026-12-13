@@ -172,16 +172,29 @@ actor ToolApprovalRuntimeService {
             )
         }
         let ownerAccountID = await ownerAccountID(for: conversationID)
-        out.preApprovedToolNames.formUnion(
-            await permissionRules.grantedToolNames(
-                ownerAccountID: ownerAccountID,
-                strictTenancy: strictTenancy
-            )
+        let durableNames = await permissionRules.grantedToolNames(
+            ownerAccountID: ownerAccountID,
+            strictTenancy: strictTenancy
         )
+        out.preApprovedToolNames.formUnion(durableNames)
         out.preApprovedToolRules = await permissionRules.grantedToolRules(
             ownerAccountID: ownerAccountID,
             strictTenancy: strictTenancy
         )
+        var decisions = await stateStore.priorDecisions(conversationID: conversationID, runID: runID, route: route)
+        if root != conversationID {
+            decisions.merge(await stateStore.priorDecisions(conversationID: root, runID: runID, route: nil))
+        }
+        let durableScope = ownerAccountID == nil ? "host settings" : "your settings"
+        let durableRules = durableNames.sorted().map { ToolPolicyRule.bareName($0) } + out.preApprovedToolRules
+        for rule in durableRules {
+            let scoped = ToolScopedRule(rule: rule, scopeLabel: durableScope)
+            if !decisions.allowAlwaysRules.contains(where: { $0.rule == rule }) {
+                decisions.allowAlwaysRules.append(scoped)
+            }
+        }
+        decisions.merge(configuration.priorDecisions)
+        out.priorDecisions = decisions
         return out
     }
 
@@ -475,6 +488,22 @@ actor ToolApprovalRuntimeService {
             policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
             publicationSource: source
         )
+    }
+
+    /// Drops a reviewer allow once its call has been dispatched: a reviewer allow covers one call and never persists.
+    func forgetReviewerAllowance(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async {
+        guard await stateStore.resolution(
+            conversationID: conversationID,
+            runID: runID,
+            binding: binding,
+            route: route
+        )?.kind == .classifier else { return }
+        await forgetToolApprovalResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
     }
 
     func forgetToolApprovalResolution(

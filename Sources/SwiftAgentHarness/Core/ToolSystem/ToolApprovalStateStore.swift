@@ -40,6 +40,23 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
     }
 }
 
+extension ToolApprovalResolution {
+    /// Whether a person made this decision. Reviewer allows, timeouts and harness-side settlements are not a
+    /// person's decision and never count as one.
+    var isPersonDecision: Bool {
+        kind == .manual && !ApprovalParkSource.harnessDecided.contains(source)
+    }
+
+    /// The reviewer's receipt for a reviewer allow, read from the reason the harness wrote.
+    var receiptID: String? {
+        guard kind == .classifier, let reason else { return nil }
+        guard let range = reason.range(of: "receipt=") else { return nil }
+        let tail = reason[range.upperBound...]
+        let id = tail.prefix { !$0.isWhitespace }
+        return id.isEmpty ? nil : String(id).lowercased()
+    }
+}
+
 struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
     let title: String
     let description: String
@@ -415,7 +432,8 @@ actor ToolApprovalStateStore {
                 guard key.conversationID == conversationID,
                       route == nil || key.route == route,
                       value.status == .approved,
-                      value.decision != .allowAlways
+                      value.decision != .allowAlways,
+                      value.kind != .classifier
                 else { return nil }
                 if let runID, let keyRunID = key.runID, keyRunID != runID {
                     return nil
@@ -423,6 +441,43 @@ actor ToolApprovalStateStore {
                 return key.binding
             }
         )
+    }
+
+    /// This conversation's approvals, split by who decided and when, for the prior-decision match.
+    ///
+    /// A person's allow-once in this run is a run binding; one recorded conversation-wide is a session approval.
+    /// Reviewer allows and timeout allows are kept apart, so the match never names them as a person's decision.
+    func priorDecisions(
+        conversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute? = nil
+    ) -> ToolPriorDecisions {
+        var decisions = ToolPriorDecisions()
+        for (key, value) in resolutions {
+            guard key.conversationID == conversationID,
+                  route == nil || key.route == route,
+                  value.status == .approved
+            else { continue }
+            if let runID, let keyRunID = key.runID, keyRunID != runID { continue }
+            switch value.kind {
+            case .classifier:
+                decisions.reviewerAllowances[key.binding] = value.receiptID ?? ""
+            case .timeoutDefault:
+                decisions.timeoutAllowances.insert(key.binding)
+            case .manual, .runtimeAuto:
+                if value.decision == .allowAlways {
+                    guard key.runID == nil || key.runID == runID else { continue }
+                    let rule = ToolScopedRule(rule: .bareName(key.toolName), scopeLabel: "this conversation")
+                    if !decisions.allowAlwaysRules.contains(rule) { decisions.allowAlwaysRules.append(rule) }
+                } else if key.runID == nil {
+                    decisions.sessionBindings.insert(key.binding)
+                } else {
+                    decisions.runBindings.insert(key.binding)
+                }
+            }
+        }
+        decisions.allowAlwaysRules.sort { $0.rule.rawToken < $1.rule.rawToken }
+        return decisions
     }
 
     func approvedToolNames(

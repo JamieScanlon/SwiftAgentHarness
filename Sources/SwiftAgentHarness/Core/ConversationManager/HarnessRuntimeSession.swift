@@ -33,6 +33,8 @@ public actor HarnessRuntimeSession {
         var preApprovedCallBindings: Set<ToolCallApprovalBinding> = []
         /// Durable `allow-always` rules from the permission store (full grammar).
         var preApprovedToolRules: [ToolPolicyRule] = []
+        /// Earlier decisions a flagged call may run under, kept apart so the match can name which one it was.
+        var priorDecisions: ToolPriorDecisions = .none
         /// When set, ``saveMessage`` verifies the active transcript ends with this harness-visible message id before appending.
         var expectedPreviousTailHarnessMessageID: UUID? = nil
         /// Optional trust class for user input (SwiftAgentKit ``Message/inputTrustRaw`` / JSON `inputTrust`).

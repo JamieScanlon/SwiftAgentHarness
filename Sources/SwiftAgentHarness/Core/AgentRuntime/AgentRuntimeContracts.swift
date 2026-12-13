@@ -87,6 +87,8 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
     /// left without results: these run again, later ones run, and earlier ones (whose results died with an earlier
     /// process) get `interrupted` results. Empty for every other run.
     public var resumedParkToolCallIDs: [String] = []
+    /// Earlier decisions a flagged call may run under, kept apart so the match can name which one it was.
+    public var priorDecisions: ToolPriorDecisions = .none
 
     public init(
         enableTools: Bool = true,

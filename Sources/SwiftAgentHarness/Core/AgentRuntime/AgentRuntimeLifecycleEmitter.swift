@@ -70,6 +70,18 @@ enum AgentRuntimeLifecycleEmit: Sendable {
     case turnTerminal(ConversationRunTerminalReason)
     /// The same `tool.*` events a direct call gets, for a call made from inside another call.
     case nestedToolCall(NestedToolCallLifecycleInfo)
+    /// `tool.dispatched` or an `approval.*` event.
+    case approvalDecision(ApprovalDecisionEventInfo)
+}
+
+struct ApprovalDecisionEventInfo: Sendable {
+    var name: RuntimeLifecycleEventName
+    var iteration: Int?
+    var modelID: UUID?
+    var toolName: String?
+    var toolCallID: String?
+    var parentToolCallID: String?
+    var detail: ApprovalDecisionDetail
 }
 
 struct NestedToolCallLifecycleInfo: Sendable {
@@ -299,6 +311,21 @@ struct AgentRuntimeLifecycleEmitter {
                     source: source,
                     outcome: outcome,
                     parentToolCallID: info.parentToolCallID
+                )
+            )
+        case .approvalDecision(let info):
+            await publishPayload(
+                RuntimeLifecycleEventPayload(
+                    name: info.name,
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: info.iteration,
+                    modelID: info.modelID,
+                    toolName: info.toolName,
+                    toolCallID: info.toolCallID,
+                    source: source,
+                    parentToolCallID: info.parentToolCallID,
+                    approval: info.detail
                 )
             )
         case .turnTerminal(let reason):

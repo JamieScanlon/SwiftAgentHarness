@@ -236,6 +236,13 @@ extension AgentRuntimeSessionService {
                 runtimePolicy: runtimePolicy,
                 lifecycleEmitter: lifecycleEmitter
             ))
+            var provenance = ToolDispatchProvenance.fromMatch(observer: lifecycleEmitter.toolDispatchedObserver(
+                conversationID: conversationID,
+                runID: runID,
+                iteration: iteration,
+                modelID: modelID,
+                parentToolCallID: parent.toolCallID
+            ))
             switch wait {
             case .autoApproved:
                 break
@@ -254,6 +261,7 @@ extension AgentRuntimeSessionService {
                 guard resolution.status == .approved else {
                     return .refused(Self.approvalDeniedContent(for: resolution, toolName: call.name))
                 }
+                if resolution.isPersonDecision { provenance = .personDecidedNow }
             }
             return await redispatchApprovedNestedCall(
                 call: call,
@@ -261,7 +269,8 @@ extension AgentRuntimeSessionService {
                 conversationID: conversationID,
                 runID: runID,
                 orchestrator: orchestrator,
-                configuration: configuration
+                configuration: configuration,
+                provenance: provenance
             )
         }
     }
@@ -272,7 +281,8 @@ extension AgentRuntimeSessionService {
         conversationID: UUID,
         runID: UUID?,
         orchestrator: SwiftAgentKitOrchestrator,
-        configuration: AgentRuntimeTurnConfiguration
+        configuration: AgentRuntimeTurnConfiguration,
+        provenance: ToolDispatchProvenance
     ) async -> NestedToolCallOutcome {
         let approvalConfig = await configurationApplyingToolApprovals(configuration, conversationID: conversationID, runID: runID)
         guard let conversation = await runtimeConversation(id: conversationID) else {
@@ -292,7 +302,8 @@ extension AgentRuntimeSessionService {
             gateway: toolSystemGateway,
             parentLookup: { [deps] id in
                 await deps.persistenceDomain.modelConversation(id: id)
-            }
+            },
+            provenance: provenance
         )
     }
 
@@ -310,6 +321,16 @@ extension AgentRuntimeSessionService {
             switch phase {
             case .started:
                 lifecyclePhase = .started
+            case .authorized(let match):
+                let observe = lifecycleEmitter.toolDispatchedObserver(
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: iteration,
+                    modelID: modelID,
+                    parentToolCallID: parent.toolCallID
+                )
+                await observe(call, match)
+                return
             case .finished(let outcome, let elapsedMilliseconds):
                 elapsed = elapsedMilliseconds
                 switch outcome {

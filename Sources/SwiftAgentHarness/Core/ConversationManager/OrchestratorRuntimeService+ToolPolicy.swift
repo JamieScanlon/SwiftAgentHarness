@@ -129,16 +129,16 @@ extension OrchestratorRuntimeService {
                     reasonText: "Tool blocked by call-level policy." + (parent?.reasonSuffix ?? "")
                 )
             }
-            let bindingPreApproved = ToolCallApprovalPolicy.isBindingPreApproved(
-                call: ToolCallRequest(
-                    id: context.request.toolCallID,
-                    name: requestedName,
-                    arguments: callArguments
-                ),
-                configuration: runtimeConfiguration
-            )
+            let priorDecision = decision.blockReason == .approvalRequired
+                ? ToolPriorDecisionMatcher.match(
+                    call: call,
+                    entry: entry,
+                    configuration: runtimeConfiguration,
+                    groupIndex: groupIndex
+                )
+                : nil
             let effectiveDecision: ToolAvailabilityDecision
-            if bindingPreApproved, decision.blockReason == .approvalRequired {
+            if priorDecision != nil {
                 effectiveDecision = ToolAvailabilityDecision(
                     allowed: true,
                     blockReason: nil,

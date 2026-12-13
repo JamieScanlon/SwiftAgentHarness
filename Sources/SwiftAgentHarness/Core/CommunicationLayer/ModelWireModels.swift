@@ -1595,6 +1595,78 @@ public enum RuntimeLifecycleEventName: String, Codable, Sendable, Equatable {
     case runRecovered = "run.recovered"
     case runParked = "run.parked"
     case runWoken = "run.woken"
+    /// A call that needed approval was dispatched without asking a person at that moment; carries the provenance.
+    case toolDispatched = "tool.dispatched"
+    case approvalReviewed = "approval.reviewed"
+    case approvalBreakerTripped = "approval.breaker_tripped"
+    case approvalGrantMinted = "approval.grant_minted"
+    case approvalGrantUsed = "approval.grant_used"
+    case approvalGrantRevoked = "approval.grant_revoked"
+    case approvalGrantInvalidated = "approval.grant_invalidated"
+}
+
+/// Typed facts of an automated approval decision, on `tool.dispatched` and `approval.*` events.
+public struct ApprovalDecisionDetail: Codable, Sendable, Equatable {
+    /// Which prior decision let a flagged call through (``ToolPriorDecisionSource`` raw value).
+    public var provenanceSource: String?
+    /// The one-sentence note attached to the tool result and the activity line.
+    public var provenanceNote: String?
+    /// The allow-always rule that matched, as its config token.
+    public var ruleToken: String?
+    /// Where that rule was written.
+    public var ruleScope: String?
+    public var grantID: String?
+    public var automationID: String?
+    /// Reviewer receipt for `approval.reviewed`, or the receipt a reviewer provenance cites.
+    public var receiptID: String?
+    /// Reviewer verdict: `allow`, `deny`, `ask` or `failure`.
+    public var verdict: String?
+    /// Closed concern category id on a reviewer deny or ask.
+    public var category: String?
+    public var modelVersion: String?
+    /// Policy band the reviewer's answer fell in (`act`, `confirm`, `refuse`).
+    public var band: String?
+    /// Consecutive reviewer denials in the approval conversation after this decision.
+    public var streak: Int?
+    public var threshold: Int?
+    /// Standing grant use count after this use.
+    public var useCount: Int?
+    /// Why a grant was invalidated or revoked.
+    public var stateReason: String?
+
+    public init(
+        provenanceSource: String? = nil,
+        provenanceNote: String? = nil,
+        ruleToken: String? = nil,
+        ruleScope: String? = nil,
+        grantID: String? = nil,
+        automationID: String? = nil,
+        receiptID: String? = nil,
+        verdict: String? = nil,
+        category: String? = nil,
+        modelVersion: String? = nil,
+        band: String? = nil,
+        streak: Int? = nil,
+        threshold: Int? = nil,
+        useCount: Int? = nil,
+        stateReason: String? = nil
+    ) {
+        self.provenanceSource = provenanceSource
+        self.provenanceNote = provenanceNote
+        self.ruleToken = ruleToken
+        self.ruleScope = ruleScope
+        self.grantID = grantID
+        self.automationID = automationID
+        self.receiptID = receiptID
+        self.verdict = verdict
+        self.category = category
+        self.modelVersion = modelVersion
+        self.band = band
+        self.streak = streak
+        self.threshold = threshold
+        self.useCount = useCount
+        self.stateReason = stateReason
+    }
 }
 
 public enum RuntimeLifecycleApprovalState: String, Codable, Sendable, Equatable {
@@ -1678,6 +1750,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var park: ParkSummary?
     /// `tool.*` events for a nested call: the call it runs under, such as the `code` call whose program made it.
     public var parentToolCallID: String?
+    /// `tool.dispatched` and `approval.*`: the automated decision's typed facts.
+    public var approval: ApprovalDecisionDetail?
     public var updatedAt: Date
 
     public init(
@@ -1737,9 +1811,11 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         continuedRunID: UUID? = nil,
         park: ParkSummary? = nil,
         parentToolCallID: String? = nil,
+        approval: ApprovalDecisionDetail? = nil,
         updatedAt: Date = Date()
     ) {
         self.parentToolCallID = parentToolCallID
+        self.approval = approval
         self.schemaVersion = schemaVersion
         self.name = name
         self.conversationID = conversationID

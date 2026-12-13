@@ -141,6 +141,8 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     let createdAt: Date
     /// Set for a nested call: the call it ran under.
     var parentToolCallID: String? = nil
+    /// The automated decision's typed reason, on `tool.dispatched` and `approval.*` audit rows.
+    var approval: ApprovalDecisionDetail? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {

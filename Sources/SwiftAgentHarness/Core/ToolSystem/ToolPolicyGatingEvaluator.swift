@@ -77,10 +77,7 @@ enum ToolPolicyGatingEvaluator {
         scopes: [ToolPolicyGatingScope],
         bindingPreApproved: Bool = false
     ) -> ToolPolicyGatingDecision {
-        if bindingPreApproved {
-            return .allow(reason: .binding(scope: "allow-once"))
-        }
-
+        // Floors first: deny rules and allowlists hold whatever an earlier approval said.
         for scope in scopes {
             let denyRules = parsedRules(scope.denyRules)
             if ToolPolicyCallMatcher.listMatches(
@@ -99,6 +96,25 @@ enum ToolPolicyGatingEvaluator {
         }
 
         for scope in scopes {
+            if let allowRules = scope.allowRules {
+                let parsed = parsedRules(allowRules)
+                if !parsed.isEmpty,
+                   !ToolPolicyCallMatcher.listMatches(
+                       rules: parsed,
+                       entry: entry,
+                       arguments: arguments,
+                       groupIndex: groupIndex
+                   ) {
+                    return .denyDefault
+                }
+            }
+        }
+
+        if bindingPreApproved {
+            return .allow(reason: .binding(scope: "allow-once"))
+        }
+
+        for scope in scopes {
             let autoAllow = parsedRules(scope.autoAllowRules)
             if ToolPolicyCallMatcher.listMatches(
                 rules: autoAllow,
@@ -112,21 +128,6 @@ enum ToolPolicyGatingEvaluator {
                     return .allow(reason: .durableGrant(matched))
                 }
                 return .allow
-            }
-        }
-
-        for scope in scopes {
-            if let allowRules = scope.allowRules {
-                let parsed = parsedRules(allowRules)
-                if !parsed.isEmpty,
-                   !ToolPolicyCallMatcher.listMatches(
-                       rules: parsed,
-                       entry: entry,
-                       arguments: arguments,
-                       groupIndex: groupIndex
-                   ) {
-                    return .denyDefault
-                }
             }
         }
 

@@ -82,6 +82,13 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         binding: ToolCallApprovalBinding,
         route: ToolApprovalRoute
     ) async
+    /// Drops a reviewer allow once its call ran: a reviewer allow covers one call.
+    func forgetReviewerAllowance(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async
 }
 
 protocol OrchestratorRuntimeToolPolicyServicing: Sendable {
@@ -318,6 +325,13 @@ extension ToolApprovalRuntimeServicing {
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID {
         conversationID
     }
+
+    func forgetReviewerAllowance(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async {}
 
     /// Classifier-assisted gating is off unless the conformer implements it.
     func classifierAutoApproval(

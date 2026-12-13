@@ -89,6 +89,9 @@ actor RuntimeLifecyclePublicationService {
             || payload.name == .toolApprovalRequired
             || payload.name == .toolApprovalResolved
             || payload.name == .toolElevatedExecuted
+            || payload.name == .toolDispatched
+            || payload.name == .approvalReviewed
+            || payload.name == .approvalBreakerTripped
             // A main-loop completion, admitted only when it actually carries usage — the event also
             // fires for every unmetered completion, and persisting a usage-less audit row per model
             // call would triple the derived-event volume for nothing.
@@ -123,7 +126,8 @@ actor RuntimeLifecyclePublicationService {
             executionIsolationLevel: payload.executionIsolationLevel,
             source: payload.source,
             createdAt: payload.updatedAt,
-            parentToolCallID: payload.parentToolCallID
+            parentToolCallID: payload.parentToolCallID,
+            approval: payload.approval
         )
         do {
             try await deps.persistenceDomain.routingPersistToolAuditLifecycleEvent(
@@ -205,7 +209,9 @@ actor RuntimeLifecyclePublicationService {
             projectionSnapshot.currentRunID = nil
             didMutate = true
         case .loopIterationStarted, .toolUsageSummary, .toolApprovalResolved, .toolElevatedExecuted, .subagentOrphaned,
-             .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld, .runRecovered, .runParked, .runWoken:
+             .inputQueued, .inputReceived, .inputWithdrawn, .inputConverted, .inputHeld, .runRecovered, .runParked, .runWoken,
+             .toolDispatched, .approvalReviewed, .approvalBreakerTripped, .approvalGrantMinted, .approvalGrantUsed,
+             .approvalGrantRevoked, .approvalGrantInvalidated:
             didMutate = false
         }
         guard didMutate else { return }

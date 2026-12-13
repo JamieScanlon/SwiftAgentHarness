@@ -7,6 +7,8 @@ import SwiftAgentKitOrchestrator
 /// Where a nested call is: about to dispatch, or finished with its outcome.
 enum NestedToolCallPhase: Sendable {
     case started
+    /// The call was flagged and runs under this prior decision.
+    case authorized(ToolPriorDecisionMatch)
     case finished(NestedToolCallOutcome, elapsedMilliseconds: Int)
 }
 
@@ -130,12 +132,21 @@ extension AgentLoopToolDispatch {
                 gateway: gateway,
                 parentLookup: parentLookup,
                 tenancyPolicy: tenancyPolicy,
-                approval: approval
+                approval: approval,
+                provenance: .fromMatch(observer: authorizedObserver(observer, parent: parent))
             )
             let elapsed = started.duration(to: .now)
             await observer?(call, parent, .finished(outcome, elapsedMilliseconds: Int(elapsed.components.seconds * 1_000 + elapsed.components.attoseconds / 1_000_000_000_000_000)))
             return outcome
         }
+    }
+
+    private static func authorizedObserver(
+        _ observer: NestedToolCallObserver?,
+        parent: ToolCallParent
+    ) -> ToolProvenanceObserver? {
+        guard let observer else { return nil }
+        return { call, match in await observer(call, parent, .authorized(match)) }
     }
 
     /// Dispatches one nested call. It resolves among the turn's callable tools (deferred ones included), passes the
@@ -152,7 +163,8 @@ extension AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
-        approval: NestedToolApproval? = nil
+        approval: NestedToolApproval? = nil,
+        provenance: ToolDispatchProvenance = .fromMatch
     ) async -> NestedToolCallOutcome {
         guard let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.callableEntries) else {
             return .refused(nestedResolutionFailure(name: call.name, parent: parent, snapshot: snapshot))
@@ -176,8 +188,9 @@ extension AgentLoopToolDispatch {
             return .approvalRequired(toolName: entry.name, toolCallID: callID)
         case .denied(let outcome):
             return .refused(deniedText(outcome) + parent.reasonSuffix)
-        case .ready:
-            break
+        case .ready(let match):
+            // A program reads the raw result, so the note goes to the event stream rather than into the result.
+            if provenance.labels, let match { await provenance.observer?(nested, match) }
         }
         let request = ToolInvocationRequest(
             toolName: entry.name,

@@ -508,7 +508,8 @@ enum AgentLoopToolDispatch {
         spawnService: SubAgentSpawnService? = nil,
         loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
         nestedApproval: NestedToolApproval? = nil,
-        nestedObserver: NestedToolCallObserver? = nil
+        nestedObserver: NestedToolCallObserver? = nil,
+        provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
         if !admitted.isEmpty { await loadDeferredTools?(admitted) }
@@ -537,7 +538,8 @@ enum AgentLoopToolDispatch {
                 gateway: gateway,
                 parentLookup: parentLookup,
                 tenancyPolicy: tenancyPolicy,
-                spawnService: spawnService
+                spawnService: spawnService,
+                provenance: provenance
             )
         }
     }
@@ -553,7 +555,8 @@ enum AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)?,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings,
-        spawnService: SubAgentSpawnService?
+        spawnService: SubAgentSpawnService?,
+        provenance: ToolDispatchProvenance
     ) async -> ToolDispatchOutcome {
         if let spawnService,
            let delegateOutcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
@@ -580,7 +583,8 @@ enum AgentLoopToolDispatch {
             conversation: conversation,
             gateway: gateway,
             parentLookup: parentLookup,
-            tenancyPolicy: tenancyPolicy
+            tenancyPolicy: tenancyPolicy,
+            provenance: provenance
         )
     }
 
@@ -594,96 +598,28 @@ enum AgentLoopToolDispatch {
         conversation: ModelConversation? = nil,
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
-        tenancyPolicy: TenancyPolicySettings = .disabled
+        tenancyPolicy: TenancyPolicySettings = .disabled,
+        provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
-        guard snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries) != nil else {
-            return .denied(toolResultMessage(toolCallId: call.id, content: unknownToolText(snapshot: snapshot)))
-        }
-        let bindingPreApproved = ToolCallApprovalPolicy.isBindingPreApproved(
+        let match: ToolPriorDecisionMatch?
+        switch await preflightOutcome(
             call: call,
-            configuration: configuration
-        )
-        let durableNamePreApproved = ToolCallApprovalPolicy.isDurableNamePreApproved(
-            call: call,
-            configuration: configuration
-        )
-        let durableRulePreApproved = ToolCallApprovalPolicy.isDurableRulePreApproved(
-            call: call,
-            entry: snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries),
+            entries: snapshot.effectiveEntries,
+            availabilities: snapshot.availabilitySnapshots,
+            snapshot: snapshot,
             configuration: configuration,
-            groupIndex: snapshot.groupIndex,
-            nameIndex: snapshot.nameIndex
-        )
-        if !bindingPreApproved && !durableNamePreApproved && !durableRulePreApproved,
-           let availability = snapshot.availabilitySnapshots.first(where: {
-               snapshot.nameIndex.matchesRegistryName(callName: call.name, entryName: $0.entry.name)
-           }) {
-            if availability.decision.blockReason == .approvalRequired {
-                return .approvalRequired(toolName: call.name, toolCallID: call.id)
-            }
-            if !availability.decision.allowed {
-                let reason = availability.decision.blockReason.map { String(describing: $0) } ?? "blocked"
-                return .denied(
-                    toolResultMessage(
-                        toolCallId: call.id,
-                        content: "Tool dispatch denied: \(reason)."
-                    )
-                )
-            }
+            conversation: conversation,
+            gateway: gateway,
+            parentLookup: parentLookup,
+            tenancyPolicy: tenancyPolicy,
+            unknownToolText: unknownToolText(snapshot: snapshot)
+        ) {
+        case .denied(let outcome), .approvalRequired(let outcome):
+            return outcome
+        case .ready(let matched):
+            match = provenance.labels ? matched : nil
         }
-        let resolvedEntry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries)
-        // A non-owner's control-plane call must reach the gateway even when a pre-approval says
-        // otherwise. Every pre-approval here was granted by the *owner* — an `allow-once` binding
-        // from earlier in the run, or a durable "always allow" from the permission store — and none
-        // of them is a statement about whoever is speaking now. Ordering the deny rung first inside
-        // `evaluateCallGating` is not enough on its own, because this guard would skip the call.
-        // Classify the same string the rung will classify (`entry.name`), not the raw call name —
-        // otherwise a registry alias would resolve to an entry here while failing this check, which
-        // re-opens the pre-approved bypass the guard exists to close.
-        let controlPlaneSenderCheckRequired = configuration.originSenderIsOwner == false
-            && ToolControlPlaneClassification.isControlPlane(resolvedEntry?.name ?? call.name)
-        if (!bindingPreApproved && !durableNamePreApproved && !durableRulePreApproved)
-            || controlPlaneSenderCheckRequired,
-           let gateway,
-           let conversation,
-           let entry = resolvedEntry {
-            let gatingDecision = gateway.evaluateCallGating(
-                entry: entry,
-                call: call,
-                conversation: conversation,
-                configuration: configuration,
-                toolPolicy: .unrestricted,
-                modePolicyContext: snapshot.modePolicyContext,
-                groupIndex: snapshot.groupIndex,
-                durableRules: configuration.preApprovedToolRules
-            )
-            switch gatingDecision.behavior {
-            case .deny:
-                return .denied(
-                    toolResultMessage(
-                        toolCallId: call.id,
-                        content: "Tool dispatch denied: call-level policy."
-                    )
-                )
-            case .ask, .allow:
-                break
-            }
-        }
-        if !bindingPreApproved && !durableRulePreApproved,
-           let gateway,
-           let conversation,
-           let parentLookup,
-           let entry = resolvedEntry,
-           await gateway.evaluateCallApproval(
-               entry: entry,
-               call: call,
-               conversation: conversation,
-               configuration: configuration,
-               parentLookup: parentLookup,
-               tenancyPolicy: tenancyPolicy
-           ) {
-            return .approvalRequired(toolName: call.name, toolCallID: call.id)
-        }
+        if let match { await provenance.observer?(call, match) }
         let request = ToolInvocationRequest(
             toolName: call.name,
             argumentsPayload: call.arguments,
@@ -696,10 +632,13 @@ enum AgentLoopToolDispatch {
         switch outcome {
         case .completed(let result, _):
             if let park = ToolPark(result: result) { return .parked(park) }
-            return .completed(toolResultMessage(for: result, fallbackToolCallID: call.id))
+            return .completed(
+                toolResultMessage(for: result, fallbackToolCallID: call.id).appendingProvenance(match)
+            )
         case .pending(let handle, _):
             return .pendingHandle(
                 toolResultMessage(toolCallId: call.id, content: "Pending tool handle: \(handle.handleID)")
+                    .appendingProvenance(match)
             )
         case .denied:
             return .denied(toolResultMessage(toolCallId: call.id, content: "Tool dispatch denied."))
@@ -750,9 +689,9 @@ enum AgentLoopToolDispatch {
                 tenancyPolicy: tenancyPolicy
             )
             switch preflight {
-            case .approvalRequired, .denied:
+            case .approvalRequired, .denied, .ready(.some):
                 return true
-            case .ready:
+            case .ready(.none):
                 continue
             }
         }
@@ -771,7 +710,8 @@ enum AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil,
-        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil
+        loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
+        provenanceObserver: ToolProvenanceObserver? = nil
     ) async -> [ToolDispatchOutcome] {
         guard !calls.isEmpty else { return [] }
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: calls.map(\.name))
@@ -789,7 +729,8 @@ enum AgentLoopToolDispatch {
                     gateway: gateway,
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
-                    spawnService: spawnService
+                    spawnService: spawnService,
+                    provenance: .fromMatch(observer: provenanceObserver)
                 )
             ]
         }
@@ -817,7 +758,8 @@ enum AgentLoopToolDispatch {
                     gateway: gateway,
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
-                    spawnService: spawnService
+                    spawnService: spawnService,
+                    provenance: .fromMatch(observer: provenanceObserver)
                 )
                 serialOutcomes.append(outcome)
                 if case .approvalRequired = outcome {
@@ -882,13 +824,18 @@ enum AgentLoopToolDispatch {
     }
 
     enum PreflightResult: Sendable {
-        case ready
+        /// The call may run. Carries the prior decision that covered it when the base rules flagged it.
+        case ready(ToolPriorDecisionMatch?)
         case denied(ToolDispatchOutcome)
         case approvalRequired(ToolDispatchOutcome)
     }
 
     /// The checks a call passes before it is invoked, against `entries` and `availabilities`: the offered list for
     /// a model call, the callable list for a nested one.
+    ///
+    /// Floors come first and no earlier approval lifts them: the availability plane's denials and the call-level
+    /// deny rules run for every call. Only then does a flagged call (the base rules say *ask*) consult prior
+    /// decisions, and the match it finds is what the provenance names.
     static func preflightOutcome(
         call: ToolCallRequest,
         entries: [ToolRegistryEntry],
@@ -898,68 +845,24 @@ enum AgentLoopToolDispatch {
         conversation: ModelConversation?,
         gateway: (any ToolSystemGatewaying)?,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
-        tenancyPolicy: TenancyPolicySettings
+        tenancyPolicy: TenancyPolicySettings,
+        unknownToolText: String = notInAllowListText
     ) async -> PreflightResult {
-        guard snapshot.nameIndex.resolveEntry(named: call.name, in: entries) != nil else {
-            return .denied(
-                .denied(
-                    toolResultMessage(
-                        toolCallId: call.id,
-                        content: "Tool dispatch denied: tool not in effective allow-list."
-                    )
-                )
-            )
+        guard let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: entries) else {
+            return .denied(.denied(toolResultMessage(toolCallId: call.id, content: unknownToolText)))
         }
-        let bindingPreApproved = ToolCallApprovalPolicy.isBindingPreApproved(
-            call: call,
-            configuration: configuration
-        )
-        let durableNamePreApproved = ToolCallApprovalPolicy.isDurableNamePreApproved(
-            call: call,
-            configuration: configuration
-        )
-        let durableRulePreApproved = ToolCallApprovalPolicy.isDurableRulePreApproved(
-            call: call,
-            entry: snapshot.nameIndex.resolveEntry(named: call.name, in: entries),
-            configuration: configuration,
-            groupIndex: snapshot.groupIndex,
-            nameIndex: snapshot.nameIndex
-        )
-        if !bindingPreApproved && !durableNamePreApproved && !durableRulePreApproved,
-           let availability = availabilities.first(where: {
-               snapshot.nameIndex.matchesRegistryName(callName: call.name, entryName: $0.entry.name)
-           }) {
-            if availability.decision.blockReason == .approvalRequired {
-                return .approvalRequired(.approvalRequired(toolName: call.name, toolCallID: call.id))
-            }
-            if !availability.decision.allowed {
+        var flagged = false
+        if let availability = availabilities.first(where: {
+            snapshot.nameIndex.matchesRegistryName(callName: call.name, entryName: $0.entry.name)
+        }) {
+            if !availability.decision.allowed, availability.decision.blockReason != .approvalRequired {
                 let reason = availability.decision.blockReason.map { String(describing: $0) } ?? "blocked"
-                return .denied(
-                    .denied(
-                        toolResultMessage(
-                            toolCallId: call.id,
-                            content: "Tool dispatch denied: \(reason)."
-                        )
-                    )
-                )
+                return .denied(.denied(toolResultMessage(toolCallId: call.id, content: "Tool dispatch denied: \(reason).")))
             }
+            flagged = availability.decision.requiresApproval
+                || availability.decision.blockReason == .approvalRequired
         }
-        let resolvedEntry = snapshot.nameIndex.resolveEntry(named: call.name, in: entries)
-        // A non-owner's control-plane call must reach the gateway even when a pre-approval says
-        // otherwise. Every pre-approval here was granted by the *owner* — an `allow-once` binding
-        // from earlier in the run, or a durable "always allow" from the permission store — and none
-        // of them is a statement about whoever is speaking now. Ordering the deny rung first inside
-        // `evaluateCallGating` is not enough on its own, because this guard would skip the call.
-        // Classify the same string the rung will classify (`entry.name`), not the raw call name —
-        // otherwise a registry alias would resolve to an entry here while failing this check, which
-        // re-opens the pre-approved bypass the guard exists to close.
-        let controlPlaneSenderCheckRequired = configuration.originSenderIsOwner == false
-            && ToolControlPlaneClassification.isControlPlane(resolvedEntry?.name ?? call.name)
-        if (!bindingPreApproved && !durableNamePreApproved && !durableRulePreApproved)
-            || controlPlaneSenderCheckRequired,
-           let gateway,
-           let conversation,
-           let entry = resolvedEntry {
+        if let gateway, let conversation {
             let gatingDecision = gateway.evaluateCallGating(
                 entry: entry,
                 call: call,
@@ -968,27 +871,16 @@ enum AgentLoopToolDispatch {
                 toolPolicy: .unrestricted,
                 modePolicyContext: snapshot.modePolicyContext,
                 groupIndex: snapshot.groupIndex,
-                durableRules: configuration.preApprovedToolRules
+                durableRules: []
             )
-            switch gatingDecision.behavior {
-            case .deny:
-                return .denied(
-                    .denied(
-                        toolResultMessage(
-                            toolCallId: call.id,
-                            content: "Tool dispatch denied: call-level policy."
-                        )
-                    )
-                )
-            case .ask, .allow:
-                break
+            if gatingDecision.behavior == .deny {
+                return .denied(.denied(toolResultMessage(toolCallId: call.id, content: "Tool dispatch denied: call-level policy.")))
             }
         }
-        if !bindingPreApproved && !durableRulePreApproved,
-           let gateway,
+        var flaggedByArguments = false
+        if let gateway,
            let conversation,
            let parentLookup,
-           let entry = resolvedEntry,
            await gateway.evaluateCallApproval(
                entry: entry,
                call: call,
@@ -997,9 +889,21 @@ enum AgentLoopToolDispatch {
                parentLookup: parentLookup,
                tenancyPolicy: tenancyPolicy
            ) {
+            flaggedByArguments = true
+        }
+        guard flagged || flaggedByArguments else { return .ready(nil) }
+        let match = ToolPriorDecisionMatcher.match(
+            call: call,
+            entry: entry,
+            configuration: configuration,
+            groupIndex: snapshot.groupIndex,
+            nameIndex: snapshot.nameIndex,
+            options: ToolPriorDecisionMatcher.Options(nameLevelRulesCover: !flaggedByArguments)
+        )
+        guard let match else {
             return .approvalRequired(.approvalRequired(toolName: call.name, toolCallID: call.id))
         }
-        return .ready
+        return .ready(match)
     }
 
     private static func mapInvocationOutcome(

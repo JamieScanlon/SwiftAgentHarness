@@ -248,6 +248,7 @@ struct ToolCallersTests {
                 let label: String
                 switch phase {
                 case .started: label = "start"
+                case .authorized: label = "authorized"
                 case .finished(.completed, _): label = "completed"
                 case .finished(.refused, _): label = "refused"
                 case .finished: label = "other"
