@@ -747,7 +747,8 @@ extension AgentRuntimeSessionService {
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
             skillShortlist: makeSkillShortlistPort(),
-            steering: InputAdmissionSteeringPort(runtime: self)
+            steering: InputAdmissionSteeringPort(runtime: self),
+            toolSeriesPins: deps.configurationSet.promptAssembly.pinnedPromptSeries ? deps.toolSeriesPins : nil
         )
     }
 

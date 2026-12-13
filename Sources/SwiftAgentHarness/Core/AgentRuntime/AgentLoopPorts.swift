@@ -60,6 +60,8 @@ struct AgentLoopPorts: Sendable {
     let skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)?
     /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
     let steering: (any RuntimeSteeringPort)?
+    /// Pins each series' tool list on bindings that can't change tools mid-series. `nil` advertises each turn's own.
+    let toolSeriesPins: ToolSeriesPinStore?
 
     init(
         model: any RuntimeModelPort,
@@ -74,9 +76,11 @@ struct AgentLoopPorts: Sendable {
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
         skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
-        steering: (any RuntimeSteeringPort)? = nil
+        steering: (any RuntimeSteeringPort)? = nil,
+        toolSeriesPins: ToolSeriesPinStore? = nil
     ) {
         self.steering = steering
+        self.toolSeriesPins = toolSeriesPins
         self.model = model
         self.context = context
         self.tools = tools

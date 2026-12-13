@@ -21,6 +21,8 @@ struct ConversationRuntimeDependencies {
     let runtimeLaneCoordinator: RuntimeLaneCoordinator
     /// Keeps idle cache entries alive between requests; off unless the operator turns it on.
     let cacheWarmer: CacheWarmer
+    /// Each conversation's pinned tool list for its current prompt series.
+    let toolSeriesPins = ToolSeriesPinStore()
     /// Full PromptConfig snapshot for the session (parsed once at composition root).
     let configurationSet: HarnessConfigurationSet
     let toolPolicy: ToolPolicyConfiguration

@@ -263,8 +263,21 @@ struct TurnLoop {
                 compat: compat,
                 targetCapabilities: targetCapabilities
             )
+            var advertisedEntries = snapshot.effectiveEntries
+            if let pins = ports.toolSeriesPins {
+                let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: providerBinding, compat: compat)
+                if capabilities.ttlEligibility != .none, capabilities.inHistoryUpdates.tools == .pin {
+                    let canonical = SystemPromptDispatchCodec.canonicalSystemMessageIndex(in: messages).map { messages[$0].content }
+                    advertisedEntries = await pins.advertise(
+                        current: snapshot.effectiveEntries,
+                        conversationID: conversationID,
+                        seriesKey: ToolSeriesPinStore.seriesKey(systemPrompt: canonical, model: conv.model),
+                        logger: ports.logger
+                    )
+                }
+            }
             let normalizedBatch = ProviderRuntimeHooks.normalizeToolSchemaBatch(
-                entries: snapshot.effectiveEntries,
+                entries: advertisedEntries,
                 binding: providerBinding,
                 compat: compat
             )
