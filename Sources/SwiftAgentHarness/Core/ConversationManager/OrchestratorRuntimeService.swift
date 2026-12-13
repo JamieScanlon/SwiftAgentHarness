@@ -366,11 +366,14 @@ public actor OrchestratorRuntimeService {
            let session = await deps.computerUse.sessions.session(for: conversationID) {
             nativeDialect = session.configuration.nativeDialect
         }
-        if enrichedMetadata.isEmpty, thinkingConfig == nil, nativeDialect == nil {
+        var payload: [String: JSON] = [:]
+        if let conversation {
+            payload.merge(await providerSessionParameters(for: conversation)) { _, new in new }
+        }
+        if enrichedMetadata.isEmpty, thinkingConfig == nil, nativeDialect == nil, payload.isEmpty {
             return nil
         }
 
-        var payload: [String: JSON] = [:]
         if let nativeDialect {
             payload[ComputerUseNativeDialect.parameterKey] = nativeDialect.wireParameters
         }
@@ -414,6 +417,28 @@ public actor OrchestratorRuntimeService {
         }
 
         return .object(payload)
+    }
+
+    /// The provider session identity and, when the binding takes one and caching is on, its wire form.
+    private func providerSessionParameters(for conversation: ModelConversation) async -> [String: JSON] {
+        guard let sessionID = await selection.ensureProviderSessionID(conversationID: conversation.id)
+            ?? conversation.providerSessionID else { return [:] }
+        var parameters: [String: JSON] = [ProviderSessionAffinityWire.sessionIDKey: .string(sessionID.uuidString)]
+        let binding = ProviderBinding(
+            providerId: conversation.model.modelProtocol.rawValue,
+            modelProtocol: conversation.model.modelProtocol,
+            endpointModelId: conversation.model.modelName,
+            serverURL: conversation.model.serverURL
+        )
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
+        if let wire = ProviderSessionAffinityWire.make(
+            sessionID: sessionID,
+            affinity: capabilities.sessionAffinity,
+            cachingEnabled: capabilities.ttlEligibility != .none
+        ) {
+            parameters[ProviderSessionAffinityWire.parameterKey] = wire.json
+        }
+        return parameters
     }
 
     /// Per-`updateConversation` options merged with ``OrchestratorConfig`` in SwiftAgentKit.

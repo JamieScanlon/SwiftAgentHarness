@@ -32,15 +32,31 @@ public struct ProviderModelCompat: Sendable, Equatable, Hashable, Codable {
     public var supportsEagerToolInputStreaming: Bool?
     public var thinkingFormat: String?
     public var toolSchemaProfile: ToolSchemaCompatProfile?
+    /// Cache lifetimes this model's endpoint uses; defaults follow the provider's TTL eligibility.
+    public var cacheLifetimes: ProviderCacheLifetimes?
+    /// How this model takes mid-series prompt, tool and effort changes, verified per model.
+    public var inHistoryUpdates: ProviderInHistoryUpdates?
+    /// Where this endpoint takes the provider session identity; nil sends none.
+    public var sessionAffinity: ProviderSessionAffinity?
+    /// Server-side continuation this endpoint is known to support.
+    public var continuation: ProviderContinuationKind?
 
     public init(
         supportsEagerToolInputStreaming: Bool? = nil,
         thinkingFormat: String? = nil,
-        toolSchemaProfile: ToolSchemaCompatProfile? = nil
+        toolSchemaProfile: ToolSchemaCompatProfile? = nil,
+        cacheLifetimes: ProviderCacheLifetimes? = nil,
+        inHistoryUpdates: ProviderInHistoryUpdates? = nil,
+        sessionAffinity: ProviderSessionAffinity? = nil,
+        continuation: ProviderContinuationKind? = nil
     ) {
         self.supportsEagerToolInputStreaming = supportsEagerToolInputStreaming
         self.thinkingFormat = thinkingFormat
         self.toolSchemaProfile = toolSchemaProfile
+        self.cacheLifetimes = cacheLifetimes
+        self.inHistoryUpdates = inHistoryUpdates
+        self.sessionAffinity = sessionAffinity
+        self.continuation = continuation
     }
 }
 

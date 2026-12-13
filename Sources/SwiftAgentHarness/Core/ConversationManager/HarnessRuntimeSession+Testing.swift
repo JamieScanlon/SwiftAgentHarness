@@ -39,6 +39,13 @@ extension HarnessRuntimeSession {
         await persistenceDomain.replaceConversationInRegistry(c)
     }
 
+    /// Test-only: drop the provider session identity, as a row persisted before the field existed would hydrate.
+    internal func testing_clearProviderSessionID(conversationID: UUID) async {
+        guard var c = await persistenceDomain.modelConversation(id: conversationID) else { return }
+        c.providerSessionID = nil
+        await persistenceDomain.replaceConversationInRegistry(c)
+    }
+
     internal func testing_setOrchestratorConversationID(_ id: UUID?) async {
         await agentRuntimeSessionService.testing_setOrchestratorConversationID(id)
     }

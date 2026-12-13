@@ -39,6 +39,10 @@ actor ConversationSelectionRuntimeService {
         return await persistenceDomain.modelConversation(id: currentConversationID)
     }
 
+    func ensureProviderSessionID(conversationID: UUID) async -> UUID? {
+        await persistenceDomain.ensureProviderSessionID(conversationID: conversationID)
+    }
+
     func projectedMessages(for conversation: ModelConversation) async -> [Message] {
         await sessionProjection.projectedMessages(for: conversation)
     }

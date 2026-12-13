@@ -83,7 +83,7 @@ struct OpenAILLM: LLMProtocol, AdapterAuthProbing {
             parsingOptions: []
         )
         
-        let client = OpenAI(configuration: config)
+        let client = OpenAI(configuration: config, middlewares: [ProviderSessionAffinityMiddleware()])
         self.openAI = client
         self.streamSource = streamSource ?? LiveOpenAIChatStreamSource(client: client)
     }
@@ -147,7 +147,10 @@ struct OpenAILLM: LLMProtocol, AdapterAuthProbing {
         logOpenAIRequestPayloadIfDebug(query: query)
         
         do {
-            let response = try await openAI.chats(query: query)
+            let affinity = ProviderSessionAffinityWire.extract(from: config.additionalParameters)
+            let response = try await ProviderSessionAffinityMiddleware.$current.withValue(affinity) {
+                try await openAI.chats(query: query)
+            }
             let processed = processOpenAIResponse(response, availableTools: config.availableTools, config: config)
             logLLMResponsePayloadIfDebug(processed)
             return processed
@@ -213,7 +216,11 @@ struct OpenAILLM: LLMProtocol, AdapterAuthProbing {
                     var usage: ChatResult.CompletionUsage?
                     var finishReason: String?
                     
-                    for try await result in streamSource.chatStream(query: query) {
+                    let affinity = ProviderSessionAffinityWire.extract(from: config.additionalParameters)
+                    let stream = ProviderSessionAffinityMiddleware.$current.withValue(affinity) {
+                        streamSource.chatStream(query: query)
+                    }
+                    for try await result in stream {
                         if let u = result.usage {
                             usage = u
                         }

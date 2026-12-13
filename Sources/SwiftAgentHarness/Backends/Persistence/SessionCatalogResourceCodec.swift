@@ -16,6 +16,7 @@ struct SessionCatalogResourcePayload: Codable, Equatable, Sendable {
     var attachmentsCatalog: [ConversationAttachmentDescriptor]?
     var metadataJSON: String?
     var systemPrompt: String?
+    var providerSessionID: UUID?
 }
 
 enum SessionCatalogResourceCodec {
@@ -41,7 +42,8 @@ enum SessionCatalogResourceCodec {
             branchChildren: conversation.branchChildren.isEmpty ? nil : conversation.branchChildren,
             attachmentsCatalog: conversation.attachmentsCatalog.isEmpty ? nil : conversation.attachmentsCatalog,
             metadataJSON: encodeConversationMetadataJSON(conversation.metadata),
-            systemPrompt: conversation.systemPrompt.isEmpty ? nil : conversation.systemPrompt
+            systemPrompt: conversation.systemPrompt.isEmpty ? nil : conversation.systemPrompt,
+            providerSessionID: conversation.providerSessionID
         )
     }
 
@@ -60,7 +62,10 @@ enum SessionCatalogResourceCodec {
            let metadata = try? JSONDecoder().decode(JSON.self, from: data) {
             model.metadata = metadata
         }
-        guard let payload = decode(record.resourceJSON) else { return }
+        let payload = decode(record.resourceJSON)
+        // A row written before the identity existed hydrates without one; the first provider request back-fills it.
+        model.providerSessionID = payload?.providerSessionID
+        guard let payload else { return }
         model.extraInstructions = payload.extraInstructions
         model.systemPromptFullOverride = payload.systemPromptFullOverride ?? false
         if let tags = payload.tags { model.tags = tags }
@@ -111,5 +116,6 @@ private extension SessionCatalogResourcePayload {
             && attachmentsCatalog == nil
             && metadataJSON == nil
             && systemPrompt == nil
+            && providerSessionID == nil
     }
 }

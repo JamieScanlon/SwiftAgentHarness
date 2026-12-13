@@ -209,6 +209,23 @@ final class ConversationManager {
         )
     }
 
+    /// The conversation's provider session identity. A conversation persisted before the identity existed gets one
+    /// here, saved before it is returned; callers are serialized by the persistence domain, so concurrent first
+    /// callers all see the same value.
+    func ensureProviderSessionID(conversationID: UUID) -> UUID? {
+        guard var conversation = modelConversation(id: conversationID) else { return nil }
+        if let existing = conversation.providerSessionID { return existing }
+        let minted = ProviderSessionIdentity.mint()
+        conversation.providerSessionID = minted
+        replaceConversationInRegistry(conversation)
+        do {
+            try persistConversationResourceFields(conversation, streamingRunIDOverride: nil)
+        } catch {
+            logger?.warning("[ConversationManager] provider session identity not persisted conversationID=\(conversationID.uuidString): \(error)")
+        }
+        return minted
+    }
+
     func modelConversation(id: UUID) -> ModelConversation? {
         if let found = conversations.first(where: { $0.id == id }) {
             return found
@@ -761,6 +778,8 @@ final class ConversationManager {
                     throw ConversationServiceError.conversationNotFound
                 }
                 var newConversation = try catalogRecordToModelConversation(record: record, model: model, isModelAvailable: true)
+                // The fork copied the parent's resource payload; a copy is a new provider session.
+                newConversation.providerSessionID = ProviderSessionIdentity.mint()
                 newConversation.messages = try messageShapedTranscriptMessages(conversationID: newConversation.id)
                 newConversation.harnessPersistenceSource = sourceConv.harnessPersistenceSource ?? "cli"
                 newConversation.harnessPersistenceTrustClass = sourceConv.harnessPersistenceTrustClass ?? "user"
@@ -779,6 +798,7 @@ final class ConversationManager {
                     childSystemPrompt: systemPrompt
                 )
                 conversations.append(newConversation)
+                try? persistConversationResourceFields(newConversation, streamingRunIDOverride: nil)
                 return newConversation
             }
         }
@@ -861,6 +881,8 @@ final class ConversationManager {
                 throw ConversationServiceError.conversationNotFound
             }
             var newConversation = try catalogRecordToModelConversation(record: record, model: model, isModelAvailable: true)
+            // The fork copied the parent's resource payload; a branch is a new provider session.
+            newConversation.providerSessionID = ProviderSessionIdentity.mint()
             newConversation.messages = try messageShapedTranscriptMessages(conversationID: newConversation.id)
             newConversation.splitFromConversationID = sourceConversationID
             newConversation.splitThreadAfterMessageID = messageID

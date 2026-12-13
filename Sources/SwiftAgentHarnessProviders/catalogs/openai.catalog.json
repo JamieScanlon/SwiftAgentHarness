@@ -16,6 +16,7 @@
         "cachedInputPer1MUSD": 1.25
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -34,6 +35,7 @@
         "cachedInputPer1MUSD": 0.5
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -52,6 +54,7 @@
         "cachedInputPer1MUSD": 0.1
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -73,6 +76,7 @@
         "reasoningEfforts": ["low", "medium", "high"]
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -94,6 +98,7 @@
         "reasoningEfforts": ["low", "medium", "high"]
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -122,6 +127,7 @@
         }
       },
       "compat": {
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": false
       }
     }

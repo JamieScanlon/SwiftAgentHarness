@@ -278,7 +278,31 @@ public enum ProviderRegistry {
         if let byID = registrations[binding.providerId]?.textInference {
             return byID
         }
-        return registrations.values.compactMap(\.textInference).first { $0.modelProtocol == binding.modelProtocol }
+        let candidates = registrations.values.compactMap(\.textInference).filter { $0.modelProtocol == binding.modelProtocol }
+        return preferredProvider(among: candidates, for: binding)
+    }
+
+    /// Several providers can share a model protocol (OpenAI and OpenRouter both speak the OpenAI API). Pick one
+    /// deterministically: the provider whose endpoint host matches the binding's server, then one whose model
+    /// prefixes match the model, then the manifest default, then the lowest id.
+    static func preferredProvider(
+        among candidates: [any TextInferenceProviding],
+        for binding: ProviderBinding
+    ) -> (any TextInferenceProviding)? {
+        guard candidates.count > 1 else { return candidates.first }
+        let host = binding.serverURL.host?.lowercased()
+        let modelID = binding.endpointModelId.lowercased()
+        func rank(_ provider: any TextInferenceProviding) -> Int {
+            let manifest = provider.manifest
+            if let host, manifest.providerEndpoints.contains(where: { $0.baseURL.host?.lowercased() == host }) { return 0 }
+            if manifest.modelSupport.modelPrefixes.contains(where: { !$0.isEmpty && modelID.hasPrefix($0.lowercased()) }) { return 1 }
+            if manifest.default { return 2 }
+            return 3
+        }
+        return candidates.min { lhs, rhs in
+            let left = rank(lhs), right = rank(rhs)
+            return left == right ? lhs.manifest.id < rhs.manifest.id : left < right
+        }
     }
 
     public static func textInferenceProvider(forBinding binding: ProviderBinding) -> (any TextInferenceProviding)? {

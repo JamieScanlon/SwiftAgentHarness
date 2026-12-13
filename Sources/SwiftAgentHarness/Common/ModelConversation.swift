@@ -109,6 +109,10 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
     public var lineageKind: ConversationLineageKind
     /// Catalog origin axis — immutable after creation.
     public var origin: ConversationOrigin
+    /// Opaque identity presented to providers (cache keys, affinity, continuation state). Fresh for every new
+    /// conversation, branch and copy; nil only for conversations persisted before the field existed, until the first
+    /// provider request back-fills it.
+    public var providerSessionID: UUID?
 
     @available(*, deprecated, message: "Use routingPrefs.modelOptions.thinkingConfig instead")
     public var thinkingEnabled: Bool {
@@ -254,7 +258,8 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
                 harnessPersistenceCwd: String? = nil,
                 transcriptIntegrity: ConversationTranscriptIntegrity? = nil,
                 lineageKind: ConversationLineageKind = .root,
-                origin: ConversationOrigin = .user) {
+                origin: ConversationOrigin = .user,
+                providerSessionID: UUID? = ProviderSessionIdentity.mint()) {
         self.id = id
         self.model = model
         self.messages = messages
@@ -296,6 +301,7 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         self.transcriptIntegrity = transcriptIntegrity
         self.lineageKind = lineageKind
         self.origin = origin
+        self.providerSessionID = providerSessionID
     }
 
     public func conversationScope() -> ConversationScope {
@@ -420,6 +426,7 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         transcriptIntegrity = try container.decodeIfPresent(ConversationTranscriptIntegrity.self, forKey: .transcriptIntegrity)
         lineageKind = try container.decodeIfPresent(ConversationLineageKind.self, forKey: .lineageKind) ?? .root
         origin = try container.decodeIfPresent(ConversationOrigin.self, forKey: .origin) ?? .user
+        providerSessionID = try container.decodeIfPresent(UUID.self, forKey: .providerSessionID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -473,11 +480,12 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(transcriptIntegrity, forKey: .transcriptIntegrity)
         try container.encode(lineageKind, forKey: .lineageKind)
         try container.encode(origin, forKey: .origin)
+        try container.encodeIfPresent(providerSessionID, forKey: .providerSessionID)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, model, messages, turns, state, showError, errorMessage, createdAt, updatedAt, systemPrompt, topic, description, isModelAvailable, agenticPhase, llmRequestPhase, interactionMode, modeProfileID, metadata, splitFromConversationID, splitThreadAfterMessageID
         case lifecycle, resourceRunStatus, currentRunID, parentConversationID, ownerAccountID, extraInstructions, systemPromptFullOverride, routingPrefs, budgetSnapshot, branchChildren, attachmentsCatalog, tags, lastActiveAt, controlPlaneRevision
-        case harnessPersistenceSource, harnessPersistenceTrustClass, harnessPersistenceAgentId, harnessPersistenceCwd, transcriptIntegrity, lineageKind, origin
+        case harnessPersistenceSource, harnessPersistenceTrustClass, harnessPersistenceAgentId, harnessPersistenceCwd, transcriptIntegrity, lineageKind, origin, providerSessionID
     }
 }

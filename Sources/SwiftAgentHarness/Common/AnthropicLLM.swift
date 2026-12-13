@@ -284,8 +284,14 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
 
     /// Request headers beyond the defaults: the beta header an older native computer-use tool needs.
     nonisolated static func extraHeaders(for config: LLMRequestConfig) -> [String: String] {
-        guard let beta = ComputerUseNativeDialect(additionalParameters: config.additionalParameters)?.toolset.betaHeader else { return [:] }
-        return ["anthropic-beta": beta]
+        var headers: [String: String] = [:]
+        if let beta = ComputerUseNativeDialect(additionalParameters: config.additionalParameters)?.toolset.betaHeader {
+            headers["anthropic-beta"] = beta
+        }
+        if let affinity = ProviderSessionAffinityWire.extract(from: config.additionalParameters), affinity.kind == .header {
+            headers[affinity.name] = affinity.value
+        }
+        return headers
     }
 
     private func postRequest(body: Data, extraHeaders: [String: String] = [:]) async throws -> Data {

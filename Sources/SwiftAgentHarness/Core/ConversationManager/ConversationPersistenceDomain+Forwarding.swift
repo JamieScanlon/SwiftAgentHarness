@@ -17,6 +17,10 @@ extension ConversationPersistenceDomain {
         stack.conversationManager.modelConversation(id: id)
     }
 
+    func ensureProviderSessionID(conversationID: UUID) -> UUID? {
+        stack.conversationManager.ensureProviderSessionID(conversationID: conversationID)
+    }
+
     func listConversationInfo() -> [ModelConversation] {
         stack.conversationManager.listConversationInfo()
     }

@@ -20,6 +20,10 @@ public protocol TextInferenceProviding: Sendable {
     func validateReplayTurns(_ messages: [Message], context: ProviderReplayTurnContext) -> [ProviderReplayValidationIssue]
     func resolveSystemPromptContribution(_ context: ProviderSystemPromptContext) -> ProviderSystemPromptContribution?
     func cacheTtlEligibility(_ context: ProviderSystemPromptContext) -> ProviderCacheTTLEligibility
+    /// Lifetimes, in-history update encodings, session affinity and continuation for one model.
+    func cacheCapabilities(_ context: ProviderSystemPromptContext, compat: ProviderModelCompat?) -> ProviderCacheCapabilities
+    /// Frees per-session transport state when a conversation ends or is archived.
+    func releaseSession(_ providerSessionID: UUID) async
     func selectPromptCacheBreakpoints(
         _ candidates: [PromptCacheBreakpointCandidate],
         context: ProviderPromptCacheBreakpointContext
@@ -81,6 +85,12 @@ public extension TextInferenceProviding {
     func cacheTtlEligibility(_ context: ProviderSystemPromptContext) -> ProviderCacheTTLEligibility {
         .none
     }
+
+    func cacheCapabilities(_ context: ProviderSystemPromptContext, compat: ProviderModelCompat?) -> ProviderCacheCapabilities {
+        ProviderCacheCapabilities.resolve(eligibility: cacheTtlEligibility(context), compat: compat)
+    }
+
+    func releaseSession(_ providerSessionID: UUID) async {}
 
     func selectPromptCacheBreakpoints(
         _ candidates: [PromptCacheBreakpointCandidate],
