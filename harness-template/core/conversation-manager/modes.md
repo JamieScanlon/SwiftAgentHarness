@@ -275,7 +275,7 @@ The Manager:
 4. Appends a `ModeChangeMessage` to `rawEvents` so the switch is part of conversation history and survives branching.
 5. Emits `modeChanged` on `conversation/{id}/state` with both old and new mode for diffing.
 
-The next turn's projection is assembled fresh — there is no system-prompt or context cache that survives a mode change. The Engine's `assemble` consults the new profile.
+The next turn's projection is assembled from the new profile. Where the model's binding can encode in-history updates, the prompt delta (and any tool-set change) goes out as an update appended at the switch and the cached prefix survives; otherwise the switch collapses into a re-rendered prompt and costs one cache rebuild ([cache-aware-operations § in-history updates](../context-engine/cache-aware-operations.md#pinned-prompt-series-and-in-history-updates)). A tool-surface change (direct ↔ deferred ↔ code mode) is always a rebuild point.
 
 ```ts
 interface ModeChangeMessage extends Message {

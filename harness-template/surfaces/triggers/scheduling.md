@@ -114,11 +114,20 @@ Three delivery modes:
 
 ### Pre-flight prompt validation at create time
 
-The `user-deferred` trust level earns its "treat as user-authored at fire time" handling by paying for validation at the *registration* boundary. A `_scan_cron_prompt` check runs on every cron prompt at create time and refuses jobs matching injection or exfiltration patterns. This is the scheduler's hook into the provenance machinery; the mechanics live in [input-provenance.md § Pre-flight scanning](./input-provenance.md), but the *call site* is the scheduler's create path. Critically, the **self-registration path runs the same scanner** — there's no privileged JSON-write that skips it (see anti-patterns, and [self-modification.md](./self-modification.md) for the general contract on agent-registered triggers).
+The `user-deferred` trust level earns its "treat as user-authored at fire time" handling by paying for validation at the *registration* boundary. A prompt scan runs on every scheduled prompt at create time and refuses jobs matching injection or exfiltration patterns. This is the scheduler's hook into the provenance machinery; the mechanics live in [input-provenance.md § Pre-flight scanning](./input-provenance.md), but the *call site* is the scheduler's create path. Critically, the **self-registration path runs the same scanner** — there's no privileged JSON-write that skips it (see anti-patterns, and [self-modification.md](./self-modification.md) for the general contract on agent-registered triggers).
+
+### Approvals on unattended runs
+
+A scheduled `agentTurn` runs with nobody watching, so any call that needs approval would otherwise either fail every occurrence or push the operator toward turning approvals off for the job. Two pieces fix that, both on [automated-approvals](../../core/tool-system/automated-approvals.md#standing-grants-approve-recurring-work-once):
+
+- **Route the job's approvals to the owner's approval surfaces**, one pending card per job, with the run parked on it. With no approval surface connected, the call is denied at once and the run's error names the fix.
+- **Let *allow always* mint a standing grant** for that job and that exact operation, so later occurrences run it without a prompt, and every such run carries a provenance note naming the grant.
+
+That requires one field the schema above doesn't show: a **definition generation**, a counter bumped on every substantive edit (prompt or payload, tool restrictions, delegate or model pin, working directory, routing) and *not* on pause, resume, `lastFiredAt` or a rename. A grant records the generation it was minted under and stops matching when the generation moves. It is a counter rather than a content hash so that an edit later reverted does not revive the old grant. Deleting the job invalidates its grants without anyone opening the grants ledger.
 
 ### On-demand "fire now"
 
-Expose a way to invoke a registered job immediately by name (a `RemoteTriggerTool` pattern). It serves two needs: testing a job without waiting for its schedule, and the "I scheduled this for tomorrow but want it now" case. A manual fire runs through the *same* validation and delivery path as a scheduled fire — it's a convenience, not a bypass.
+Expose a way to invoke a registered job immediately by name. It serves two needs: testing a job without waiting for its schedule, and the "I scheduled this for tomorrow but want it now" case. A manual fire runs through the *same* validation and delivery path as a scheduled fire — it's a convenience, not a bypass.
 
 ---
 

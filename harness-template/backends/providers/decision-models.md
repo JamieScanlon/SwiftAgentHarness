@@ -269,7 +269,7 @@ type DeferralCondition =
 
 | Integration | Layer | Question shape | Failure default |
 |---|---|---|---|
-| **Classifier-assisted permission gate.** It sits between rules and the human and can only turn `ask` into `allow-once`. | [Tool System](../../core/tool-system/permissions.md#classifier-assisted-gating-optional-layer) | `choice` over `{clear, caution}` on tool name + arguments + the user's request. **No tool outputs in the state.** | `ask` |
+| **Approval reviewer.** It sits between rules and the human. *Act* on `clear` allows one call; *refuse* on a concern category denies it with that category as the reason; *confirm* asks the human. | [Tool System](../../core/tool-system/automated-approvals.md#the-reviewer-allow-deny-with-a-reason-or-ask) | `choice` over `clear` plus closed concern categories (beyond the request, destructive, credentials or external parties, repeats a denial, addressed to the reviewer, unclear) on the user's request, the delimited proposed call, and harness-derived recent denials. **No tool outputs in the state.** | `ask` |
 | **Skill / tool pre-filter.** Narrow 100+ skills to a few before the main call. | [Context Engine](../../core/context-engine/system-prompt-composition.md) | One `choice` over skill names + `yes-no` gates ("does any skill apply?") | Load nothing extra |
 | **Memory-write gate.** "Does this state a durable fact?" | [Memory](../../core/memory/memory.md) | `yes-no` per candidate | Don't write |
 | **Model router.** Pick a policy or tier for the turn. | [Model Pool](../../core/model-pool/model-classes.md#the-selection-pipeline) | `choice` over policy ids | Role default |
@@ -336,6 +336,6 @@ Use each vendor's client library directly in the consuming layer.
 
 - [model-pool/model-classes.md](../../core/model-pool/model-classes.md): the `decide` contract, output-guarantee ladder, roles (`gatekeeper`, `guard`, `router`, `skill-filter`, `memory-gate`), selection pipeline, route receipts.
 - [providers/README.md](./README.md): plugin shape, manifest slots, failover classification. Decision codecs follow the same runtime contract.
-- [tool-system/permissions.md](../../core/tool-system/permissions.md): classifier-assisted gating, where the `gatekeeper` answer lands.
+- [tool-system/automated-approvals.md](../../core/tool-system/automated-approvals.md): the approval reviewer, where the `gatekeeper` answer lands, and why its deny reason is a category rather than prose.
 - [surfaces/triggers/input-provenance.md](../../surfaces/triggers/input-provenance.md): the optional classifier-based injection layer.
 - [backends/computer-use](../computer-use/): per-action intent checks.

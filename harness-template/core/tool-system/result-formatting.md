@@ -40,6 +40,13 @@ Image blocks are the least trustworthy payloads a tool returns — screenshots f
 
 Sanitization is *stage-aware*: the same pass runs wherever images cross a boundary — into the model payload, into logs and the event bus (where "sanitize" also means redact/omit — [observability](../../cross-cutting/observability/README.md)), out to channels with their own media limits ([channels](../../surfaces/interface/channels.md)). And it composes with stage 3: **recent images stay byte-for-byte stable** (re-encoding a recent image every turn breaks the cache prefix for no reclaimed value), while aged images are cleared to markers like any other compactable result — they are usually the single largest reclaimable blocks in a long session.
 
+### Foreign content is projected before it is persisted
+
+Results that come from outside the harness's own tools (MCP servers, agents behind a bridge, plugin tools written to another protocol) can contain block types the providers don't accept: audio, resource links, embedded binary resources, malformed images, types added after the harness shipped. A single such block can make a provider reject the whole request. Once it is stored in history, every later turn in that conversation fails too. Two rules:
+
+1. **Project at the entry point, before persistence.** The adapter for that source maps every block to text or an image, before middleware, the image sanitizer, spill, or the transcript see it. The mapping is total: a type the adapter doesn't recognize becomes a fixed marker naming the type, never silence and never the block's raw JSON. The result is never empty, and an error flag survives the projection. The MCP mapping is the worked example on [mcp-client § Projecting results](../../cross-cutting/extensibility/mcp-client.md#projecting-results-once-before-persistence).
+2. **Keep a last-line guard in the provider adapters.** History written before the projection existed may still hold blocks a provider rejects. When the request is built, convert them to the same markers and log it once per conversation. This is the repair path for conversations that are already poisoned, not a substitute for rule 1.
+
 ---
 
 ## Alternatives
@@ -63,6 +70,7 @@ Truncate every result at N chars with `...`. Simple, and *irrecoverably lossy* �
 - **Variable clearing markers.** A timestamp inside the marker makes every clearing a new prefix; the constant string is the point.
 - **Removing aged `tool_result` blocks.** Orphans the `tool_use`; provider rejects. Clear content in place, always.
 - **Re-encoding recent images per turn.** Byte-identical recent turns are what keep the cache prefix alive; sanitize once, then leave them alone.
+- **Normalizing foreign blocks only in the provider adapter.** The current request succeeds, but the stored history keeps the bad block, so the next turn, model switch or replay fails again. Project at the entry point, before persistence.
 - **One rendering for model and UI.** The prompt inherits UI concerns (colors, alignment, verbosity) and the UI inherits prompt concerns (token budgets); split the views at the result shape.
 
 ---
@@ -76,3 +84,4 @@ Truncate every result at N chars with `...`. Simple, and *irrecoverably lossy* �
 - [providers](../../backends/providers/README.md) — per-provider image caps and payload quirks in the compat table.
 - [observability](../../cross-cutting/observability/README.md) — redaction at the emit boundary; the transform metrics worth logging.
 - [channels](../../surfaces/interface/channels.md) — per-channel media limits on the outbound side of the same discipline.
+- [mcp-client](../../cross-cutting/extensibility/mcp-client.md) — projecting MCP results (audio, resource links, binary resources, unknown types) before persistence; `structuredContent` onto the three channels.

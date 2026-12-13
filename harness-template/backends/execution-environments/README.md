@@ -104,7 +104,8 @@ Static, schema-validated, no code execution at load. Keys borrowed from the prov
       "capabilities": {
         "browser": false,
         "bindMounts": false,
-        "persistentRuntime": true
+        "persistentRuntime": true,
+        "egress": "proxied"
       },
       "configSchema": "./schema/ssh-config.json"
     }
@@ -116,11 +117,12 @@ Static, schema-validated, no code execution at load. Keys borrowed from the prov
 }
 ```
 
-Three properties of this shape worth being explicit about:
+Four properties of this shape worth being explicit about:
 
 1. **`workspaceModel` is declarative**, not derived at runtime. The Tool System needs to know whether file tools should write directly (host-canonical) or through the bridge (remote-canonical / mirror) before it dispatches. Declaring it in the manifest avoids per-call branching.
 2. **`capabilities.browser` is a backend-level flag**, not a separate plugin slot. Only Docker and (eventually) Singularity can host a sandbox browser today; SSH and OpenShell cannot. The flag is what the [Tool System](../../core/tool-system/) reads to gate the `browser` tool.
 3. **`capabilities.persistentRuntime` is *the* knob** for whether prune / lifecycle / max-age applies. Local execution and modal-ephemeral don't have persistent runtimes; Docker, SSH, Daytona do. Manage them with the registry; ignore the others.
+4. **`capabilities.egress` decides whether children can hold secrets.** `"proxied"` means the backend can route child traffic through the [secret egress proxy](../secrets/egress-proxy.md) (ideally on a network whose only way out is the proxy), so children get placeholders. `"direct"` and `"none"` backends get no protected secrets at all, and never real values as a fallback ([secrets](../secrets/README.md)).
 
 ### The runtime contract
 
@@ -469,6 +471,6 @@ The piece worth borrowing: **the settings-to-payload converter shape.** `build_s
 
 - **`network: "host"` or `network: "container:<id>"` by default.** Both let the sandbox bypass the harness's network policy. Default to `"none"` (Docker's no-network); make namespace-join an explicit break-glass (`dangerouslyAllowContainerNamespaceJoin: true`). 
 
-- **Mounting credential roots by default.** `~/.aws`, `~/.ssh`, `~/.config`, `~/.docker`, `~/.gnupg`, `~/.netrc`, `~/.cargo`, `~/.npm` are credential roots. Block them at the bind-mount allowlist; require explicit opt-in. 
+- **Mounting credential roots by default.** `~/.aws`, `~/.ssh`, `~/.config`, `~/.docker`, `~/.gnupg`, `~/.netrc`, `~/.cargo`, `~/.npm` are credential roots. Block them at the bind-mount allowlist; require explicit opt-in. Credentials a command genuinely needs reach it as placeholders through the [egress proxy](../secrets/egress-proxy.md), never as mounted files or plaintext variables.
 
 ---

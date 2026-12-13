@@ -206,7 +206,7 @@ Well-known roles. A harness need not bind all of them. An unbound role falls bac
 | `background-small` | generate | titles, away summaries, tool-use labels, personality nudges | cheapest `generate` with `tools: false` acceptable, non-mandatory reasoning |
 | `compactor` | generate (or a vendor compaction feature) | Context Engine compaction | `background-small`, then `main` |
 | `recall` | generate | Memory pre-reply recall selector | `background-small` |
-| `gatekeeper` | decide | Tool System classifier-assisted gating | none, so the layer is off |
+| `gatekeeper` | decide | Tool System approval reviewer (allow once / deny with a reason / ask) | none, so the layer is off |
 | `guard` | decide | input/output guardrail battery, tool-output injection probe, computer-use per-action intent check | none: guardrails and the probe are off. Computer use treats an unbound guard as "confirm interact actions on shared targets"; see [computer-use](../../backends/computer-use/README.md#safety-is-layered-not-a-single-gate). |
 | `router` | decide | Pool rank stage, Sub-Agent / skill selection | none, so static policy applies |
 | `skill-filter` | decide | Context Engine skill pre-filter | none |
@@ -362,7 +362,7 @@ Let an external gateway's `mode` field and price schema be the registry, and pro
 - [providers/README.md § Capability scope as parallel slots](../../backends/providers/README.md#capability-scope-as-parallel-slots): provider slots register offerings for the contracts defined here.
 - [backends/computer-use](../../backends/computer-use/): the `computer-use` feature, the `computer-use` and `grounder` roles.
 - [conversation-manager/modes.md](../conversation-manager/modes.md): mode profiles carry partial role bindings.
-- [tool-system/permissions.md § Classifier-assisted gating](../tool-system/permissions.md#classifier-assisted-gating-optional-layer): the `gatekeeper` role's consumer.
+- [tool-system/permissions.md § Reviewer-assisted gating](../tool-system/permissions.md#reviewer-assisted-gating-optional-layer) and [automated-approvals](../tool-system/automated-approvals.md#the-reviewer-allow-deny-with-a-reason-or-ask): the `gatekeeper` role's consumer.
 - [surfaces/interface/voice.md](../../surfaces/interface/voice.md): the `transcriber`, `speaker`, and `voice-session` roles.
 - [memory/pre-reply-recall.md](../memory/pre-reply-recall.md): the `recall`, `embedder:<space>`, and `reranker` roles.
 - [observability](../../cross-cutting/observability/): route receipts as the per-call usage and attribution record.

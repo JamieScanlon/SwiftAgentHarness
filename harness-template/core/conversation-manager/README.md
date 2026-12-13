@@ -53,6 +53,10 @@ type Conversation = {
     extraInstructions?: string                  // appended to defaults
   }
 
+  providerSession: {
+    id: string                                  // UUIDv7 minted at creation; stable across compaction, model change, restart; fresh per branch/sub-agent. See cache-aware-operations § Provider session identity
+  }
+
   routing: {
     modelQuery?: ModelQuery                     // per-conversation model preference
     modelOptions?: {
@@ -82,7 +86,7 @@ interface Message {
   // Concrete subtypes implement specific payloads:
 }
 interface InputMessage extends Message { trustClass: TrustLevel; content: InputContent }
-interface AssistantMessage extends Message { content: AssistantContent }
+interface AssistantMessage extends Message { content: AssistantContent; effort?: EffortLevel }  // effort the reply was generated at, replayed as a marker
 interface ToolCallMessage extends Message { toolName: string; arguments: unknown }
 interface ToolResultMessage extends Message { forToolCallId: string; result: ToolResult }
 
@@ -110,6 +114,7 @@ A few notes on the shape:
 - **`parentId` is set for branched conversations and sub-agent conversations alike.** The conversation tree is the same shape for both; the distinguishing fact is "was this branched from a user gesture or spawned by a delegate."
 - **`state.lifecycle`** is separate from `state.runStatus`. A conversation can be `active` and `idle` (no turn running, but reachable); `active` and `running` (turn in progress); `active` and `parked` (a run is in flight but waiting on a timer, a signal, its children or a pause, and holds no runtime); `active` and `recovering` (an interrupted run whose restart recovery is deferred because its requester's authority couldn't be checked yet); `suspended` (no turn allowed; reattach to resume); `archived` (read-only, hidden from default lists); `deleted` (soft-deleted; gone from UI but recoverable for some window).
 - **Per-conversation overrides** for prompts, model, tools, and skills are first-class. This is what makes "let me try this conversation with a cheaper model" or "this conversation is for code review only — limit tools to read/search" tractable without touching defaults.
+- **`providerSession.id`** is the provider-facing identity: cache keys, affinity headers and server-side continuation hang off it. It is not the conversation `id` (which is public and addressable) and not an auth session. Minted in the creating commit; a branch or sub-agent conversation gets its own ([cache-aware-operations § Provider session identity](../context-engine/cache-aware-operations.md#provider-session-identity)).
 - **`branches`** is metadata, not the branched conversations themselves; child conversations are full Conversation records with `parentId` set. The `branches` field is a denormalized index for quick "what did this conversation branch into." The branch point is identified by message id, not array index — message ids are stable identifiers across reordering, replay, and storage migrations.
 - **`rawEvents` and `derivedEvents` are deliberately two arrays, not one tagged union.** They have different mutation rules (raw is strictly append-only and never deleted; derived is Engine-owned, supersedable, and prunable), different access patterns (history rendering walks raw; the projection function walks both but treats them differently), different cardinality and growth (raw grows linearly; derived sublinearly), and different storage shapes (two tables / two log files in the backend). Modeling them as one array forces every consumer to filter on a discriminator and forces dynamic-typing patterns (`payload: Any`) in static languages. Keeping them separate is structural — the type system carries the distinction. The temporal correlation between them is preserved by `Checkpoint.basedOnEventId` pointing at a raw `Message.id` — that's a stronger anchor than interleaved insertion order.
 

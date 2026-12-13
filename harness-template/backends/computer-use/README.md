@@ -432,7 +432,7 @@ Computer use plugs into the existing Tool System machinery ([permissions](../../
 | Navigate | `scroll`, `move`, `launch` (granted apps only), `open-url` (**`http(s)` only**, allowed domain, opened in a browser granted at click or above) | click | low | allow within grant |
 | Interact | `click`, `press`, `drag`, `pointer` | click | mutating | allow within grant + intent check. With no intent checker bound, **confirm** on `humanPresence: shared` targets unless the operator explicitly opts out. |
 | Interact | `type`, `set-value`, `key`, `hold`, `menu` | full | mutating | as above |
-| Consequential | any of the above when it submits, sends, buys, deletes, or installs; typing into password or payment fields; accepting terms; system-settings changes; anything a vendor safety signal flags | the action's own tier | irreversible | **confirm** (per action, even inside a batch) |
+| Consequential | any of the above when it submits, sends, buys, deletes, or installs; typing into password or payment fields (an origin-bound fill is not typing; see [permissions § Secrets and fills](../../core/tool-system/permissions.md#secrets-and-fills)); accepting terms; system-settings changes; anything a vendor safety signal flags | the action's own tier | irreversible | **confirm** (per action, even inside a batch) |
 | Out of grant | any action on a non-granted app or domain, a tier violation, global shortcuts without `system-keys`, `open-url` with a non-web scheme (`file:`, `tel:`, custom app schemes dispatch to other apps and bypass app grants) | — | — | deny, with the reason returned to the model |
 
 - Classification is computed by the harness from the action, the target element, the app or URL, and the grant, never from the model's own claim. The vendor `intent` field plays no part in it (see [§ Model dialects](#model-dialects-native-toolsets-vs-harness-tools)).
@@ -470,6 +470,8 @@ No single control is sufficient. Measured attack success rates for browser agent
    - query or fragment parameters whose names mark them as credentials (token, key, secret, password, session, code, and similar);
    - any value the user typed during takeover;
    - values from fields whose role is a password or one-time-code field.
+
+   Saved logins are the exception that needs no human: an **origin-bound fill** writes a stored login, card or address straight into the page's fields after the harness checks the page's exact origin, without the model ever holding the value. Passwords go only into secure fields, so screenshots never show them. Card numbers and addresses land in plain fields, so the target masks those fields in every capture until the page moves on, or suspends capture until submit. Card fills still confirm. Targets that can't report an origin, and first-time logins the user doesn't want saved, stay with takeover ([secrets § Delivery path 3](../secrets/README.md#delivery-path-3-origin-bound-fills)).
 8. **An injection-proof kill switch.** A global stop key (or button) that the agent cannot trigger or suppress.
    - **Use a dedicated chord, not Escape.** The stop key should be a chord the agent never needs for real work, such as a modifier combination unused by common apps. Reserving Escape would also stop the agent dismissing dialogs and menus, which it needs constantly.
    - **Enforced at the action layer.** The harness refuses to emit the stop key in any synthesized action while a session is active, so injected screen content can't make the agent press it.
@@ -677,9 +679,10 @@ A cheap model decides whether to extend, given the goal, the criteria and which 
 - [Execution Environments](../execution-environments/): backend registry, browser sandbox container, observer auth, trust-based target defaults.
 - [Model Pool § Model classes](../../core/model-pool/model-classes.md): `computer-use` feature versions, the `computer-use`, `grounder`, `guard`, and `vision-describe` roles.
 - [Providers § Decision models](../providers/decision-models.md): fast per-action intent checks.
-- [Tool System § Permissions](../../core/tool-system/permissions.md): argument-level classification, approval binding, classifier-assisted gating.
+- [Tool System § Permissions](../../core/tool-system/permissions.md): argument-level classification, approval binding, reviewer-assisted gating ([automated-approvals](../../core/tool-system/automated-approvals.md)).
 - [Tool System § Result formatting](../../core/tool-system/result-formatting.md): image sanitization, degrade-to-marker.
 - [Context Engine § Attachment inlining](../../core/context-engine/attachment-inlining.md) and [§ Cache-aware operations](../../core/context-engine/cache-aware-operations.md): K-most-recent images, batch pruning.
 - [Sub-Agent Pool](../../core/sub-agent-pool/): delegation transport for the CU specialist.
 - [Interface § Approval UX](../../surfaces/interface/approval-ux.md): approval cards and decision vocabulary.
 - [Triggers § Input provenance](../../surfaces/triggers/input-provenance.md): untrusted-content envelope for screen text.
+- [Secrets](../secrets/README.md): origin-bound fills for saved logins, cards and addresses; second factors; the exact-value redaction registry.

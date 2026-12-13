@@ -53,7 +53,7 @@ Detailed designs for each bullet below are sibling pages (or live elsewhere when
 
 **Backends (transport adapters underneath):**
 - In-process function tools (the simplest case).
-- MCP servers (stdio, SSE, HTTP) — tools provided by external processes.
+- MCP servers (stdio, SSE, HTTP) — tools provided by external processes. Protocol eras and result projection: [mcp-client](../../cross-cutting/extensibility/mcp-client.md).
 - Shell-tool adapters (sandboxed bash / Python / etc.).
 - HTTP / gRPC service adapters.
 
@@ -68,6 +68,7 @@ Detailed designs for each bullet below are sibling pages (or live elsewhere when
 All formerly-open design questions are now drafted:
 
 - [permissions.md](./permissions.md) — classification and policy: the two planes, layered allow/deny resolution, rule grammar, modes, escalation.
+- [automated-approvals.md](./automated-approvals.md) — decisions made without asking a person in the moment: the reviewer (allow once / deny with a reason / ask), the denial breaker, standing grants for automations, provenance notes.
 - [schema-and-registration.md](./schema-and-registration.md) — the registry entry, `registerTool`, provider-aware schema normalization, versioning-by-names.
 - [parallel-execution.md](./parallel-execution.md) — lanes, order-preserving batch partition, locks, the tool-result middleware split.
 - [result-formatting.md](./result-formatting.md) — typed content blocks, three-stage size discipline, image sanitization.
