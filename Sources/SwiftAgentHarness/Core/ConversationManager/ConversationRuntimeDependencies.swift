@@ -25,6 +25,12 @@ struct ConversationRuntimeDependencies {
     let toolSeriesPins = ToolSeriesPinStore()
     /// Each conversation's last real request, for cache-sharing internal calls.
     let cacheSharingBook: CacheSharingRequestBook = .shared
+    let precomputedSummaries: PrecomputedSummaryStore = .shared
+    /// Computes compaction summaries while idle caches are still warm.
+    let compactionPrecomputer = CompactionPrecomputer(
+        summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
+        store: .shared
+    )
     /// Full PromptConfig snapshot for the session (parsed once at composition root).
     let configurationSet: HarnessConfigurationSet
     let toolPolicy: ToolPolicyConfiguration

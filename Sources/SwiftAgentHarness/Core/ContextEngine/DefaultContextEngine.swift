@@ -13,6 +13,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
     private let reinjectionInstructionProvider: any CompactionReinjectionInstructionProviding
     private let systemPromptAssemblyRenderer: (any SystemPromptAssemblyRendering)?
     private let logger: Logger?
+    private let precomputedSummaries: PrecomputedSummaryStore = .shared
 
     public init(
         compactionCoordinator: CompactionConcurrencyCoordinator? = nil,
@@ -480,7 +481,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                 events: request.events,
                 eventLogFrontier: request.eventLogFrontier,
                 lastCompactionLLMDateByConversationID: request.lastCompactionLLMDateByConversationID,
-                gating: request.gatingOverride ?? .production,
+                gating: await precomputedSummaryGating(request: request),
                 allowProactiveCompactionTriggers: request.allowProactiveCompactionTriggers,
                 sessionMemoryNoteForCompaction: request.sessionMemoryNoteForCompaction,
                 compactionInjectedPrefix: compactionInjectedPrefix,
@@ -1126,6 +1127,35 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
             policy: policy,
             toolCallResolutionContext: request.messages
         )
+    }
+
+    private func precomputedSummaryGating(request: ContextEngineAssembleRequest) async -> ContextCompactionGatingOptions {
+        guard request.persistCompactionCheckpoint else { return request.gatingOverride ?? .production }
+        return await Self.precomputedSummaryGating(
+            base: request.gatingOverride ?? .production,
+            conversation: request.conversation,
+            store: precomputedSummaries,
+            logger: logger
+        )
+    }
+
+    /// A summary computed while the cache was warm is committed as a compaction when the cache has expired by this
+    /// request, since the full write is coming anyway; while the cache is still warm it is discarded.
+    static func precomputedSummaryGating(
+        base: ContextCompactionGatingOptions,
+        conversation: ModelConversation,
+        store: PrecomputedSummaryStore,
+        now: Date = Date(),
+        logger: Logger? = nil
+    ) async -> ContextCompactionGatingOptions {
+        guard await store.hasHeld(conversationID: conversation.id) else { return base }
+        if let expiry = conversation.lastCacheTouch?.expiresAt, now >= expiry {
+            logger?.info("[ContextEngine] cache expired with a precomputed summary held; compacting before sending conversation=\(conversation.id)")
+            return .forcedReactiveRetry
+        }
+        await store.discard(conversationID: conversation.id)
+        logger?.info("[ContextEngine] cache still warm; discarded the precomputed summary conversation=\(conversation.id)")
+        return base
     }
 
     private func resolveCacheExpiredHygieneWindow(request: ContextEngineAssembleRequest) -> Bool {

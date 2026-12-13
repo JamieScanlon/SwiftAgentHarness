@@ -142,3 +142,152 @@ final class CountingSummarizer: ContextCompactionSummarizing, Sendable {
         return [Message(id: UUID(), role: .assistant, content: "AUX", timestamp: Date(), toolCalls: [])]
     }
 }
+
+@Suite("Precompute the compaction summary while warm")
+struct PrecomputeWhileWarmTests {
+    private func message(_ role: MessageRole, _ text: String) -> Message { Message(id: UUID(), role: role, content: text, timestamp: Date(), toolCalls: []) }
+
+    private func model() -> Model {
+        var model = Model(protocol: .anthropic, modelName: "claude-sonnet-4-6", serverURL: URL(string: "https://api.anthropic.com")!, capabilities: [.completion], modelProtocol: .anthropic)
+        model.maxContextLength = 200_000
+        return model
+    }
+
+    private func history(turns: Int) -> [Message] {
+        var messages = [message(.system, "S")]
+        for i in 0..<turns {
+            messages.append(message(.user, "question \(i) " + String(repeating: "x", count: 6000)))
+            messages.append(message(.assistant, "answer \(i) " + String(repeating: "y", count: 6000)))
+        }
+        return messages
+    }
+
+    private func compaction() -> ContextCompactionConfiguration {
+        ContextCompactionConfiguration(
+            enabled: true,
+            ollamaServerURL: URL(string: "http://localhost:11434")!,
+            model: "m",
+            fallbackContextLimitTokens: 131_072,
+            charactersPerToken: 4,
+            maxCompactedMiddleMessages: 15
+        )
+    }
+
+    private func candidate(_ id: UUID, llm: SharedRequestLLM, messages: [Message], promptTokens: Int = 50_000, interactive: Bool = true) -> CompactionPrecomputer.Candidate {
+        CompactionPrecomputer.Candidate(
+            conversationID: id,
+            entry: CacheSharingRequestBook.Entry(
+                request: CacheWarmCapturedRequest(messages: messages, config: LLMRequestConfig(maxTokens: 4096), llm: llm, model: model()),
+                touch: CacheTouch(startedAt: Date(), ttlSeconds: 300, kind: .request),
+                promptTokens: promptTokens
+            ),
+            compaction: compaction(),
+            interactive: interactive
+        )
+    }
+
+    private func precomputer(store: PrecomputedSummaryStore, gate: SleepGate) -> CompactionPrecomputer {
+        CompactionPrecomputer(
+            summarizer: CacheSharingCompactionSummarizer(fallback: CountingSummarizer(), book: CacheSharingRequestBook(), logger: nil),
+            store: store,
+            sleep: { _ in try await gate.wait() }
+        )
+    }
+
+    @Test("An idle, large, interactive conversation gets its summary computed on the warm prefix and held")
+    func holdsSummary() async throws {
+        let store = PrecomputedSummaryStore()
+        let gate = SleepGate()
+        let pre = precomputer(store: store, gate: gate)
+        await pre.configure(enabled: true)
+        let llm = SharedRequestLLM(reply: "HELD SUMMARY", toolCall: false)
+        let id = UUID()
+        let messages = history(turns: 40)
+        await pre.noteIdleStarted(candidate(id, llm: llm, messages: messages))
+        #expect(await pre.isScheduled(conversationID: id))
+        await gate.release()
+        try await waitUntil { await store.hasHeld(conversationID: id) }
+        let sent = try #require(llm.requests.first)
+        #expect(Array(sent.messages.dropLast()).map(\.id) == messages.map(\.id))
+        #expect(sent.messages.last?.content.hasPrefix("<compaction-request>") == true)
+        #expect(sent.sideRequest)
+    }
+
+    @Test("A real request before the send time cancels it; small, non-interactive or disabled conversations aren't scheduled")
+    func cancelsAndGates() async throws {
+        let store = PrecomputedSummaryStore()
+        let gate = SleepGate()
+        let pre = precomputer(store: store, gate: gate)
+        let llm = SharedRequestLLM(reply: "S", toolCall: false)
+        let id = UUID()
+        await pre.noteIdleStarted(candidate(id, llm: llm, messages: history(turns: 40)))
+        #expect(!(await pre.isScheduled(conversationID: id)))
+        await pre.configure(enabled: true)
+        await pre.noteIdleStarted(candidate(id, llm: llm, messages: history(turns: 40), promptTokens: 1000))
+        #expect(!(await pre.isScheduled(conversationID: id)))
+        await pre.noteIdleStarted(candidate(id, llm: llm, messages: history(turns: 40), interactive: false))
+        #expect(!(await pre.isScheduled(conversationID: id)))
+        await pre.noteIdleStarted(candidate(id, llm: llm, messages: history(turns: 40)))
+        await pre.noteRealRequestStarted(conversationID: id)
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!(await store.hasHeld(conversationID: id)))
+        #expect(llm.requests.isEmpty)
+    }
+
+    @Test("A held summary is committed only for exactly the slice it covers")
+    func commitsMatchingSlice() async throws {
+        let store = PrecomputedSummaryStore()
+        let aux = CountingSummarizer()
+        let summarizer = CacheSharingCompactionSummarizer(fallback: aux, book: CacheSharingRequestBook(), precomputed: store, logger: nil)
+        let middle = [message(.user, "a"), message(.assistant, "b")]
+        let id = UUID()
+        await store.hold(conversationID: id, middleIDs: middle.map(\.id), summary: [message(.assistant, "HELD")])
+        let result = try await summarizer.summarizeMiddle(messages: middle, maxMessages: 1, debugOutputPath: nil, customInstructionsOverride: nil, identifierPreservationPolicy: nil, previousSummaryText: nil, providerPreCompressNotes: nil, summaryBudgetTokens: 100, maxOutputTokens: 100, ownerAccountID: nil, conversationID: id)
+        #expect(result.map(\.content) == ["HELD"])
+        #expect(aux.count == 0)
+
+        await store.hold(conversationID: id, middleIDs: middle.map(\.id), summary: [message(.assistant, "HELD")])
+        let other = try await summarizer.summarizeMiddle(messages: [middle[0]], maxMessages: 1, debugOutputPath: nil, customInstructionsOverride: nil, identifierPreservationPolicy: nil, previousSummaryText: nil, providerPreCompressNotes: nil, summaryBudgetTokens: 100, maxOutputTokens: 100, ownerAccountID: nil, conversationID: id)
+        #expect(other.map(\.content) == ["AUX"])
+        #expect(!(await store.hasHeld(conversationID: id)))
+    }
+
+    @Test("On the next request an expired cache forces the compaction; a warm cache discards the held summary")
+    func nextRequestDecision() async throws {
+        let store = PrecomputedSummaryStore()
+        var conversation = ModelConversation(id: UUID(), model: model(), messages: [], systemPrompt: "s")
+        conversation.lastCacheTouch = CacheTouch(startedAt: Date().addingTimeInterval(-600), ttlSeconds: 300, kind: .warm)
+        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .production)
+
+        await store.hold(conversationID: conversation.id, middleIDs: [], summary: [])
+        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .forcedReactiveRetry)
+        #expect(await store.hasHeld(conversationID: conversation.id))
+
+        conversation.lastCacheTouch = CacheTouch(startedAt: Date(), ttlSeconds: 300, kind: .warm)
+        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .production)
+        #expect(!(await store.hasHeld(conversationID: conversation.id)))
+    }
+
+    private func waitUntil(_ condition: @Sendable () async -> Bool) async throws {
+        for _ in 0..<200 {
+            if await condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("condition never held")
+    }
+}
+
+actor SleepGate {
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var open = false
+    func wait() async throws {
+        if open { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        open = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}

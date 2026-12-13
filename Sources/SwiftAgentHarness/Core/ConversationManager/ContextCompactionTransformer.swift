@@ -325,7 +325,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
             config: config,
             toolResultFormattingConfiguration: toolResultFormattingConfiguration,
             logger: logger,
-            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, logger: logger) } ?? aux,
+            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, precomputed: .shared, logger: logger) } ?? aux,
             turnSummarizer: provider?.turnSummarizer
         )
     }

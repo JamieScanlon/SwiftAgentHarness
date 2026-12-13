@@ -36,6 +36,9 @@ public struct CacheWarmingSettings: Sendable, Equatable {
     public var idleMaximumAgeSeconds: Double
     /// Back-off after a failed refresh before the series may try again.
     public var errorBackoffSeconds: Double
+    /// Send compaction's summary request shortly before an idle conversation's cache expires and hold the result,
+    /// to commit as a compaction if the cache has expired when the person comes back. Spends money; off by default.
+    public var precomputeCompactionSummary: Bool
 
     public init(
         mode: CacheWarmingMode = .off,
@@ -47,8 +50,10 @@ public struct CacheWarmingSettings: Sendable, Equatable {
         maximumLifetimeSeconds: Double = 3600,
         inRunMaximumAgeSeconds: Double = 3600,
         idleMaximumAgeSeconds: Double = 1800,
-        errorBackoffSeconds: Double = 60
+        errorBackoffSeconds: Double = 60,
+        precomputeCompactionSummary: Bool = false
     ) {
+        self.precomputeCompactionSummary = precomputeCompactionSummary
         self.mode = mode
         self.thresholdUSD = thresholdUSD
         self.idleArrivalProbability = idleArrivalProbability

@@ -876,6 +876,10 @@ public actor HarnessRuntimeSession {
     ) async {
         await runtimeDependencies.cacheWarmer.install(environment: cacheWarmerEnvironment())
         await runtimeDependencies.cacheWarmer.configure(settings: settings, decisionOverride: decide)
+        await runtimeDependencies.compactionPrecomputer.configure(
+            enabled: settings.precomputeCompactionSummary,
+            minimumPromptTokens: settings.minimumPromptTokens
+        )
     }
 
     func cacheWarmerEnvironment() -> CacheWarmerEnvironment {

@@ -437,8 +437,13 @@ public actor OrchestratorRuntimeService {
         let domain = deps.persistenceDomain
         let compaction = deps.conversationTransformConfiguration.contextCompaction
         let book = deps.cacheSharingBook
+        let precomputer = deps.compactionPrecomputer
+        let held = deps.precomputedSummaries
         return CacheWarmRequestObserver(
-            started: { await warmer.noteRealRequestStarted(conversationID: conversationID) },
+            started: {
+                await warmer.noteRealRequestStarted(conversationID: conversationID)
+                await precomputer.noteRealRequestStarted(conversationID: conversationID)
+            },
             completed: { llm, messages, config, response, startedAt in
                 let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
                 guard let touch = CacheTouch.forRequest(
@@ -446,14 +451,27 @@ public actor OrchestratorRuntimeService {
                     capabilities: capabilities,
                     reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
                 ) else { return }
-                await book.record(
-                    conversationID: conversationID,
+                let entry = CacheSharingRequestBook.Entry(
                     request: CacheWarmCapturedRequest(messages: messages, config: config, llm: llm, model: model),
                     touch: touch,
                     promptTokens: CacheWarmer.promptTokens(from: response.metadata)
                 )
-                guard await warmer.settings.mode != .off,
+                await book.record(conversationID: conversationID, request: entry.request, touch: entry.touch, promptTokens: entry.promptTokens)
+                await held.discard(conversationID: conversationID)
+                let warming = await warmer.settings.mode != .off
+                let precomputing = await precomputer.enabled
+                guard warming || precomputing,
                       let conversation = await domain.modelConversation(id: conversationID) else { return }
+                let interactive = conversation.origin == .user && conversation.parentConversationID == nil
+                if precomputing, CacheWarmer.window(after: response) == .idle {
+                    await precomputer.noteIdleStarted(CompactionPrecomputer.Candidate(
+                        conversationID: conversationID,
+                        entry: entry,
+                        compaction: compaction,
+                        interactive: interactive
+                    ))
+                }
+                guard warming else { return }
                 let contextLimit = model.maxContextLength ?? compaction.fallbackContextLimitTokens
                 await warmer.noteRealRequestCompleted(
                     conversationID: conversationID,
@@ -468,7 +486,7 @@ public actor OrchestratorRuntimeService {
                     capabilities: capabilities,
                     promptTokens: CacheWarmer.promptTokens(from: response.metadata),
                     compactionThresholdTokens: ContextCompactionPolicy.proactiveThresholdTokens(modelContextLimitTokens: contextLimit, config: compaction),
-                    interactive: conversation.origin == .user && conversation.parentConversationID == nil,
+                    interactive: interactive,
                     window: CacheWarmer.window(after: response)
                 )
             }
