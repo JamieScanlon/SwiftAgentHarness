@@ -1,0 +1,306 @@
+import EasyJSON
+import Foundation
+import SwiftAgentKit
+import Synchronization
+import Testing
+@testable import SwiftAgentHarness
+
+/// A server session that replays scripted call outcomes and serves a scripted catalog.
+final class FakeMCPServerSession: MCPServerSession {
+    enum Step: Sendable {
+        case outcome(MCPCallToolOutcome)
+        case failure(MCPCallError)
+    }
+
+    let serverName: String
+    private let pages: Mutex<[MCPListPage<MCPToolDescriptor>]>
+    private let steps: Mutex<[Step]>
+    let calls = Mutex<[(name: String, arguments: MCPValue, responses: [String: MCPInputResponse]?, state: String?)]>([])
+    let listCalls = Mutex(0)
+
+    init(_ serverName: String, tools: [MCPToolDescriptor], ttlMs: Int? = nil, steps: [Step] = []) {
+        self.serverName = serverName
+        self.pages = Mutex([MCPListPage(items: tools, ttlMs: ttlMs)])
+        self.steps = Mutex(steps)
+    }
+
+    init(_ serverName: String, pages: [MCPListPage<MCPToolDescriptor>], steps: [Step] = []) {
+        self.serverName = serverName
+        self.pages = Mutex(pages)
+        self.steps = Mutex(steps)
+    }
+
+    func setTools(_ tools: [MCPToolDescriptor], ttlMs: Int? = nil) {
+        pages.withLock { $0 = [MCPListPage(items: tools, ttlMs: ttlMs)] }
+    }
+
+    func listTools(cursor: String?) async throws -> MCPListPage<MCPToolDescriptor> {
+        listCalls.withLock { $0 += 1 }
+        return pages.withLock { pages in
+            let index = cursor.flatMap(Int.init) ?? 0
+            return pages.indices.contains(index) ? pages[index] : MCPListPage(items: [])
+        }
+    }
+
+    func callToolRaw(
+        name: String,
+        arguments: MCPValue,
+        inputResponses: [String: MCPInputResponse]?,
+        requestState: String?
+    ) async throws -> MCPCallToolOutcome {
+        calls.withLock { $0.append((name, arguments, inputResponses, requestState)) }
+        let step = steps.withLock { $0.isEmpty ? Step.outcome(MCPCallToolOutcome(content: [.text("ok")])) : $0.removeFirst() }
+        switch step {
+        case .outcome(let outcome): return outcome
+        case .failure(let error): throw error
+        }
+    }
+
+    var callCount: Int { calls.withLock { $0.count } }
+}
+
+@Suite("MCP harness tool provider")
+struct MCPHarnessToolProviderTests {
+    private let searchSchema = MCPValue.object([
+        "type": .string("object"),
+        "properties": .object([
+            "query": .object(["type": .string("string"), "description": .string("What to find")]),
+            "limit": .object(["type": .array([.string("integer"), .string("null")])]),
+        ]),
+        "required": .array([.string("query")]),
+    ])
+
+    private func call(_ name: String, _ arguments: JSON = .object([:])) -> ToolCall {
+        ToolCall(name: name, arguments: arguments, id: "call-1")
+    }
+
+    private func text(_ result: ToolResult) -> String {
+        result.content
+    }
+
+    @Test("Tools are declared from the guarded schema, as MCP tools, in a stable order")
+    func declaresTools() async throws {
+        let session = FakeMCPServerSession("files", tools: [
+            MCPToolDescriptor(name: "search", description: "Find files", inputSchema: searchSchema),
+            MCPToolDescriptor(name: "read", title: "Read a file", annotations: MCPToolAnnotations(readOnlyHint: true)),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let tools = await provider.availableTools()
+        #expect(tools.map(\.name) == ["read", "search"])
+        #expect(tools[0].description == "Read a file")
+        let search = try #require(tools.first { $0.name == "search" })
+        #expect(search.parameters.map(\.name) == ["limit", "query"])
+        #expect(search.parameters.first { $0.name == "query" }?.required == true)
+        #expect(search.parameters.first { $0.name == "limit" }?.type == "integer")
+        #expect(await provider.registrationSource(for: search) == .mcp)
+        #expect(await provider.effectClass(for: tools[0]) == .readOnly)
+        #expect(await provider.effectClass(for: search) == .mutating)
+    }
+
+    @Test("A tool whose schema can't be declared is registered for programs only, and logged once")
+    func demotion() async throws {
+        let bad = MCPValue.object(["type": .string("object"), "properties": .object(["bad name": .object([:])])])
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "odd", inputSchema: bad)], ttlMs: 0)
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let manager = ToolManager(providers: [provider])
+        let entries = OrchestrationToolCatalog.registryEntries(from: await manager.allRegisteredToolsAsync())
+        let entry = try #require(entries.first { $0.name == "odd" })
+        #expect(entry.callers == [.tools])
+        #expect(entry.source == .mcp)
+        _ = await provider.availableTools()
+        #expect(await provider.counters.snapshot(server: "s").demotedTools == 1)
+    }
+
+    @Test("A call is projected once, with structured content for programs and the server labeled")
+    func projectsCalls() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "stats")], steps: [
+            .outcome(MCPCallToolOutcome(content: [.unknown(type: "hologram")], structuredContent: .array([.int(1), .null]))),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let result = try await provider.executeTool(call("stats", .object(["n": .integer(2)])))
+        #expect(text(result) == "[unsupported MCP content hologram]")
+        #expect(ToolResultChannels.structuredOutput(of: result) != nil)
+        #expect(result.toolCallId == "call-1")
+        #expect(session.calls.withLock { $0.first?.arguments } == .object(["n": .int(2)]))
+        let counters = await provider.counters.snapshot(server: "s")
+        #expect(counters.blocksMarked["hologram"] == 1)
+        #expect(counters.inputLoopEndings["complete"] == 1)
+    }
+
+    @Test("An input round is answered inside the dispatch and recorded in the details, not the content")
+    func inputRounds() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")], steps: [
+            .outcome(MCPCallToolOutcome(resultType: "input_required", inputRequests: ["r": .roots, "x": .sampling], requestState: "st")),
+            .outcome(MCPCallToolOutcome(content: [.text("done")])),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [
+            MCPServerBinding(session: session, roots: [MCPRoot(uri: "file:///w")]),
+        ])
+        let result = try await provider.executeTool(call("t"))
+        #expect(text(result) == "done")
+        #expect(session.calls.withLock { $0.last?.state } == "st")
+        guard case .object(let metadata) = result.metadata, case .array(let rounds)? = metadata["mcpInputRounds"] else {
+            Issue.record("expected input rounds in the details")
+            return
+        }
+        #expect(rounds.count == 1)
+        #expect(await provider.counters.snapshot(server: "s").refusedInputRequests["sampling"] == 1)
+    }
+
+    @Test("An elicitation on a run with nobody present fails the call")
+    func unattendedElicitation() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")], steps: [
+            .outcome(MCPCallToolOutcome(resultType: "input_required", inputRequests: ["q": .elicitation(message: "?", requestedSchema: nil, url: nil)], requestState: "s")),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let result = try await provider.executeTool(call("t"))
+        #expect(!result.success)
+        #expect(text(result) == MCPInputRequestLoop.unattendedText)
+        #expect(session.callCount == 1)
+    }
+
+    @Test("A call lost on a dropped connection is not re-sent; it reads as outcome unknown")
+    func noResend() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "pay")], steps: [.failure(.outcomeUnknown)])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let result = try await provider.executeTool(call("pay"))
+        #expect(!result.success)
+        #expect(text(result) == MCPCallResendPolicy.outcomeUnknownText)
+        #expect(session.callCount == 1)
+        #expect(await provider.counters.snapshot(server: "s").outcomeUnknownCalls == 1)
+    }
+
+    @Test("A tool the operator declared safe to repeat is re-sent once")
+    func resendWhenDeclared() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "search")], steps: [
+            .failure(.outcomeUnknown), .outcome(MCPCallToolOutcome(content: [.text("found")])),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [
+            MCPServerBinding(session: session, resendPolicy: MCPCallResendPolicy(safeToRepeat: ["search"])),
+        ])
+        let result = try await provider.executeTool(call("search"))
+        #expect(text(result) == "found")
+        #expect(session.callCount == 2)
+        #expect(await provider.counters.snapshot(server: "s").resentCalls == 1)
+    }
+
+    @Test("Every page of the tool list is read; the first server to offer a name keeps it")
+    func pagesAndCollisions() async throws {
+        let paged = FakeMCPServerSession("a", pages: [
+            MCPListPage(items: [MCPToolDescriptor(name: "one")], nextCursor: "1"),
+            MCPListPage(items: [MCPToolDescriptor(name: "shared")]),
+        ])
+        let other = FakeMCPServerSession("b", tools: [MCPToolDescriptor(name: "shared"), MCPToolDescriptor(name: "two")])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: paged), MCPServerBinding(session: other)])
+        #expect(await provider.availableTools().map(\.name) == ["one", "shared", "two"])
+        _ = try await provider.executeTool(call("shared"))
+        #expect(paged.callCount == 1)
+        #expect(other.callCount == 0)
+    }
+
+    @Test("The catalog is fetched again after its TTL or a listChanged, not on every read")
+    func freshness() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "a")])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        _ = await provider.availableTools()
+        _ = await provider.availableTools()
+        #expect(session.listCalls.withLock { $0 } == 1)
+        session.setTools([MCPToolDescriptor(name: "a"), MCPToolDescriptor(name: "b")])
+        await provider.listChanged(server: "s")
+        #expect(await provider.availableTools().map(\.name) == ["a", "b"])
+        #expect(session.listCalls.withLock { $0 } == 2)
+        let counters = await provider.counters.snapshot(server: "s")
+        #expect(counters.refetches == 2)
+        #expect(counters.refetchesThatChangedCatalog == 2)
+    }
+
+    @Test("An unknown tool name fails without calling any server")
+    func unknownTool() async throws {
+        let session = FakeMCPServerSession("s", tools: [])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let result = try await provider.executeTool(call("missing"))
+        #expect(!result.success)
+        #expect(session.callCount == 0)
+    }
+}
+
+@Suite("MCP catalog freshness")
+struct MCPCatalogFreshnessTests {
+    private func catalog(_ names: [String], ttl: Int? = nil, scope: MCPCacheScope = .shared) -> MCPToolCatalog {
+        MCPToolCatalog(tools: names.map { MCPToolDescriptor(name: $0) }, ttlMs: ttl, cacheScope: scope)
+    }
+
+    @Test("Refetch after ttlMs has passed")
+    func ttl() async {
+        let freshness = MCPCatalogFreshness()
+        let now = Date()
+        #expect(await freshness.needsRefetch(principal: nil, now: now))
+        _ = await freshness.store(catalog(["a"], ttl: 1000), principal: nil, now: now)
+        #expect(!(await freshness.needsRefetch(principal: nil, now: now.addingTimeInterval(0.5))))
+        #expect(await freshness.needsRefetch(principal: nil, now: now.addingTimeInterval(1.0)))
+    }
+
+    @Test("The same tools in another order don't change the offered block; a filtered-out change doesn't either")
+    func byteStable() async {
+        let freshness = MCPCatalogFreshness(offered: { $0.name != "hidden" })
+        #expect(await freshness.store(catalog(["a", "b"]), principal: nil).offeredChanged)
+        #expect(!(await freshness.store(catalog(["b", "a"]), principal: nil).offeredChanged))
+        #expect(!(await freshness.store(catalog(["b", "a", "hidden"]), principal: nil).offeredChanged))
+        #expect(await freshness.store(catalog(["a", "c"]), principal: nil).offeredChanged)
+    }
+
+    @Test("A private result is cached per principal and never served to another")
+    func privateScope() async {
+        let freshness = MCPCatalogFreshness()
+        _ = await freshness.store(catalog(["mine"], scope: .private), principal: "alice")
+        #expect(await freshness.catalog(principal: "alice")?.tools.map(\.name) == ["mine"])
+        #expect(await freshness.catalog(principal: "bob") == nil)
+        #expect(await freshness.needsRefetch(principal: "bob"))
+    }
+
+    @Test("A paged fetch keeps the smallest TTL and is private when any page is")
+    func fetchMerges() async throws {
+        let session = FakeMCPServerSession("s", pages: [
+            MCPListPage(items: [MCPToolDescriptor(name: "a")], nextCursor: "1", ttlMs: 5000),
+            MCPListPage(items: [MCPToolDescriptor(name: "b")], ttlMs: 2000, cacheScope: .private),
+        ])
+        let fetched = try await MCPToolCatalog.fetch(from: session)
+        #expect(fetched.tools.map(\.name) == ["a", "b"])
+        #expect(fetched.ttlMs == 2000)
+        #expect(fetched.cacheScope == .private)
+    }
+
+    @Test("Stream reopening backs off, doubling to a cap")
+    func backoff() {
+        let backoff = MCPReconnectBackoff(initial: .seconds(1), maximum: .seconds(5))
+        #expect(backoff.delay(afterFailures: 0) == .zero)
+        #expect(backoff.delay(afterFailures: 1) == .seconds(1))
+        #expect(backoff.delay(afterFailures: 3) == .seconds(4))
+        #expect(backoff.delay(afterFailures: 10) == .seconds(5))
+    }
+}
+
+@Suite("MCP server counters")
+struct MCPServerCountersTests {
+    @Test("Connection, refetch and stream counters accumulate per server")
+    func counters() async {
+        let counters = MCPServerCounters()
+        let record = MCPServerConnectionRecord(
+            serverName: "s", transport: .stdio, configKey: "k", era: .legacy, version: "2025-11-25", eraSource: .probe,
+            detectionAttempts: [MCPDetectionAttempt(request: "initialize", outcome: "answered 2025-11-25")]
+        )
+        await counters.recordConnection(record)
+        await counters.recordRefetch(server: "s", ttlMs: 60000, offeredChanged: false)
+        await counters.recordStreamReopened(server: "s")
+        await counters.recordStreamReopened(server: "s")
+        let snapshot = await counters.snapshot(server: "s")
+        #expect(snapshot.era == .legacy)
+        #expect(snapshot.eraSource == .probe)
+        #expect(snapshot.detectionAttempts == 1)
+        #expect(snapshot.refetches == 1)
+        #expect(snapshot.refetchesThatChangedCatalog == 0)
+        #expect(snapshot.lastHonoredTTLMs == 60000)
+        #expect(snapshot.streamReopenings == 2)
+        #expect(await counters.snapshot(server: "other") == MCPServerCounterSnapshot())
+    }
+}

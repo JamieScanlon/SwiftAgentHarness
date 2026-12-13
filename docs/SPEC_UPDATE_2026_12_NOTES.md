@@ -102,3 +102,42 @@ Notes from implementing the harness-template changes in commit `fb4ca74`. The pl
 - **Concern category on an ask.** `approval.reviewed` for an *ask* carries the category the reviewer chose, when
   it chose one, so the "share of concerns overruled" rate can be computed. The spec lists category on the event
   without saying whether asks carry it.
+
+## B. MCP client
+
+The harness code is written against `MCPServerSession` and the other seam types in
+`Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/`. Nothing there talks to a server yet: it waits on the
+SwiftAgentKit changes in `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md`. Until they ship, MCP tools still reach the model
+through `MCPManager` and the orchestrator, as before.
+
+### Departures
+
+- **`MCPValue` instead of EasyJSON at the seam.** MCP schemas, arguments and `structuredContent` can hold `null`,
+  which `JSON` can't represent (R10). The seam uses its own value type and converts at the Tool System boundary,
+  where a null member is left out and a top-level `null` structured result isn't put on the program channel.
+- **The era detector decides, the transport only answers.** `MCPEraDetector` holds the decision table over an
+  `MCPEraProbe` that offers `server/discover`, `initialize` and a process restart. If SwiftAgentKit ships R2 as one
+  `connect(rememberedEra:)` call, the adapter can report its trace directly and skip the detector.
+- **Tool names stay as servers give them.** The provider doesn't prefix tool names with the server, as before. When
+  two servers offer the same name, the first configured server keeps it.
+- **Re-send covers one retry.** A tool declared safe to repeat is sent again once after a lost call. Further
+  failures read as *outcome unknown*.
+- **The adapter guard runs where every request is sanitized.** The spec puts the last-line guard in each provider
+  adapter. The harness applies it once, in `RenderableMessageInvariant.sanitizeForDispatch`, which every provider
+  request passes through. It handles empty tool results and images without valid bytes, the two shapes a
+  SwiftAgentKit `Message` can hold.
+- **Audio is marked by default.** Spilling audio to the results directory is an option (`spillAudio`), off by
+  default. Binary resources always spill when a results directory is configured.
+
+### Gaps
+
+- **Not mounted yet.** `ConversationStartupService.setMCPManager` still registers tools through the manager.
+  Switching it to mount `MCPHarnessToolProvider` waits on the `SwiftAgentKitMCPServerSession` adapter.
+- **Elicitation surface.** The input loop takes an `MCPElicitationAnswering`. No approval-card implementation exists
+  yet, so attended runs fail an elicitation the same way unattended runs do.
+- **Subscription stream.** `MCPReconnectBackoff` and `MCPCatalogFreshness.markListChanged()` are ready.
+  `subscriptions/listen` itself is SwiftAgentKit's (R7).
+- **Logging on request and authorization hardening** (R8, R11) are entirely in SwiftAgentKit. The harness has no
+  per-server logging switch yet.
+- **Counters aren't published.** `MCPServerCounters` keeps per-server snapshots and logs era verdicts and demotions.
+  It isn't wired to the lifecycle event stream or a REST route.

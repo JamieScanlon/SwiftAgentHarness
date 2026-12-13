@@ -253,7 +253,7 @@ struct TurnLoop {
             var linkSanitizer = linkPolicy.map { UntrustedLinkSanitizer(trustedHosts: $0.trustedHosts) }
             // Final provider-agnostic guard: never dispatch an unrenderable array (orphaned leading
             // tool result / missing system prompt) regardless of how `messages` was assembled.
-            messages = RenderableMessageInvariant.sanitizeForDispatch(messages, logger: ports.logger)
+            messages = RenderableMessageInvariant.sanitizeForDispatch(messages, logger: ports.logger, conversationID: conversationID)
             let providerBinding = ProviderBinding(
                 providerId: conv.model.modelProtocol.rawValue,
                 modelProtocol: conv.model.modelProtocol,
