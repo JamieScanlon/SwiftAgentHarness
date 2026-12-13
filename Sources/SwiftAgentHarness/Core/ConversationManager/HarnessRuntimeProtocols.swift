@@ -40,17 +40,20 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         isElevated: Bool,
         requestedAt: Date
     ) async -> Bool
-    func classifierAutoApproval(
+    func reviewFlaggedCall(
         conversationID: UUID,
         runID: UUID?,
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        isHumanOnly: Bool,
         transcript: [Message],
+        canAskPerson: Bool,
         iteration: Int?,
         modelID: UUID?,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter?
-    ) async -> Bool
+    ) async -> ApprovalReviewDecision?
+    func recordPersonApprovalDecision(conversationID: UUID) async
     func toolApprovalResolution(
         conversationID: UUID,
         runID: UUID?,
@@ -333,18 +336,22 @@ extension ToolApprovalRuntimeServicing {
         route: ToolApprovalRoute
     ) async {}
 
-    /// Classifier-assisted gating is off unless the conformer implements it.
-    func classifierAutoApproval(
+    /// The approval reviewer is off unless the conformer implements it.
+    func reviewFlaggedCall(
         conversationID: UUID,
         runID: UUID?,
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        isHumanOnly: Bool,
         transcript: [Message],
+        canAskPerson: Bool,
         iteration: Int?,
         modelID: UUID?,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter?
-    ) async -> Bool {
-        false
+    ) async -> ApprovalReviewDecision? {
+        nil
     }
+
+    func recordPersonApprovalDecision(conversationID: UUID) async {}
 }

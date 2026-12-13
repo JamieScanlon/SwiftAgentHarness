@@ -5,7 +5,7 @@ import SwiftAgentKitOrchestrator
 
 /// How a call's approval wait ended.
 enum ToolApprovalWait: Sendable {
-    /// The classifier allowed the call once, before anyone was asked.
+    /// The approval reviewer allowed the call once, before anyone was asked.
     case autoApproved
     /// A decision, made during this wait or before it.
     case decided(ToolApprovalResolution)
@@ -26,7 +26,11 @@ struct ToolApprovalWaitRequest: Sendable {
     var runID: UUID?
     var route: ToolApprovalRoute
     var isElevated: Bool
+    /// The tool carries the human-only tag: the reviewer never decides it.
+    var isHumanOnly: Bool = false
     var transcript: [Message]
+    /// `false` when no person can answer an approval for this run; reviewer escalations then deny.
+    var canAskPerson: Bool = true
     var iteration: Int
     var modelID: UUID
     var runtimePolicy: ModeProfileRuntimeSlice
@@ -37,32 +41,15 @@ struct ToolApprovalWaitRequest: Sendable {
 typealias NestedToolApproval = @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome
 
 extension AgentRuntimeSessionService {
-    /// Asks for and waits on a call's approval: the classifier first, then a decision already made, then a published
-    /// prompt with the run parked until someone decides, the park's deadline passes or the wait is cancelled.
+    /// Asks for and waits on a call's approval: a decision already made first, then the approval reviewer, then a
+    /// published prompt with the run parked until someone decides, the park's deadline passes or the wait is cancelled.
     func awaitToolApproval(_ request: ToolApprovalWaitRequest) async -> (wait: ToolApprovalWait, approvalConversationID: UUID) {
         let call = request.call
         let toolName = call.name
         let approvalConversationID = await toolApproval.approvalConversationID(for: request.conversationID, toolName: toolName)
-        // Rules already resolved this call to *ask* (deny rules and the killswitch won earlier), so the classifier can
-        // only turn it into allow-once before the human is asked or the run parks.
-        if await toolApproval.classifierAutoApproval(
-            conversationID: approvalConversationID,
-            runID: request.runID,
-            call: call,
-            route: request.route,
-            isElevated: request.isElevated,
-            transcript: request.transcript,
-            iteration: request.iteration,
-            modelID: request.modelID,
-            lifecycleEmitter: request.lifecycleEmitter
-        ) {
-            return (.autoApproved, approvalConversationID)
-        }
-        if request.runtimePolicy.stopOnApprovalRequest == true {
-            return (.stopRequested, approvalConversationID)
-        }
         let binding = ToolCallApprovalBinding.from(call: call)
-        // A run woken from its approval park finds the decision already made: no second prompt.
+        // A run woken from its approval park finds the decision already made: no second prompt, and the reviewer never
+        // overrides a person's answer.
         if let decided = await toolApproval.toolApprovalResolution(
             conversationID: approvalConversationID,
             runID: request.runID,
@@ -71,6 +58,34 @@ extension AgentRuntimeSessionService {
         ), decided.status != .pending {
             return (.decided(decided), approvalConversationID)
         }
+        // Rules already resolved this call to *ask* (deny rules and the killswitch won earlier) and no prior decision
+        // covers it, so the reviewer can only allow it once, deny it back to the agent, or leave it with a person.
+        var reviewerContext: [String] = []
+        switch await toolApproval.reviewFlaggedCall(
+            conversationID: approvalConversationID,
+            runID: request.runID,
+            call: call,
+            route: request.route,
+            isElevated: request.isElevated,
+            isHumanOnly: request.isHumanOnly,
+            transcript: request.transcript,
+            canAskPerson: request.canAskPerson,
+            iteration: request.iteration,
+            modelID: request.modelID,
+            lifecycleEmitter: request.lifecycleEmitter
+        ) {
+        case .allow?:
+            return (.autoApproved, approvalConversationID)
+        case .deny(let text, _)?:
+            return (.ended(content: text), approvalConversationID)
+        case .person(let reason, let concern, let streak)?:
+            reviewerContext = Self.reviewerCardContext(reason: reason, concern: concern, streak: streak)
+        case nil:
+            break
+        }
+        if request.runtimePolicy.stopOnApprovalRequest == true {
+            return (.stopRequested, approvalConversationID)
+        }
         _ = await registerPendingToolApproval(
             conversationID: approvalConversationID,
             runID: request.runID,
@@ -78,12 +93,15 @@ extension AgentRuntimeSessionService {
             route: request.route,
             isElevated: request.isElevated
         )
-        let spec = await approvalContractSpec(
+        var spec = await approvalContractSpec(
             toolName: toolName,
             route: request.route,
             isElevated: request.isElevated,
             arguments: call.arguments
         )
+        if !reviewerContext.isEmpty {
+            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).appendingContext(reviewerContext)
+        }
         await request.lifecycleEmitter.emit(
             .toolApprovalRequired(
                 ToolApprovalRequiredInfo(
@@ -178,6 +196,25 @@ extension AgentRuntimeSessionService {
         return (.decided(resolution), approvalConversationID)
     }
 
+    /// What the card adds when the reviewer sent the call to a person: its concern, or the denials that tripped the
+    /// breaker.
+    static func reviewerCardContext(
+        reason: ToolApprovalClassifierAskReason,
+        concern: ApprovalConcernCategory?,
+        streak: [ApprovalReviewerDenialRecord]
+    ) -> [String] {
+        var lines: [String] = []
+        if reason == .breakerTripped, !streak.isEmpty {
+            lines.append("The approval reviewer denied \(streak.count) operations in a row:")
+            lines += streak.map { "- \($0.operation): \($0.category.reasonText)" }
+        } else if reason == .alreadyDenied, let concern {
+            lines.append("The approval reviewer already denied this operation: \(concern.reasonText).")
+        } else if let concern {
+            lines.append("Reviewer's concern: \(concern.reasonText).")
+        }
+        return lines
+    }
+
     /// A decision the harness made for a wait it abandoned answers only this call: the model is told it may make the
     /// call again, and then a person decides.
     func forgetHarnessDecidedApproval(
@@ -230,6 +267,7 @@ extension AgentRuntimeSessionService {
                 runID: runID,
                 route: route,
                 isElevated: evaluation?.decision.isElevated ?? false,
+                isHumanOnly: evaluation?.entry.policyTags.contains(.humanOnly) ?? false,
                 transcript: conversation?.messages ?? [],
                 iteration: iteration,
                 modelID: modelID,

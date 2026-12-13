@@ -490,6 +490,7 @@ extension AgentRuntimeSessionService {
                     runID: runID,
                     route: route,
                     isElevated: evaluation?.decision.isElevated ?? false,
+                    isHumanOnly: evaluation?.entry.policyTags.contains(.humanOnly) ?? false,
                     transcript: conversation?.messages ?? [],
                     iteration: iteration,
                     modelID: modelID,

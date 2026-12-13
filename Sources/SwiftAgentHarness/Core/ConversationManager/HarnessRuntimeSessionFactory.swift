@@ -223,7 +223,17 @@ public enum HarnessRuntimeSessionFactory {
         let toolApprovalRuntimeService = ToolApprovalRuntimeService(
             deps: deps,
             topics: topics,
-            tenancyPolicy: tenancyPolicy
+            tenancyPolicy: tenancyPolicy,
+            denialHygiene: ExecDenialHygieneService(
+                persistenceDomain: persistenceDomain,
+                refreshProjection: { conversationID in
+                    await messaging.refreshProjectedConversationMessages(
+                        conversationID: conversationID,
+                        baseMessagesOverride: nil
+                    )
+                },
+                logger: deps.logger
+            )
         )
         let slashCommandDispatchService = SlashCommandDispatchService(
             deps: deps,

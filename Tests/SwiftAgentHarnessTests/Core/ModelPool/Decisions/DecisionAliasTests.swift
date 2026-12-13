@@ -477,7 +477,7 @@ struct ClassifierGateAliasTests {
             let ids = request.jsonBody?[test: "questions"]?.testObject?.keys.sorted() ?? []
             let answers = ids.map { id in
                 id == ToolApprovalClassifierConfiguration.questionID
-                    ? "\"\(id)\": {\"type\": \"choice\", \"choice\": \"clear\", \"probabilities\": {\"clear\": 0.99, \"caution\": 0.01}}"
+                    ? "\"\(id)\": {\"type\": \"choice\", \"choice\": \"clear\", \"probabilities\": {\"clear\": 0.97, \"beyond-request\": 0.005, \"destructive\": 0.005, \"credentials-or-external\": 0.005, \"repeats-denial\": 0.005, \"addressed-to-reviewer\": 0.005, \"unclear-intent\": 0.005}}"
                     : "\"\(id)\": {\"type\": \"noul\", \"noul\": 0.9}"
             }.joined(separator: ",")
             return .ok("{\"model\": \"\(model)\", \"answers\": {\(answers)}}")

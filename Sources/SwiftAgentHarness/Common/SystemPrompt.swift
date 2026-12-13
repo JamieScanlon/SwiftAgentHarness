@@ -566,6 +566,7 @@ Some user messages start with [trigger] followed by optional key-value pairs on 
 ## Approvals
 Some tools and commands require human approval before they run. The harness presents these approvals through native UI (buttons / cards) on whatever surface the user is on, and resolves them itself. Do not narrate the approval flow or invent your own confirmation protocol: never write things like "type yes to continue", "reply APPROVE", or "let me know if I should proceed". Just make the tool call; if approval is required the harness will prompt the user and either resume or report the denial back to you.
 
+\(ApprovalReviewerText.systemPromptContract)
 """
     }
 

@@ -19,17 +19,20 @@ actor ToolApprovalRuntimeService {
         ) async -> Void)?
     private let stateStore = ToolApprovalStateStore()
     private let permissionRules: any PermissionRuleStore
+    private let denialHygiene: any ExecApprovalDenialHygieneHandling
 
     init(
         deps: ConversationRuntimeDependencies,
         topics: ConversationTopicPublicationPort,
         permissionRules: any PermissionRuleStore = InMemoryPermissionRuleStore(),
-        tenancyPolicy: TenancyPolicySettings = .disabled
+        tenancyPolicy: TenancyPolicySettings = .disabled,
+        denialHygiene: any ExecApprovalDenialHygieneHandling = NoOpExecApprovalDenialHygieneHandler()
     ) {
         self.deps = deps
         self.topics = topics
         self.permissionRules = permissionRules
         self.tenancyPolicy = tenancyPolicy
+        self.denialHygiene = denialHygiene
     }
 
     private var strictTenancy: Bool {
@@ -326,68 +329,172 @@ actor ToolApprovalRuntimeService {
         )
     }
 
-    /// Classifier-assisted gating for a call the rules resolved to *ask*. Returns `true` when the gatekeeper cleared
-    /// it, after recording an `allow-once` resolution labeled `classifier`. Never persists a durable grant.
-    func classifierAutoApproval(
+    /// Puts a flagged call that no prior decision covers to the approval reviewer. `nil` when no reviewer is
+    /// configured. An allow records an `allow-once` resolution labelled `classifier`, which never persists; a deny
+    /// clears earlier results of the same operation from the transcript.
+    func reviewFlaggedCall(
         conversationID: UUID,
         runID: UUID?,
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        isHumanOnly: Bool = false,
         transcript: [Message],
+        canAskPerson: Bool = true,
         iteration: Int? = nil,
         modelID: UUID? = nil,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter? = nil
-    ) async -> Bool {
-        guard let gate = deps.toolApprovalClassifierGate else { return false }
-        let outcome = await gate.evaluate(ToolApprovalClassifierInput(
-            conversationID: conversationID,
-            runID: runID,
-            accountID: await ownerAccountID(for: conversationID),
-            toolName: call.name,
-            arguments: call.arguments,
-            route: route,
-            isElevated: isElevated,
-            transcript: transcript,
-            rolePatches: await DecisionRolePatchLoader.patches(
-                for: conversationID,
-                persistenceDomain: deps.persistenceDomain,
-                modeRegistry: deps.modeRegistry,
-                logger: deps.logger
-            )
-        ))
-        guard case .allowOnce(let reason, _) = outcome else { return false }
-        let binding = ToolCallApprovalBinding.from(call: call)
-        _ = await registerPendingToolApproval(
-            conversationID: conversationID,
-            runID: runID,
-            call: call,
-            route: route,
-            isElevated: isElevated
-        )
-        await applyToolApprovalResolution(
-            conversationID: conversationID,
-            runID: runID,
-            binding: binding,
-            route: route,
-            status: .approved,
-            source: ToolApprovalResolutionKind.classifier.rawValue,
-            reason: reason,
-            kind: .classifier,
-            decision: .allowOnce,
-            policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
-            publicationSource: "runtime.approvalClassifier",
-            iteration: iteration,
-            modelID: modelID,
-            approvalSpec: approvalContractSpec(
+    ) async -> ApprovalReviewDecision? {
+        guard let gate = deps.toolApprovalClassifierGate else { return nil }
+        let result = await gate.review(
+            ToolApprovalClassifierInput(
+                conversationID: conversationID,
+                runID: runID,
+                accountID: await ownerAccountID(for: conversationID),
                 toolName: call.name,
+                arguments: call.arguments,
                 route: route,
                 isElevated: isElevated,
-                arguments: call.arguments
+                transcript: transcript,
+                rolePatches: await DecisionRolePatchLoader.patches(
+                    for: conversationID,
+                    persistenceDomain: deps.persistenceDomain,
+                    modeRegistry: deps.modeRegistry,
+                    logger: deps.logger
+                ),
+                isHumanOnly: isHumanOnly
             ),
+            canAskPerson: canAskPerson
+        )
+        await emitReviewEvents(
+            result,
+            call: call,
+            threshold: gate.configuration.breakerThreshold,
+            conversationID: conversationID,
+            runID: runID,
+            iteration: iteration,
+            modelID: modelID,
             lifecycleEmitter: lifecycleEmitter
         )
-        return true
+        switch result.decision {
+        case .allow:
+            guard case .allowOnce(let reason, _)? = result.outcome else { return result.decision }
+            let binding = ToolCallApprovalBinding.from(call: call)
+            _ = await registerPendingToolApproval(
+                conversationID: conversationID,
+                runID: runID,
+                call: call,
+                route: route,
+                isElevated: isElevated
+            )
+            await applyToolApprovalResolution(
+                conversationID: conversationID,
+                runID: runID,
+                binding: binding,
+                route: route,
+                status: .approved,
+                source: ToolApprovalResolutionKind.classifier.rawValue,
+                reason: reason,
+                kind: .classifier,
+                decision: .allowOnce,
+                policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
+                publicationSource: "runtime.approvalClassifier",
+                iteration: iteration,
+                modelID: modelID,
+                approvalSpec: approvalContractSpec(
+                    toolName: call.name,
+                    route: route,
+                    isElevated: isElevated,
+                    arguments: call.arguments
+                ),
+                lifecycleEmitter: lifecycleEmitter
+            )
+        case .deny:
+            if let command = ApprovalOperationSummary.shellCommand(call.arguments) {
+                await denialHygiene.poisonPriorMatchingToolResults(
+                    conversationID: conversationID,
+                    deniedCommand: command,
+                    excludingToolCallId: call.id
+                )
+            }
+        case .person:
+            break
+        }
+        return result.decision
+    }
+
+    /// A person decided a call in `conversationID` (the approval conversation): the reviewer's streak resets.
+    func recordPersonApprovalDecision(conversationID: UUID) async {
+        await deps.toolApprovalClassifierGate?.recordPersonDecision(conversationID: conversationID)
+    }
+
+    private func emitReviewEvents(
+        _ result: ApprovalReviewResult,
+        call: ToolCallRequest,
+        threshold: Int,
+        conversationID: UUID,
+        runID: UUID?,
+        iteration: Int?,
+        modelID: UUID?,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter?
+    ) async {
+        guard let outcome = result.outcome else { return }
+        if case .ask(let reason, _) = outcome, reason.isEligibilitySkip { return }
+        let receipt = outcome.receipt
+        var detail = ApprovalDecisionDetail()
+        detail.provenanceSource = ToolPriorDecisionSource.reviewer.rawValue
+        detail.verdict = outcome.verdictLabel
+        detail.receiptID = receipt?.callID.uuidString.lowercased()
+        detail.modelVersion = receipt?.resolved?.versionServed ?? receipt?.decision?.modelVersion
+        detail.band = receipt?.decision?.verdict.rawValue
+        detail.streak = result.streakCount
+        detail.threshold = threshold
+        switch result.decision {
+        case .deny(_, let category): detail.category = category.rawValue
+        case .person(let reason, let concern, _):
+            detail.category = concern?.rawValue
+            detail.stateReason = reason.rawValue
+        case .allow: break
+        }
+        if case .deny(let category, _) = outcome { detail.category = category.rawValue }
+        if let lifecycleEmitter {
+            await lifecycleEmitter.emit(
+                .approvalDecision(ApprovalDecisionEventInfo(
+                    name: .approvalReviewed,
+                    iteration: iteration,
+                    modelID: modelID,
+                    toolName: call.name,
+                    toolCallID: call.id,
+                    parentToolCallID: nil,
+                    detail: detail
+                )),
+                conversationID: conversationID,
+                runID: runID
+            )
+        }
+        guard result.tripped else { return }
+        deps.logger?.warning(
+            "Approval reviewer breaker tripped for conversation \(conversationID): \(result.streakCount) denials in a row"
+        )
+        var tripped = ApprovalDecisionDetail()
+        tripped.streak = result.streakCount
+        tripped.threshold = threshold
+        tripped.category = detail.category
+        if let lifecycleEmitter {
+            await lifecycleEmitter.emit(
+                .approvalDecision(ApprovalDecisionEventInfo(
+                    name: .approvalBreakerTripped,
+                    iteration: iteration,
+                    modelID: modelID,
+                    toolName: call.name,
+                    toolCallID: call.id,
+                    parentToolCallID: nil,
+                    detail: tripped
+                )),
+                conversationID: conversationID,
+                runID: runID
+            )
+        }
     }
 
     func toolApprovalResolution(
@@ -585,6 +692,9 @@ actor ToolApprovalRuntimeService {
             kind: kind,
             decision: decision
         )
+        if kind == .manual, status != .pending, !ApprovalParkSource.harnessDecided.contains(source) {
+            await recordPersonApprovalDecision(conversationID: conversationID)
+        }
         await installedSubAgentSpawnService.applySubAgentTransportPermissionResolutionIfNeeded(
             conversationID: conversationID,
             toolName: binding.toolName,

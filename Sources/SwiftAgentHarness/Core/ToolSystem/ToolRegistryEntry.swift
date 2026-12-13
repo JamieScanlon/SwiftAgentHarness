@@ -28,6 +28,8 @@ struct ToolRegistryEntry: Sendable {
         case sensitive
         case requiresApproval
         case elevated
+        /// Only the owner can consent: the approval reviewer never decides it and no standing grant covers it.
+        case humanOnly = "human-only"
         case exactContentObservation = "exact-content-observation"
         case compactionProtected = "compaction-protected"
         /// Images whose coordinates are mapped back through recorded geometry; resizing them misplaces every click.

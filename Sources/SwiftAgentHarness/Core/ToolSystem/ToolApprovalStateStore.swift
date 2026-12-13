@@ -64,7 +64,7 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
     /// `nil` disables the approval timeout (wait indefinitely for a response).
     let timeoutMs: Int?
     let timeoutBehavior: ToolPolicyConfiguration.ApprovalTimeoutBehavior
-    let presentation: ApprovalPresentation?
+    var presentation: ApprovalPresentation?
 
     init(
         title: String,
