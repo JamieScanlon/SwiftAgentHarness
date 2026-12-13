@@ -187,3 +187,14 @@ struct SecretsToolProvider: ToolProvider, ToolDescriptorHinting {
         }
     }
 }
+
+/// Exec's view of the secrets backend: one grant per approved process, from the calling run's snapshot.
+struct SecretsExecEgressProvisioner: ExecEgressProvisioning {
+    let service: SecretsService
+    let runContext: @Sendable () async -> SecretRunContext?
+
+    func provision(_ request: ExecEgressRequest) async throws -> ExecEgressProvision? {
+        guard let context = await runContext() else { return nil }
+        return try await service.provisionExec(request, context: context)
+    }
+}

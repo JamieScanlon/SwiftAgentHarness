@@ -430,7 +430,7 @@ import CryptoKit
 import Logging
 
 enum LocalSeatbelt {
-    static func profile(workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String) -> String {
+    static func profile(workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String, egress: SandboxExecEgress? = nil) -> String {
         var lines = [
             "(version 1)",
             "(import \"dyld-support.sb\")",
@@ -455,6 +455,13 @@ enum LocalSeatbelt {
             "(allow file-read-metadata)",
             "(deny network*)",
         ]
+        // Later rules win: with a grant, the proxy's loopback port is the only network the child can reach.
+        if let egress {
+            lines.append("(allow network-outbound (remote ip \"localhost:\(egress.proxyPort)\"))")
+            // TLS clients (LibreSSL's curl, git) abort without the system's public TLS configuration.
+            lines.append("(allow file-read* (subpath \"/private/etc/ssl\"))")
+            for path in egress.readablePaths { lines.append("(allow file-read* (literal \(q(path))))") }
+        }
         if let memoryDirectory {
             lines.insert("(allow file-read* (subpath \(q(memoryDirectory))))", at: 3)
             lines.insert("(allow file-write* (subpath \(q(memoryDirectory))))", at: 5)
@@ -462,8 +469,8 @@ enum LocalSeatbelt {
         return lines.joined(separator: "\n")
     }
 
-    static func wrapExecArgv(command: String, workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String) -> [String] {
-        let profile = profile(workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, tmpDirectory: tmpDirectory)
+    static func wrapExecArgv(command: String, workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String, egress: SandboxExecEgress? = nil) -> [String] {
+        let profile = profile(workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, tmpDirectory: tmpDirectory, egress: egress)
         return ["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", command]
     }
 
@@ -524,14 +531,16 @@ public enum LocalExecArgv {
         workspaceRoot: String,
         memoryDirectory: String?,
         tmpDirectory: String,
-        env: [String: String]
+        env: [String: String],
+        egress: SandboxExecEgress? = nil
     ) -> [String] {
         #if os(macOS)
         return LocalSeatbelt.wrapExecArgv(
             command: command,
             workspaceRoot: workspaceRoot,
             memoryDirectory: memoryDirectory,
-            tmpDirectory: tmpDirectory
+            tmpDirectory: tmpDirectory,
+            egress: egress
         )
         #elseif os(Linux)
         return LinuxBwrap.wrapExecArgv(command: command, workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, env: env)

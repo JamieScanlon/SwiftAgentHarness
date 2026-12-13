@@ -38,12 +38,15 @@ public struct SandboxBuildExecSpecParams: Sendable {
     public let workdir: String?
     public let env: [String: String]
     public let usePty: Bool
+    /// Present only on a backend that declares `egress: proxied`, for an exec holding a grant.
+    public let egress: SandboxExecEgress?
 
-    public init(command: String, workdir: String? = nil, env: [String: String] = [:], usePty: Bool = false) {
+    public init(command: String, workdir: String? = nil, env: [String: String] = [:], usePty: Bool = false, egress: SandboxExecEgress? = nil) {
         self.command = command
         self.workdir = workdir
         self.env = env
         self.usePty = usePty
+        self.egress = egress
     }
 }
 
@@ -100,15 +103,52 @@ public struct SandboxBackendCommandResult: Sendable, Equatable {
     }
 }
 
+/// Whether a backend's children can reach the network only through the secret egress proxy.
+public enum SandboxEgressCapability: String, Sendable, Equatable, Codable {
+    /// Child traffic can be routed through the proxy, so children get placeholders.
+    case proxied
+    /// Children reach the network directly; they get no protected secrets.
+    case direct
+    /// No network.
+    case none
+}
+
 public struct SandboxBackendCapabilities: Sendable, Equatable, Codable {
     public var browser: Bool
     public var bindMounts: Bool
     public var persistentRuntime: Bool
+    public var egress: SandboxEgressCapability
 
-    public init(browser: Bool = false, bindMounts: Bool = false, persistentRuntime: Bool = false) {
+    public init(browser: Bool = false, bindMounts: Bool = false, persistentRuntime: Bool = false, egress: SandboxEgressCapability = .none) {
         self.browser = browser
         self.bindMounts = bindMounts
         self.persistentRuntime = persistentRuntime
+        self.egress = egress
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        browser = try container.decodeIfPresent(Bool.self, forKey: .browser) ?? false
+        bindMounts = try container.decodeIfPresent(Bool.self, forKey: .bindMounts) ?? false
+        persistentRuntime = try container.decodeIfPresent(Bool.self, forKey: .persistentRuntime) ?? false
+        egress = try container.decodeIfPresent(SandboxEgressCapability.self, forKey: .egress) ?? .none
+    }
+}
+
+/// What one exec receives from its egress grant: the proxy settings, CA bundle variables and placeholders, plus
+/// what the backend must open up for the child to use them.
+public struct SandboxExecEgress: Sendable, Equatable {
+    public var env: [String: String]
+    public var proxyHost: String
+    public var proxyPort: Int
+    /// Files the child must be able to read: the CA bundle and the proxy CA. Never the CA key.
+    public var readablePaths: [String]
+
+    public init(env: [String: String], proxyHost: String, proxyPort: Int, readablePaths: [String]) {
+        self.env = env
+        self.proxyHost = proxyHost
+        self.proxyPort = proxyPort
+        self.readablePaths = readablePaths
     }
 }
 

@@ -9,7 +9,8 @@
       "capabilities": {
         "browser": false,
         "bindMounts": false,
-        "persistentRuntime": false
+        "persistentRuntime": false,
+        "egress": "proxied"
       }
     }
   ]

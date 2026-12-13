@@ -569,10 +569,13 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     }
 
     private func bashSuccess(_ toolCall: ToolCall, _ result: ExecSupervisorResult) -> ToolResult {
+        let withheld = result.withheldSecrets > 0
+            ? "\n[\(result.withheldSecrets) stored credential(s) withheld: this sandbox can't route traffic through the egress proxy]"
+            : ""
         if let taskID = result.backgroundTaskID {
-            return ok(toolCall, "background task: \(taskID)")
+            return ok(toolCall, "background task: \(taskID)" + withheld)
         }
-        return ok(toolCall, result.stdout)
+        return ok(toolCall, result.stdout + withheld)
     }
 
     private func bash(_ toolCall: ToolCall) async -> ToolResult {

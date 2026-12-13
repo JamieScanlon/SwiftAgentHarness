@@ -249,6 +249,7 @@ public actor ConversationStartupService: StartupServicing {
             conversationReplay: conversationReplay,
             orchestratorRuntime: orchestratorRuntime
         )
+        await deps.secrets.shutdown()
         await deps.restartRecovery.lifetimes.close()
     }
 

@@ -801,6 +801,19 @@ public actor OrchestratorRuntimeService {
     }
 
     /// Publishes a transient surface intent on a conversation's events topic.
+    /// The calling run, read from the task-local conversation scope at tool-call time.
+    private func secretRunContextProvider() -> @Sendable () async -> SecretRunContext? {
+        let runtime = agentRuntime
+        let domain = deps.persistenceDomain
+        return {
+            guard let scope = ConversationScope.current,
+                  let conversation = await domain.modelConversation(id: scope.selfID),
+                  let runID = conversation.currentRunID else { return nil }
+            let origin = await runtime?.activeTurnConfiguration(conversationID: conversation.id, runID: runID)?.runLaneOrigin
+            return SecretRunContext.make(conversation: conversation, runID: runID, origin: origin, isSubAgent: scope.isSubAgent)
+        }
+    }
+
     func publishSurfaceIntent(_ intent: ClientSurfaceIntent, conversationID: UUID) async {
         guard let topics = topicPublication,
               let utf8 = try? String(data: JSONEncoder().encode(intent), encoding: .utf8) else { return }
@@ -955,6 +968,7 @@ public actor OrchestratorRuntimeService {
             let execRuntime = ExecRuntimeService(
                 workspaceRoot: workspaceRoot,
                 approvalDelivery: approvalDelivery,
+                egressProvisioner: SecretsExecEgressProvisioner(service: deps.secrets, runContext: secretRunContextProvider()),
                 logger: logger
             )
             let skillsDirectory = (deps.configurationSet.promptAssembly.skillsFolderPath)
@@ -1065,20 +1079,10 @@ public actor OrchestratorRuntimeService {
                 )
             }
         }
-        let secretsRuntime = agentRuntime
-        let secretsDomain = deps.persistenceDomain
         await deps.secrets.installSurfaceDeliveryIfNeeded { [weak self] intent, conversationID in
             await self?.publishSurfaceIntent(intent, conversationID: conversationID)
         }
-        providers.append(
-            SecretsToolProvider(service: deps.secrets) {
-                guard let scope = ConversationScope.current,
-                      let conversation = await secretsDomain.modelConversation(id: scope.selfID),
-                      let runID = conversation.currentRunID else { return nil }
-                let origin = await secretsRuntime?.activeTurnConfiguration(conversationID: conversation.id, runID: runID)?.runLaneOrigin
-                return SecretRunContext.make(conversation: conversation, runID: runID, origin: origin, isSubAgent: scope.isSubAgent)
-            }
-        )
+        providers.append(SecretsToolProvider(service: deps.secrets, runContext: secretRunContextProvider()))
         if deps.conversationTransformConfiguration.contextCompaction.manualToolEnabled {
             providers.append(
                 ContextCompactionToolProvider(

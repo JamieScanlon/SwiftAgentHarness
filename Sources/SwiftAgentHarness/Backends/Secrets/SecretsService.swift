@@ -114,6 +114,10 @@ public actor SecretsService {
     private var onEvent: (@Sendable (SecretRequestEvent, String, SecretRunContext) async -> Void)?
     private var onStored: (@Sendable (SecretMeta) async throws -> Void)?
     private var answerURL: (@Sendable (String, UUID) -> String?)?
+    private var egressSettings = EgressSettings()
+    private var proxy: EgressProxyServer?
+    private var proxyFailure: String?
+    private let makeProxy: (@Sendable (EgressGrantTable, EgressSettings, SecretsService) throws -> EgressProxyServer)?
 
     public init(store: any SecretStoreBackend, logger: Logger? = nil) {
         self.store = store
@@ -121,6 +125,7 @@ public actor SecretsService {
         self.grants = EgressGrantTable()
         self.logger = logger
         self.sleep = { try await Task.sleep(for: .seconds($0)) }
+        self.makeProxy = nil
     }
 
     init(
@@ -128,13 +133,15 @@ public actor SecretsService {
         redactor: SecretRedactionRegistry = SecretRedactionRegistry(),
         grants: EgressGrantTable = EgressGrantTable(),
         logger: Logger? = nil,
-        sleep: @escaping @Sendable (Double) async throws -> Void
+        sleep: @escaping @Sendable (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        makeProxy: (@Sendable (EgressGrantTable, EgressSettings, SecretsService) throws -> EgressProxyServer)? = nil
     ) {
         self.store = store
         self.redactor = redactor
         self.grants = grants
         self.logger = logger
         self.sleep = sleep
+        self.makeProxy = makeProxy
     }
 
     /// How masked prompts reach a surface (`false` when none can show one), where the event stream hears about them,
@@ -162,6 +169,98 @@ public actor SecretsService {
             guard event != .requested else { return }
             await publish(.secretInputCleared(requestID: id), context.conversationID)
         }
+    }
+
+    // MARK: Egress
+
+    /// Traffic policy for proxies started from now on. Defaults to lockdown: only hosts a secret is bound to.
+    public func configureEgress(_ settings: EgressSettings) {
+        egressSettings = settings
+    }
+
+    public var egressHealth: EgressProxyHealth? { proxy?.health }
+
+    /// Placeholders and proxy settings for one process, from the run's snapshot. Backends that can't route through the
+    /// proxy, and a proxy that won't start, get nothing: no placeholders and never real values.
+    func provisionExec(_ request: ExecEgressRequest, context: SecretRunContext) async throws -> ExecEgressProvision? {
+        let snapshot = try await snapshot(for: context)
+        let protected = snapshot.metas.filter { $0.kind == .protected }
+        guard !protected.isEmpty else { return nil }
+        guard request.capability == .proxied, let server = await startedProxy(), let port = server.health.port else {
+            return ExecEgressProvision(egress: nil, withheld: protected.count, revoke: {})
+        }
+        let names = Set(protected.flatMap { [$0.name] + $0.aliases })
+        let colliding = EgressChildEnvironment.collisions(overlayKeys: request.overlayKeys, placeholderNames: names)
+        guard colliding.isEmpty else { throw EgressLaunchRefusal(collidingKeys: colliding) }
+        let (grant, placeholders) = await grants.create(processID: request.processID, snapshot: snapshot)
+        guard let proxyURL = server.proxyURL(for: grant) else {
+            await grants.revoke(grant.id)
+            return ExecEgressProvision(egress: nil, withheld: protected.count, revoke: {})
+        }
+        let git = grant.entries.flatMap { entry in entry.gitHosts.map { EgressChildEnvironment.GitCredential(host: $0, variable: entry.name) } }
+        let paths = server.authority.paths
+        let env = EgressChildEnvironment.build(
+            placeholders: placeholders,
+            gitCredentials: git,
+            proxyURL: proxyURL,
+            caCertificatePath: paths.caCertificate,
+            combinedBundlePath: paths.combinedBundle
+        )
+        let grants = self.grants
+        let id = grant.id
+        return ExecEgressProvision(
+            egress: SandboxExecEgress(env: env, proxyHost: server.configuration.bindHost, proxyPort: port, readablePaths: [paths.caCertificate, paths.combinedBundle]),
+            withheld: 0,
+            revoke: { await grants.revoke(id) }
+        )
+    }
+
+    private func startedProxy() async -> EgressProxyServer? {
+        if let proxy { return proxy }
+        guard proxyFailure == nil else { return nil }
+        do {
+            let server = try makeProxy?(grants, egressSettings, self) ?? defaultProxy()
+            try await server.start()
+            proxy = server
+            return server
+        } catch {
+            proxyFailure = "\(error)"
+            logger?.error("Egress proxy failed to start; commands get no protected secrets until restart")
+            return nil
+        }
+    }
+
+    private func defaultProxy() throws -> EgressProxyServer {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sah-egress-\(UUID().uuidString)")
+        let authority = try EgressCertificateAuthority(directory: directory)
+        let store = self.store
+        let redactor = self.redactor
+        let logger = self.logger
+        return EgressProxyServer(
+            grants: grants,
+            authority: authority,
+            configuration: .init(traffic: egressSettings.traffic),
+            resolve: { grant, entry in try store.resolve(grant.snapshot, name: entry.name, capability: .egressProxy) },
+            register: { value, name, owner in await redactor.register(value, name: name, owner: owner) },
+            audit: { record in
+                logger?.info("egress", metadata: [
+                    "grant": .string(record.grantID?.uuidString ?? "-"),
+                    "process": .string(record.processID ?? "-"),
+                    "host": .string(record.host),
+                    "substituted": .string(record.substituted.joined(separator: ",")),
+                    "outcome": .string(record.outcome),
+                    "bytes": .string(String(record.bytes)),
+                ])
+            },
+            logger: logger
+        )
+    }
+
+    /// Revokes every grant, stops the proxy and removes its CA. Processes still running lose protected egress.
+    public func shutdown() async {
+        await proxy?.stop()
+        proxy = nil
+        await grants.revokeAll()
     }
 
     // MARK: Listing and deleting

@@ -218,18 +218,34 @@ struct EgressRequestPath: Sendable {
     /// Step 4–6 for a body the proxy buffered whole. Compressed bodies to a bound host are refused, since a placeholder
     /// inside can't be found.
     func substituteBufferedBody(_ body: Data, request: EgressRequest, admitted: Admitted) async throws -> (body: Data, substituted: [String]) {
-        if request.contentEncoding != "identity" {
-            if admitted.grant.boundHosts.contains(admitted.host) { throw EgressRefusal.undecodableBody(request.contentEncoding, host: admitted.host) }
+        let encoding = request.contentEncoding
+        let bound = admitted.grant.boundHosts.contains(admitted.host)
+        guard EgressContentCoding.canDecode(encoding) else {
+            if bound { throw EgressRefusal.undecodableBody(encoding, host: admitted.host) }
             return (body, [])
         }
         guard body.count <= maximumBufferedBodyBytes else {
+            if encoding != "identity" && bound { throw EgressRefusal.bodyTooLarge(limit: maximumBufferedBodyBytes) }
             if body.range(of: Data(EgressPlaceholderCodec.prefix.utf8)) != nil { throw EgressRefusal.bodyTooLarge(limit: maximumBufferedBodyBytes) }
             return (body, [])
         }
+        let plain: Data
+        do {
+            plain = try EgressContentCoding.decode(body, encoding: encoding, limit: maximumBufferedBodyBytes)
+        } catch EgressContentCoding.Failure.tooLarge {
+            throw EgressRefusal.bodyTooLarge(limit: maximumBufferedBodyBytes)
+        } catch {
+            if bound { throw EgressRefusal.undecodableBody(encoding, host: admitted.host) }
+            return (body, [])
+        }
         var substituter = EgressBodySubstituter(authorizer: admitted.authorizer)
-        let head = try await substituter.feed(body)
+        let head = try await substituter.feed(plain)
         let tail = try await substituter.finish()
-        return (head + tail, substituter.substituted)
+        guard !substituter.substituted.isEmpty else { return (body, []) }
+        guard let reencoded = try? EgressContentCoding.encode(head + tail, encoding: encoding) else {
+            throw EgressRefusal.undecodableBody(encoding, host: admitted.host)
+        }
+        return (reencoded, substituter.substituted)
     }
 
     /// The request with a recomputed `Content-Length` for a substituted fixed-length body.
