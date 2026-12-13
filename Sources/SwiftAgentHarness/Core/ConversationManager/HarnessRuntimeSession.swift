@@ -160,6 +160,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -232,6 +233,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -256,6 +258,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -283,6 +286,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -310,6 +314,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -343,6 +348,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -371,6 +377,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -404,6 +411,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -433,6 +441,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -487,6 +496,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector,
             logger: logger
@@ -541,6 +551,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -629,6 +640,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector,
             logger: logger
@@ -753,6 +765,7 @@ public actor HarnessRuntimeSession {
         runtimeExecutorFactory: @escaping AgentRuntimeExecutorFactory = AgentRuntimeExecutorFactories.defaultInternal,
         workspacePolicy: HarnessWorkspacePolicy = HarnessWorkspacePolicy(allowAmbientWorkspaceFallback: true),
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -798,6 +811,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )

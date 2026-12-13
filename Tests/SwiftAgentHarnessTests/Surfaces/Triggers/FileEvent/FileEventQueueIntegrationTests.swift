@@ -176,7 +176,15 @@ struct FileEventQueueIntegrationTests {
             channelSessionLifecycleCoordinator: channelSessionLifecycleCoordinator,
             outputRouter: outputRouter,
             delegatedCompletionHandoff: handoff,
-            runRegistry: runRegistry
+            runRegistry: runRegistry,
+            automationDefinitions: TriggerAutomationDefinitionLookup(
+                taskStore: ScheduledTaskStore(fileURL: dataDir.appendingPathComponent("tasks.json")),
+                sessionTaskStore: SessionScopedScheduledTaskStore(),
+                routeStore: WebhookRouteStore(
+                    staticRoutes: [],
+                    dynamicStore: WebhookDynamicRouteStore(fileURL: dataDir.appendingPathComponent("subs.json"))
+                )
+            )
         )
     }
 

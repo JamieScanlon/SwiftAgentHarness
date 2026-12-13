@@ -118,6 +118,9 @@ public struct TriggersRuntimeBundle: Sendable {
     let outputRouter: TriggerSymmetricOutputRouter
     public let delegatedCompletionHandoff: TriggerDelegatedCompletionHandoff
     let runRegistry: TriggerDelegatedRunRegistry
+    /// Scheduled tasks and webhook routes as automation definitions; install it on the runtime session with
+    /// ``HarnessRuntimeSession/installAutomationDefinitionLookup(_:)`` so standing grants work.
+    public let automationDefinitions: TriggerAutomationDefinitionLookup
 }
 
 public enum TriggersRuntimeWiring {
@@ -531,7 +534,12 @@ public enum TriggersRuntimeWiring {
             channelSessionLifecycleCoordinator: channelSessionLifecycleCoordinator,
             outputRouter: outputRouter,
             delegatedCompletionHandoff: delegatedCompletionHandoff,
-            runRegistry: runRegistry
+            runRegistry: runRegistry,
+            automationDefinitions: TriggerAutomationDefinitionLookup(
+                taskStore: taskStore,
+                sessionTaskStore: sessionTaskStore,
+                routeStore: routeStore
+            )
         )
     }
 }

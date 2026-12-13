@@ -196,6 +196,36 @@ extension AgentRuntimeSessionService {
         return (.decided(resolution), approvalConversationID)
     }
 
+    /// Publishes `tool.dispatched` for a call that ran under a prior decision, and counts a standing grant's use at
+    /// the moment its call starts.
+    static func provenanceObserver(
+        toolApproval: any ToolApprovalRuntimeServicing,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter,
+        conversationID: UUID,
+        runID: UUID?,
+        iteration: Int?,
+        modelID: UUID?,
+        parentToolCallID: String? = nil
+    ) -> ToolProvenanceObserver {
+        let publish = lifecycleEmitter.toolDispatchedObserver(
+            conversationID: conversationID,
+            runID: runID,
+            iteration: iteration,
+            modelID: modelID,
+            parentToolCallID: parentToolCallID
+        )
+        return { call, match in
+            if match.source == .standingGrant, let grant = match.grant {
+                await toolApproval.recordStandingGrantUse(
+                    grantID: grant.grantID,
+                    conversationID: conversationID,
+                    toolCallID: call.id
+                )
+            }
+            await publish(call, match)
+        }
+    }
+
     /// What the card adds when the reviewer sent the call to a person: its concern, or the denials that tripped the
     /// breaker.
     static func reviewerCardContext(
@@ -274,7 +304,9 @@ extension AgentRuntimeSessionService {
                 runtimePolicy: runtimePolicy,
                 lifecycleEmitter: lifecycleEmitter
             ))
-            var provenance = ToolDispatchProvenance.fromMatch(observer: lifecycleEmitter.toolDispatchedObserver(
+            var provenance = ToolDispatchProvenance.fromMatch(observer: Self.provenanceObserver(
+                    toolApproval: await self.toolApproval,
+                    lifecycleEmitter: lifecycleEmitter,
                 conversationID: conversationID,
                 runID: runID,
                 iteration: iteration,
@@ -351,7 +383,8 @@ extension AgentRuntimeSessionService {
         runID: UUID?,
         iteration: Int,
         modelID: UUID,
-        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter,
+        authorizedObserver: (@Sendable (String) -> ToolProvenanceObserver)? = nil
     ) -> NestedToolCallObserver {
         { call, parent, phase in
             let lifecyclePhase: NestedToolCallLifecycleInfo.Phase
@@ -360,7 +393,7 @@ extension AgentRuntimeSessionService {
             case .started:
                 lifecyclePhase = .started
             case .authorized(let match):
-                let observe = lifecycleEmitter.toolDispatchedObserver(
+                let observe = authorizedObserver?(parent.toolCallID) ?? lifecycleEmitter.toolDispatchedObserver(
                     conversationID: conversationID,
                     runID: runID,
                     iteration: iteration,

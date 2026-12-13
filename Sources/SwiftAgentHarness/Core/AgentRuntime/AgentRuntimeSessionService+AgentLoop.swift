@@ -438,7 +438,9 @@ extension AgentRuntimeSessionService {
                     conversationID: conversationID,
                     runID: runID
                 )
-                let provenanceObserver = lifecycleEmitter.toolDispatchedObserver(
+                let provenanceObserver = Self.provenanceObserver(
+                    toolApproval: await self.toolApproval,
+                    lifecycleEmitter: lifecycleEmitter,
                     conversationID: conversationID,
                     runID: runID,
                     iteration: iteration,
@@ -474,7 +476,18 @@ extension AgentRuntimeSessionService {
                         runID: runID,
                         iteration: iteration,
                         modelID: modelID,
-                        lifecycleEmitter: lifecycleEmitter
+                        lifecycleEmitter: lifecycleEmitter,
+                        authorizedObserver: { [toolApproval = await self.toolApproval] parentToolCallID in
+                            Self.provenanceObserver(
+                                toolApproval: toolApproval,
+                                lifecycleEmitter: lifecycleEmitter,
+                                conversationID: conversationID,
+                                runID: runID,
+                                iteration: iteration,
+                                modelID: modelID,
+                                parentToolCallID: parentToolCallID
+                            )
+                        }
                     ),
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
@@ -565,7 +578,9 @@ extension AgentRuntimeSessionService {
                     },
                     spawnService: self.subAgentSpawnServiceForRuntime(),
                     loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
-                    provenanceObserver: lifecycleEmitter.toolDispatchedObserver(
+                    provenanceObserver: Self.provenanceObserver(
+                    toolApproval: await self.toolApproval,
+                    lifecycleEmitter: lifecycleEmitter,
                         conversationID: conversationID,
                         runID: runID,
                         iteration: iteration,

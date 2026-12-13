@@ -224,6 +224,7 @@ public enum HarnessRuntimeSessionFactory {
             deps: deps,
             topics: topics,
             tenancyPolicy: tenancyPolicy,
+            standingGrantStore: deps.standingGrantStore,
             denialHygiene: ExecDenialHygieneService(
                 persistenceDomain: persistenceDomain,
                 refreshProjection: { conversationID in

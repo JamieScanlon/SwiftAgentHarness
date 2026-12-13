@@ -8,7 +8,7 @@ enum ToolApprovalOverruleError: Error, Equatable {
 }
 
 actor ToolApprovalRuntimeService {
-    private let deps: ConversationRuntimeDependencies
+    let deps: ConversationRuntimeDependencies
     private let topics: ConversationTopicPublicationPort
     private let tenancyPolicy: TenancyPolicySettings
     nonisolated(unsafe) private var subAgentSpawnService: SubAgentSpawnService!
@@ -25,12 +25,16 @@ actor ToolApprovalRuntimeService {
     private let stateStore = ToolApprovalStateStore()
     private let permissionRules: any PermissionRuleStore
     private let denialHygiene: any ExecApprovalDenialHygieneHandling
+    let standingGrants: StandingGrantLedger
+    /// Installed by the triggers surface; without it no run is recognized as an automation's.
+    var automationLookup: (any AutomationDefinitionLookup)?
 
     init(
         deps: ConversationRuntimeDependencies,
         topics: ConversationTopicPublicationPort,
         permissionRules: any PermissionRuleStore = InMemoryPermissionRuleStore(),
         tenancyPolicy: TenancyPolicySettings = .disabled,
+        standingGrantStore: any StandingGrantStoring = InMemoryStandingGrantStore(),
         denialHygiene: any ExecApprovalDenialHygieneHandling = NoOpExecApprovalDenialHygieneHandler()
     ) {
         self.deps = deps
@@ -38,11 +42,16 @@ actor ToolApprovalRuntimeService {
         self.permissionRules = permissionRules
         self.tenancyPolicy = tenancyPolicy
         self.denialHygiene = denialHygiene
+        self.standingGrants = StandingGrantLedger(store: standingGrantStore)
     }
+
+    var publication: ConversationTopicPublicationPort { topics }
 
     private var strictTenancy: Bool {
         tenancyPolicy.requireAuthenticatedOwnerOnMutations
     }
+
+    var strictTenancyEnabled: Bool { strictTenancy }
 
     private func ownerAccountID(for conversationID: UUID) async -> UUID? {
         await deps.persistenceDomain.modelConversation(id: conversationID)?.ownerAccountID
@@ -138,7 +147,7 @@ actor ToolApprovalRuntimeService {
         return await rootConversationID(for: conversationID)
     }
 
-    private func rootConversationID(for conversationID: UUID) async -> UUID {
+    func rootConversationID(for conversationID: UUID) async -> UUID {
         var current = conversationID
         var visited: Set<UUID> = [current]
         while let parent = await deps.persistenceDomain.modelConversation(id: current)?.parentConversationID,
@@ -201,6 +210,7 @@ actor ToolApprovalRuntimeService {
                 decisions.allowAlwaysRules.append(scoped)
             }
         }
+        decisions.standingGrants += await standingGrantCandidates(forConversation: root)
         decisions.merge(configuration.priorDecisions)
         out.priorDecisions = decisions
         return out
@@ -330,7 +340,8 @@ actor ToolApprovalRuntimeService {
                 isElevated: isElevated,
                 arguments: call.arguments
             ),
-            toolCallId: call.id
+            toolCallId: call.id,
+            arguments: call.arguments
         )
     }
 
@@ -540,7 +551,8 @@ actor ToolApprovalRuntimeService {
         reason: String?,
         durable: Bool = false,
         arguments: JSON? = nil,
-        decidedBy: String? = nil
+        decidedBy: String? = nil,
+        expiresAt: Date? = nil
     ) async throws {
         let binding = try await stateStore.resolveBindingForAPI(
             conversationID: conversationID,
@@ -549,18 +561,41 @@ actor ToolApprovalRuntimeService {
             route: route,
             arguments: arguments
         )
-        let decision: ApprovalDecision? = switch status {
+        var decision: ApprovalDecision? = switch status {
         case .approved:
             durable ? .allowAlways : .allowOnce
         case .denied, .pending:
             .deny
         }
         if durable, status == .approved {
-            await grantDurableToolRule(
-                toolName: toolName,
+            var callArguments = arguments
+            if callArguments == nil {
+                callArguments = await stateStore.recordedArguments(
+                    conversationID: conversationID, runID: runID, binding: binding, route: route
+                )
+            }
+            switch await mintStandingGrantIfAutomation(
                 conversationID: conversationID,
-                arguments: arguments
-            )
+                runID: runID,
+                binding: binding,
+                arguments: callArguments,
+                toolCallID: await stateStore.recordedToolCallId(
+                    conversationID: conversationID, runID: runID, binding: binding, route: route
+                ),
+                decidedBy: decidedBy,
+                expiresAt: expiresAt
+            ) {
+            case .notAutomation:
+                await grantDurableToolRule(
+                    toolName: toolName,
+                    conversationID: conversationID,
+                    arguments: arguments
+                )
+            case .minted, .notGrantable:
+                // On an automation's run, allow-always mints a standing grant (or, for an operation that can't be
+                // granted, allows once); it never writes a general rule.
+                decision = .allowOnce
+            }
         }
         await applyToolApprovalResolution(
             conversationID: conversationID,

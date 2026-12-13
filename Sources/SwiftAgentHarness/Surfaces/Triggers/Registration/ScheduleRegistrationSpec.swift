@@ -217,7 +217,7 @@ struct ValidatedScheduledTask: Sendable {
             routingMode = targetConversationID == nil ? .isolated : .threaded
         }
 
-        let task = ScheduledTask(
+        var task = ScheduledTask(
             id: spec.id ?? UUID().uuidString,
             // An update preserves the original anchor: next-fire is computed from
             // `lastFiredAt ?? createdAt`, so resetting `createdAt` would silently reschedule.
@@ -245,6 +245,10 @@ struct ValidatedScheduledTask: Sendable {
             enabled: spec.enabled ?? existing?.enabled ?? true,
             timezone: resolvedTimezone
         )
+        if let existing {
+            task.definitionGeneration = existing.definitionGeneration
+                + (task.isSubstantivelyDifferent(from: existing) ? 1 : 0)
+        }
 
         switch ScheduledTaskCreateScanner.validateCreate(
             task: task,

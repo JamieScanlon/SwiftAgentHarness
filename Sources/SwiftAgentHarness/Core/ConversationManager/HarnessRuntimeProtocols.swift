@@ -54,6 +54,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         lifecycleEmitter: AgentRuntimeLifecycleEmitter?
     ) async -> ApprovalReviewDecision?
     func recordPersonApprovalDecision(conversationID: UUID) async
+    @discardableResult
+    func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant?
     func toolApprovalResolution(
         conversationID: UUID,
         runID: UUID?,
@@ -354,4 +356,9 @@ extension ToolApprovalRuntimeServicing {
     }
 
     func recordPersonApprovalDecision(conversationID: UUID) async {}
+
+    @discardableResult
+    func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant? {
+        nil
+    }
 }

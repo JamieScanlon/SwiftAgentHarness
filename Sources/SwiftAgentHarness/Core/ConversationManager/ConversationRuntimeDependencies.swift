@@ -44,6 +44,8 @@ struct ConversationRuntimeDependencies {
     }
     /// Classifier-assisted gating between the rules and the human. `nil` means the layer is off.
     let toolApprovalClassifierGate: ToolApprovalClassifierGate?
+    /// Where standing grants are kept; in memory when the host gives none.
+    let standingGrantStore: any StandingGrantStoring
     /// Optional `decide` consumers (memory gate, skill filter, guardrails, injection probe, router). `.none` = all off.
     let decisionConsumers: DecisionConsumers
     /// Model Pool per-turn selection for the `main` role. `nil` = every turn uses the conversation's model.
@@ -80,6 +82,7 @@ struct ConversationRuntimeDependencies {
         visibilityGrants: ToolVisibilityGrantStore = ToolVisibilityGrantStore(),
         computerUse: ComputerUseInstallation = ComputerUseInstallation(),
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil,
         inputAdmission: InputAdmissionCoordinator = InputAdmissionCoordinator(),
@@ -111,6 +114,7 @@ struct ConversationRuntimeDependencies {
         self.visibilityGrants = visibilityGrants
         self.computerUse = computerUse
         self.toolApprovalClassifierGate = toolApprovalClassifierGate
+        self.standingGrantStore = standingGrantStore ?? InMemoryStandingGrantStore()
         self.decisionConsumers = decisionConsumers
         self.turnModelSelector = turnModelSelector
         self.inputAdmission = inputAdmission

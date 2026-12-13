@@ -158,6 +158,9 @@ actor ToolApprovalStateStore {
     private var keyByID: [String: ToolApprovalStateKey] = [:]
     /// Optional tool-call id recorded when the pending approval was registered from a live call.
     private var toolCallIDs: [ToolApprovalStateKey: String] = [:]
+    /// The pending call's arguments, so a decision made without them (an API answer by tool name) can still see the
+    /// exact operation.
+    private var pendingArguments: [ToolApprovalStateKey: JSON] = [:]
 
     init(coordinator: ApprovalCoordinator = ApprovalCoordinator()) {
         self.coordinator = coordinator
@@ -288,6 +291,7 @@ actor ToolApprovalStateStore {
         specs[key] = nil
         keyByID[key.coordinatorID] = nil
         toolCallIDs[key] = nil
+        pendingArguments[key] = nil
         await coordinator.forget(id: key.coordinatorID)
     }
 
@@ -351,7 +355,8 @@ actor ToolApprovalStateStore {
         route: ToolApprovalRoute = .user,
         requestedAt: Date = Date(),
         spec: ToolApprovalContractSpec,
-        toolCallId: String? = nil
+        toolCallId: String? = nil,
+        arguments: JSON? = nil
     ) async -> Bool {
         let key = ToolApprovalStateKey(
             conversationID: conversationID,
@@ -378,6 +383,9 @@ actor ToolApprovalStateStore {
         if let toolCallId, !toolCallId.isEmpty {
             toolCallIDs[key] = toolCallId
         }
+        if let arguments {
+            pendingArguments[key] = arguments
+        }
         resolutions[key] = ToolApprovalResolution(
             status: .pending,
             decidedAt: requestedAt,
@@ -387,6 +395,16 @@ actor ToolApprovalStateStore {
             decision: nil
         )
         return true
+    }
+
+    func recordedArguments(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute = .user
+    ) -> JSON? {
+        pendingArguments[ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)]
+            ?? pendingArguments[ToolApprovalStateKey(conversationID: conversationID, runID: nil, binding: binding, route: route)]
     }
 
     func recordedToolCallId(

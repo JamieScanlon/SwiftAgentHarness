@@ -4,7 +4,15 @@ import Foundation
 /// Harness-owned conversation metadata keys that clients and model tools must not write.
 public enum ConversationHarnessMetadataKeys {
     private static let clientWriteDeniedPrefixes = ["subAgent"]
-    private static let clientWriteDeniedExactKeys: Set<String> = ["_transformDebug", DeferredToolLoading.metadataKey, DeferredToolDirectory.metadataKey]
+    private static let clientWriteDeniedExactKeys: Set<String> = [
+        "_transformDebug",
+        DeferredToolLoading.metadataKey,
+        DeferredToolDirectory.metadataKey,
+        // A trigger host conversation is how the runtime recognizes an automation's runs for standing grants.
+        TriggerHostConversationMetadata.triggerHostKey,
+        TriggerHostConversationMetadata.sessionKeyKey,
+        TriggerHostConversationMetadata.triggerFingerprintKey,
+    ]
 
     public static func isClientWriteDenied(_ key: String) -> Bool {
         if clientWriteDeniedExactKeys.contains(key) { return true }
