@@ -181,7 +181,8 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             preCompactionMemoryFlush: result.preCompactionMemoryFlush,
             compactionLowSavings: result.compactionLowSavings,
             projectedMemorySelectionKeys: tier2Result.projectedMemorySelectionKeys,
-            cacheExpiredHygieneWindow: result.cacheExpiredHygieneWindow
+            cacheExpiredHygieneWindow: result.cacheExpiredHygieneWindow,
+            cacheTTLPruningTrim: ttlPruned.newTrim
         )
     }
 
@@ -1083,16 +1084,21 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
     private func applyCacheTTLPruningIfNeeded(
         messages: [Message],
         request: ContextEngineAssembleRequest
-    ) -> (messages: [Message], transformationKind: CacheProjectionTransformationKind) {
+    ) -> ContextCacheTTLPruningOutcome {
         guard let policy = request.projectionPolicy?.contextPruningPolicy else {
-            return (messages, .cacheNeutral)
+            return ContextCacheTTLPruningOutcome(messages: messages, transformationKind: .cacheNeutral, newTrim: nil)
         }
-        return ContextCacheTTLPruning.applyIfNeeded(
+        return ContextCacheTTLPruning.apply(
             messages: messages,
             policy: policy,
             lastLLMDate: request.lastModelRequestAtByConversationID[request.conversation.id],
+            reportedTTLSeconds: request.conversation.lastCacheTouch?.ttlSeconds,
             referenceInstant: ContextCacheTTLPruning.deterministicReferenceInstant(from: request.messages),
-            toolCallResolutionContext: request.messages
+            toolCallResolutionContext: request.messages,
+            persistedTrimmedToolCallIDs: ContextCacheTTLPruning.persistedTrimmedToolCallIDs(
+                events: request.events,
+                frontierEventID: request.eventLogFrontier
+            )
         )
     }
 
@@ -1126,7 +1132,10 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
             lastModelRequestAt: lastModelRequestAt,
             referenceInstant: referenceInstant,
             providerEligibility: eligibility,
-            thresholdSeconds: threshold
+            thresholdSeconds: CacheExpiryInference.effectiveThresholdSeconds(
+                threshold,
+                reportedTTLSeconds: request.conversation.lastCacheTouch?.ttlSeconds
+            )
         )
         if expired, let lastModelRequestAt {
             let gap = referenceInstant.timeIntervalSince(lastModelRequestAt)

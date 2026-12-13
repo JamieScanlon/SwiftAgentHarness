@@ -17,6 +17,7 @@ struct SessionCatalogResourcePayload: Codable, Equatable, Sendable {
     var metadataJSON: String?
     var systemPrompt: String?
     var providerSessionID: UUID?
+    var lastCacheTouch: CacheTouch?
 }
 
 enum SessionCatalogResourceCodec {
@@ -43,7 +44,8 @@ enum SessionCatalogResourceCodec {
             attachmentsCatalog: conversation.attachmentsCatalog.isEmpty ? nil : conversation.attachmentsCatalog,
             metadataJSON: encodeConversationMetadataJSON(conversation.metadata),
             systemPrompt: conversation.systemPrompt.isEmpty ? nil : conversation.systemPrompt,
-            providerSessionID: conversation.providerSessionID
+            providerSessionID: conversation.providerSessionID,
+            lastCacheTouch: conversation.lastCacheTouch
         )
     }
 
@@ -65,6 +67,7 @@ enum SessionCatalogResourceCodec {
         let payload = decode(record.resourceJSON)
         // A row written before the identity existed hydrates without one; the first provider request back-fills it.
         model.providerSessionID = payload?.providerSessionID
+        model.lastCacheTouch = payload?.lastCacheTouch
         guard let payload else { return }
         model.extraInstructions = payload.extraInstructions
         model.systemPromptFullOverride = payload.systemPromptFullOverride ?? false
@@ -117,5 +120,6 @@ private extension SessionCatalogResourcePayload {
             && metadataJSON == nil
             && systemPrompt == nil
             && providerSessionID == nil
+            && lastCacheTouch == nil
     }
 }

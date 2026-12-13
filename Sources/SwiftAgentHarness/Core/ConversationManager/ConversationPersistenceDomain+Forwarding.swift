@@ -21,6 +21,11 @@ extension ConversationPersistenceDomain {
         stack.conversationManager.ensureProviderSessionID(conversationID: conversationID)
     }
 
+    @discardableResult
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) -> CacheTouch? {
+        stack.conversationManager.recordCacheTouch(conversationID: conversationID, touch: touch)
+    }
+
     func listConversationInfo() -> [ModelConversation] {
         stack.conversationManager.listConversationInfo()
     }

@@ -240,7 +240,8 @@ public actor OrchestratorRuntimeService {
     ) async -> OrchestratorAcquisition? {
         let bindingSource = await orchestratorBinding()
         let conversationID = conversation.id
-        let contextSnapshotSink: @Sendable (LLMResponse, LLMRequestConfig) async -> Void = { response, config in
+        let contextSnapshotSink: @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void = { response, config, startedAt in
+            await self.recordCacheTouch(conversationID: conversationID, model: model, response: response, startedAt: startedAt)
             if let agentRuntime = self.agentRuntime {
                 await agentRuntime.recordContextSnapshot(
                     for: conversationID,
@@ -284,7 +285,7 @@ public actor OrchestratorRuntimeService {
         guard let built = await buildOrchestrator(
             model: model,
             activeConversation: conversation,
-            contextSnapshotSink: { _, _ in },
+            contextSnapshotSink: { _, _, _ in },
             preDispatchEvaluator: preDispatchEvaluator
         ) else {
             return nil
@@ -420,17 +421,31 @@ public actor OrchestratorRuntimeService {
     }
 
     /// The provider session identity and, when the binding takes one and caching is on, its wire form.
+    /// Records the completed request as a cache touch anchored at its start, with the TTL of the tier it reported.
+    func recordCacheTouch(conversationID: UUID, model: Model, response: LLMResponse, startedAt: Date) async {
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
+        guard let touch = CacheTouch.forRequest(
+            startedAt: startedAt,
+            capabilities: capabilities,
+            reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
+        ) else { return }
+        await selection.recordCacheTouch(conversationID: conversationID, touch: touch)
+    }
+
+    static func cacheBinding(for model: Model) -> ProviderBinding {
+        ProviderBinding(
+            providerId: model.modelProtocol.rawValue,
+            modelProtocol: model.modelProtocol,
+            endpointModelId: model.modelName,
+            serverURL: model.serverURL
+        )
+    }
+
     private func providerSessionParameters(for conversation: ModelConversation) async -> [String: JSON] {
         guard let sessionID = await selection.ensureProviderSessionID(conversationID: conversation.id)
             ?? conversation.providerSessionID else { return [:] }
         var parameters: [String: JSON] = [ProviderSessionAffinityWire.sessionIDKey: .string(sessionID.uuidString)]
-        let binding = ProviderBinding(
-            providerId: conversation.model.modelProtocol.rawValue,
-            modelProtocol: conversation.model.modelProtocol,
-            endpointModelId: conversation.model.modelName,
-            serverURL: conversation.model.serverURL
-        )
-        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: conversation.model))
         if let wire = ProviderSessionAffinityWire.make(
             sessionID: sessionID,
             affinity: capabilities.sessionAffinity,
@@ -1326,7 +1341,7 @@ public actor OrchestratorRuntimeService {
     func buildOrchestrator(
         model selectedModel: Model,
         activeConversation: ModelConversation?,
-        contextSnapshotSink: @escaping @Sendable (LLMResponse, LLMRequestConfig) async -> Void,
+        contextSnapshotSink: @escaping @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void,
         preDispatchEvaluator: ToolSystemLivePreDispatchPolicyEvaluator
     ) async -> BuiltOrchestrator? {
         let activeConversationID = activeConversation?.id

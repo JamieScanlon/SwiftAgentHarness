@@ -43,6 +43,10 @@ actor ConversationSelectionRuntimeService {
         await persistenceDomain.ensureProviderSessionID(conversationID: conversationID)
     }
 
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) async {
+        await persistenceDomain.recordCacheTouch(conversationID: conversationID, touch: touch)
+    }
+
     func projectedMessages(for conversation: ModelConversation) async -> [Message] {
         await sessionProjection.projectedMessages(for: conversation)
     }

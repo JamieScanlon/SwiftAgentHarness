@@ -464,6 +464,8 @@ public struct ContextEngineAssembleResult: Sendable {
     let compactionLowSavings: Bool
     let projectedMemorySelectionKeys: [String]
     let cacheExpiredHygieneWindow: Bool
+    /// Tool results TTL pruning cleared in this pass, for the caller to persist so later requests replay them.
+    let cacheTTLPruningTrim: ContextCacheTTLPruningTrim?
 
     init(
         messages: [Message],
@@ -479,7 +481,8 @@ public struct ContextEngineAssembleResult: Sendable {
         preCompactionMemoryFlush: ContextPreCompactionMemoryFlushSpec? = nil,
         compactionLowSavings: Bool = false,
         projectedMemorySelectionKeys: [String] = [],
-        cacheExpiredHygieneWindow: Bool = false
+        cacheExpiredHygieneWindow: Bool = false,
+        cacheTTLPruningTrim: ContextCacheTTLPruningTrim? = nil
     ) {
         self.messages = messages
         self.transformOutput = transformOutput
@@ -495,6 +498,7 @@ public struct ContextEngineAssembleResult: Sendable {
         self.compactionLowSavings = compactionLowSavings
         self.projectedMemorySelectionKeys = projectedMemorySelectionKeys
         self.cacheExpiredHygieneWindow = cacheExpiredHygieneWindow
+        self.cacheTTLPruningTrim = cacheTTLPruningTrim
     }
 }
 

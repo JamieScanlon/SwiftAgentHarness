@@ -226,6 +226,22 @@ final class ConversationManager {
         return minted
     }
 
+    /// Records a cache touch and persists it, keeping the later one when touches arrive out of order.
+    @discardableResult
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) -> CacheTouch? {
+        guard var conversation = modelConversation(id: conversationID) else { return nil }
+        let latest = CacheTouch.latest(conversation.lastCacheTouch, touch)
+        guard latest != conversation.lastCacheTouch else { return latest }
+        conversation.lastCacheTouch = latest
+        replaceConversationInRegistry(conversation)
+        do {
+            try persistConversationResourceFields(conversation, streamingRunIDOverride: nil)
+        } catch {
+            logger?.warning("[ConversationManager] cache touch not persisted conversationID=\(conversationID.uuidString): \(error)")
+        }
+        return latest
+    }
+
     func modelConversation(id: UUID) -> ModelConversation? {
         if let found = conversations.first(where: { $0.id == id }) {
             return found
@@ -780,6 +796,7 @@ final class ConversationManager {
                 var newConversation = try catalogRecordToModelConversation(record: record, model: model, isModelAvailable: true)
                 // The fork copied the parent's resource payload; a copy is a new provider session.
                 newConversation.providerSessionID = ProviderSessionIdentity.mint()
+                newConversation.lastCacheTouch = nil
                 newConversation.messages = try messageShapedTranscriptMessages(conversationID: newConversation.id)
                 newConversation.harnessPersistenceSource = sourceConv.harnessPersistenceSource ?? "cli"
                 newConversation.harnessPersistenceTrustClass = sourceConv.harnessPersistenceTrustClass ?? "user"
@@ -883,6 +900,7 @@ final class ConversationManager {
             var newConversation = try catalogRecordToModelConversation(record: record, model: model, isModelAvailable: true)
             // The fork copied the parent's resource payload; a branch is a new provider session.
             newConversation.providerSessionID = ProviderSessionIdentity.mint()
+            newConversation.lastCacheTouch = nil
             newConversation.messages = try messageShapedTranscriptMessages(conversationID: newConversation.id)
             newConversation.splitFromConversationID = sourceConversationID
             newConversation.splitThreadAfterMessageID = messageID

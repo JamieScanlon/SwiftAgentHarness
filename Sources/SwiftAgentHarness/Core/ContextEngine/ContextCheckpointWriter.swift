@@ -266,6 +266,7 @@ enum ContextCheckpointWriter {
         conversationID: UUID,
         coveredMessageIDs: [UUID],
         trimmedToolCallIDs: [String],
+        configFingerprint: String = ToolResultTrimCheckpointPolicy.configFingerprint,
         persistence: ConversationPersistenceStack,
         logger: Logger?
     ) {
@@ -277,7 +278,7 @@ enum ContextCheckpointWriter {
             basedOnEventID: persistence.conversationManager.latestConversationEventID(conversationID: conversationID),
             coveredMessageIDs: uniqueCovered,
             trimmedToolCallIds: uniqueTrimmedToolCalls,
-            configFingerprint: ToolResultTrimCheckpointPolicy.configFingerprint,
+            configFingerprint: configFingerprint,
             createdAt: Date()
         )
         do {

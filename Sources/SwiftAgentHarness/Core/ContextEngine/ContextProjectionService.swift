@@ -101,13 +101,27 @@ actor ContextProjectionService {
         lastSystemPromptAssemblyByConversationID[conversationID]
     }
 
+    /// The last cache touch's request start, warms included, else the pool's last response.
     func lastLLMDate(for conversationID: UUID) async -> Date? {
-        await agentRuntime.lastModelRequestAt(for: conversationID)
+        if let touch = await deps.persistenceDomain.modelConversation(id: conversationID)?.lastCacheTouch {
+            return touch.startedAt
+        }
+        return await agentRuntime.lastModelRequestAt(for: conversationID)
     }
 
-    private func lastModelRequestAtMap(for conversationID: UUID) async -> [UUID: Date] {
-        guard let at = await agentRuntime.lastModelRequestAt(for: conversationID) else { return [:] }
-        return [conversationID: at]
+    /// The conversation with its freshest cache touch, and the anchor expiry inference measures from: the touch's
+    /// request start when there is one (it includes warms and survives restarts), else the pool's last response.
+    private func cacheTouchContext(
+        for conversation: ModelConversation
+    ) async -> (conversation: ModelConversation, lastRequestAt: [UUID: Date]) {
+        var refreshed = conversation
+        let stored = await deps.persistenceDomain.modelConversation(id: conversation.id)?.lastCacheTouch
+        refreshed.lastCacheTouch = CacheTouch.latest(conversation.lastCacheTouch, stored)
+        if let touch = refreshed.lastCacheTouch {
+            return (refreshed, [conversation.id: touch.startedAt])
+        }
+        guard let at = await agentRuntime.lastModelRequestAt(for: conversation.id) else { return (refreshed, [:]) }
+        return (refreshed, [conversation.id: at])
     }
 
     func seedSystemPromptAssembly(
@@ -311,14 +325,15 @@ actor ContextProjectionService {
             persistCompactionCheckpoint: true,
             onLockHeld: messages
         ) { lockHeldByCaller in
-            let lastModelRequestAtByConversationID = await self.lastModelRequestAtMap(for: conversation.id)
+            let touchContext = await self.cacheTouchContext(for: conversation)
+            let lastModelRequestAtByConversationID = touchContext.lastRequestAt
             let pipelineOutput = await ContextAssemblyPipeline.ingestAndOrchestratorAssemble(
                 contextEngine: deps.contextEngine,
                 persistenceDomain: deps.persistenceDomain,
                 runtimeFacade: deps.contextAssemblyRuntime,
                 conversationID: conversation.id,
                 messages: messages,
-                conversation: conversation,
+                conversation: touchContext.conversation,
                 phase: phase,
                 gatingOverride: gatingOverride,
                 allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
@@ -441,14 +456,15 @@ actor ContextProjectionService {
                 transformFailed: false
             )
         }
-        let lastModelRequestAtByConversationID = await lastModelRequestAtMap(for: conversation.id)
+        let touchContext = await cacheTouchContext(for: conversation)
+        let lastModelRequestAtByConversationID = touchContext.lastRequestAt
         let pipelineOutput = await ContextAssemblyPipeline.ingestAndOrchestratorAssemblePreview(
             contextEngine: deps.contextEngine,
             persistenceDomain: deps.persistenceDomain,
             runtimeFacade: deps.contextAssemblyRuntime,
             conversationID: conversation.id,
             messages: messages,
-            conversation: conversation,
+            conversation: touchContext.conversation,
             phase: phase,
             gatingOverride: gatingOverride,
             allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
@@ -639,14 +655,15 @@ actor ContextProjectionService {
                 thresholdTokens: thresholdTokens
             )
         ) { lockHeldByCaller in
-            let lastModelRequestAtByConversationID = await self.lastModelRequestAtMap(for: conversation.id)
+            let touchContext = await self.cacheTouchContext(for: conversation)
+            let lastModelRequestAtByConversationID = touchContext.lastRequestAt
             let pipelineOutput = await ContextAssemblyPipeline.ingestAndManualCompact(
                 contextEngine: deps.contextEngine,
                 persistenceDomain: deps.persistenceDomain,
                 runtimeFacade: deps.contextAssemblyRuntime,
                 conversationID: conversation.id,
                 messages: messages,
-                conversation: conversation,
+                conversation: touchContext.conversation,
                 compactionCustomInstructionsOverride: override,
                 compactionLockAlreadyHeldByCaller: lockHeldByCaller,
                 projectionPolicy: projectionContext.projectionPolicy,

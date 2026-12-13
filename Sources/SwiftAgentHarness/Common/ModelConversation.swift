@@ -113,6 +113,9 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
     /// conversation, branch and copy; nil only for conversations persisted before the field existed, until the first
     /// provider request back-fills it.
     public var providerSessionID: UUID?
+    /// The last request that read or wrote this conversation's cached prefix, warms included. Persisted so expiry
+    /// inference survives a restart.
+    public var lastCacheTouch: CacheTouch? = nil
 
     @available(*, deprecated, message: "Use routingPrefs.modelOptions.thinkingConfig instead")
     public var thinkingEnabled: Bool {
@@ -427,6 +430,7 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         lineageKind = try container.decodeIfPresent(ConversationLineageKind.self, forKey: .lineageKind) ?? .root
         origin = try container.decodeIfPresent(ConversationOrigin.self, forKey: .origin) ?? .user
         providerSessionID = try container.decodeIfPresent(UUID.self, forKey: .providerSessionID)
+        lastCacheTouch = try container.decodeIfPresent(CacheTouch.self, forKey: .lastCacheTouch)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -481,11 +485,12 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         try container.encode(lineageKind, forKey: .lineageKind)
         try container.encode(origin, forKey: .origin)
         try container.encodeIfPresent(providerSessionID, forKey: .providerSessionID)
+        try container.encodeIfPresent(lastCacheTouch, forKey: .lastCacheTouch)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, model, messages, turns, state, showError, errorMessage, createdAt, updatedAt, systemPrompt, topic, description, isModelAvailable, agenticPhase, llmRequestPhase, interactionMode, modeProfileID, metadata, splitFromConversationID, splitThreadAfterMessageID
         case lifecycle, resourceRunStatus, currentRunID, parentConversationID, ownerAccountID, extraInstructions, systemPromptFullOverride, routingPrefs, budgetSnapshot, branchChildren, attachmentsCatalog, tags, lastActiveAt, controlPlaneRevision
-        case harnessPersistenceSource, harnessPersistenceTrustClass, harnessPersistenceAgentId, harnessPersistenceCwd, transcriptIntegrity, lineageKind, origin, providerSessionID
+        case harnessPersistenceSource, harnessPersistenceTrustClass, harnessPersistenceAgentId, harnessPersistenceCwd, transcriptIntegrity, lineageKind, origin, providerSessionID, lastCacheTouch
     }
 }

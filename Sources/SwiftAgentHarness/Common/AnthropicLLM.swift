@@ -199,6 +199,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
                         cacheReadTokens: usage?.cacheReadInputTokens,
                         cacheWriteTokens: usage?.cacheCreationInputTokens,
                         usageIsProviderReported: usage != nil,
+                        cacheWriteTier: usage?.cacheWriteTier,
                         finishReason: storedFinishReason
                     )
                     emitter.finishSuccess(
@@ -348,6 +349,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             cacheReadTokens: reportedUsage?.cacheReadTokens,
             cacheWriteTokens: reportedUsage?.cacheWriteTokens,
             usageIsProviderReported: reportedUsage != nil,
+            cacheWriteTier: CanonicalUsageExtraction.anthropicCacheWriteTier(from: usageJSON),
             finishReason: storedFinishReason
         )
         let content = contentParts.joined()
@@ -619,17 +621,20 @@ struct AnthropicUsage: Sendable {
     let outputTokens: Int?
     let cacheReadInputTokens: Int?
     let cacheCreationInputTokens: Int?
+    let cacheWriteTier: ProviderCacheWriteTier?
 
     init(
         inputTokens: Int?,
         outputTokens: Int?,
         cacheReadInputTokens: Int? = nil,
-        cacheCreationInputTokens: Int? = nil
+        cacheCreationInputTokens: Int? = nil,
+        cacheWriteTier: ProviderCacheWriteTier? = nil
     ) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cacheReadInputTokens = cacheReadInputTokens
         self.cacheCreationInputTokens = cacheCreationInputTokens
+        self.cacheWriteTier = cacheWriteTier
     }
 
     init(usageJSON: [String: Any]) {
@@ -637,6 +642,7 @@ struct AnthropicUsage: Sendable {
         self.outputTokens = usageJSON["output_tokens"] as? Int
         self.cacheReadInputTokens = usageJSON["cache_read_input_tokens"] as? Int
         self.cacheCreationInputTokens = usageJSON["cache_creation_input_tokens"] as? Int
+        self.cacheWriteTier = CanonicalUsageExtraction.anthropicCacheWriteTier(from: usageJSON)
     }
 
     var normalizedUsage: NormalizedUsage {

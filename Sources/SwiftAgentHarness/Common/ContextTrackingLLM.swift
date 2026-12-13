@@ -1,14 +1,15 @@
 import Foundation
 import SwiftAgentKit
 
-/// Wraps an ``LLMProtocol`` to observe completed ``LLMResponse``s (for context token UI).
+/// Wraps an ``LLMProtocol`` to observe completed ``LLMResponse``s (context token UI, cache touches), with the instant
+/// each request started.
 struct ContextTrackingLLM: LLMProtocol {
     private let baseLLM: any LLMProtocol
-    private let onCompleteResponse: @Sendable (LLMResponse, LLMRequestConfig) async -> Void
+    private let onCompleteResponse: @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void
 
     init(
         baseLLM: any LLMProtocol,
-        onCompleteResponse: @escaping @Sendable (LLMResponse, LLMRequestConfig) async -> Void
+        onCompleteResponse: @escaping @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void
     ) {
         self.baseLLM = baseLLM
         self.onCompleteResponse = onCompleteResponse
@@ -31,19 +32,21 @@ struct ContextTrackingLLM: LLMProtocol {
     }
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+        let startedAt = Date()
         let response = try await baseLLM.send(messages, config: config)
-        await onCompleteResponse(response, config)
+        await onCompleteResponse(response, config, startedAt)
         return response
     }
 
     func stream(_ messages: [Message], config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        let startedAt = Date()
         let upstream = baseLLM.stream(messages, config: config)
         return AsyncThrowingStream { continuation in
             Task {
                 do {
                     for try await result in upstream {
                         if case .complete(let final) = result {
-                            await onCompleteResponse(final, config)
+                            await onCompleteResponse(final, config, startedAt)
                         }
                         continuation.yield(result)
                     }
