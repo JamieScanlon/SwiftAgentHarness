@@ -215,3 +215,79 @@ Source: `core/context-engine/cache-aware-operations.md`, with the matching edits
   `none` "on protocols where `tool_choice` sits outside the cache key", but the catalog has no field for it.
 - **What does "the conversation has moved" cover for a held summary across a compaction checkpoint?** Discarding on
   any slice difference is safe but means precompute rarely pays after the first compaction.
+
+## D. Secrets
+
+Source: `backends/secrets/README.md` and `egress-proxy.md`, with the matching edits to `permissions.md` (Secrets and
+fills), `execution-environments/README.md`, `computer-use/README.md` and the provider README.
+
+### Departures
+
+- **Only the local backend is `proxied`.** On macOS the local sandbox gets the proxy through its seatbelt profile.
+  Docker, SSH, docker-browser and OpenShell report `direct`, because there's no bridge yet that carries the proxy
+  into a container or a remote host. Protected entries are therefore withheld on those backends, and the command
+  result says so. The spec's example shows SSH as `proxied`.
+- **The seatbelt profile grants reads of `/private/etc/ssl` with egress.** OpenSSL-based clients (curl, git) won't
+  start without their config, so a proxied exec may read the system TLS directory alongside the proxy's CA bundle.
+  Paths in the profile are canonicalized with `realpath(3)`, since `/var` is a symlink the seatbelt doesn't follow.
+- **Plain HTTP is forwarded only to a literal loopback address.** Every other destination must use CONNECT.
+  Placeholders never travel unencrypted off the machine.
+- **HTTPS to an IP literal is refused.** No leaf certificate is issued for an address, so a bound host is always a
+  name.
+- **Each intercepted connection serves one request.** The proxy rewrites requests and responses to
+  `Connection: close` rather than tracking keep-alive framing across substitutions. Clients reconnect, at the cost of
+  a handshake per request.
+- **Compressed chunked request bodies are buffered whole**, within the body limit, so they can be decoded,
+  substituted and re-encoded. Identity chunked bodies stream through the substituter. Unknown content encodings to a
+  bound host are refused.
+- **The in-memory store is the default.** `ConversationRuntimeDependencies` builds `SecretsService` over
+  `InMemorySecretStore`. `EncryptedFileSecretStore` exists, keyed from the keychain or a `0600` file, but no host
+  installs it yet, so entries don't survive a restart.
+- **Operator traffic settings are API-only.** The allowlist and bypass list are set with
+  `SecretsService.configureEgress`. There's no settings-file entry yet.
+- **Fills use `-webkit-text-security` to mask plain fields.** The managed browser renders filled card and address
+  fields as discs inside the page, so screenshots, the live view and recordings hide them without the harness
+  painting over captures. The page tree reports those fields as a character count, as it does for password fields.
+  The mask lifts when the page changes the value.
+- **Login identifiers are written with the value setter, like the password.** The spec allows typing the identifier
+  as trusted input for frameworks that only keep input events. The setter fires `input` and `change`, and the fill
+  confirms the page kept every value, so a framework that discards it shows up as a refusal.
+- **Card and address entries are JSON keyed by autocomplete token** (`cc-number`, `cc-exp`, `postal-code`, …). Each
+  field value is registered with the redactor separately. The spec doesn't say how a structured entry is stored.
+- **TOTP codes aren't registered with the redactor.** They're six digits and expire in 30 seconds. Registering them
+  would scrub unrelated numbers from results for the rest of the run.
+- **Provider references resolve at catalog reset, not at an activation hook.** The harness has no separate
+  activation phase, so `resetConversationsFromCatalog` resolves auth-profile references before restoring
+  conversations. References resolve under the local owner scope.
+
+### Gaps
+
+- **No placeholder through the model-call chain.** Provider credentials resolved from references are handed to
+  SwiftAgentKit's adapters as values at construction. Carrying a process-local placeholder to a guarded HTTP client
+  needs a client hook in SwiftAgentKit.
+- **Redaction covers tool results only.** The `secret-redaction` middleware scrubs content, error and structured
+  output. Events, logs, compaction inputs and memory writes aren't scrubbed against the registry yet.
+- **Code-mode interpreters get no placeholders.** Ambient interpreters run without secrets rather than with
+  placeholders.
+- **No job-scoped grants.** Grants are per process. A background process keeps its grant until it exits or is
+  killed. Ending the run doesn't revoke it.
+- **Nothing outlives the harness.** The proxy and its CA stop with the harness, and processes that should outlive
+  it aren't supported.
+- **No request signing by the proxy.** Only placeholder substitution is supported, not schemes such as SigV4 that
+  sign the request with the secret.
+- **Sub-agent exec runtimes have no egress provisioner.** Commands run by sub-agents through
+  `SubAgentHarnessACPClientDelegateFactory` get no placeholders.
+- **Only the managed browser fills.** Native-app fills (`SecretBindings.apps`) are in the policy and the session,
+  but no desktop target adopts `CredentialFillingTarget` yet, so fills there are refused in favor of a handoff. No
+  target suspends capture instead of masking.
+- **`ModelManager`'s discovery store doesn't see references.** Model discovery builds its own `AuthProfileStore`, so a
+  provider whose only key is a reference isn't discovered, though calls through the factory resolve it.
+- **No doctor command for plaintext residue.** Nothing yet finds keys left in config files after moving to
+  references.
+
+### Spec questions
+
+- **Which owner resolves a provider reference?** Activation happens before any conversation exists. The harness
+  uses the local scope. A multi-tenant host would need references resolved per account.
+- **Should a fill that the page reformats count as kept?** Some pages reformat a card number with spaces as it's
+  entered. The fill compares the stored value exactly, so such a page reports that it didn't keep the value.

@@ -6,10 +6,10 @@ areas. Each lands as its own series of tested commits. Departures, gaps and spec
 
 | Area | Spec pages | Status |
 |---|---|---|
-| A. Automated approvals | `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/interface/approval-ux.md`, `surfaces/triggers/scheduling.md`, `backends/providers/decision-models.md`, `core/model-pool/model-classes.md` | in progress |
-| B. MCP client | `cross-cutting/extensibility/mcp-client.md`, `README.md`, `core/tool-system/result-formatting.md`, `schema-and-registration.md` | pending |
-| C. Cache-aware operations | `core/context-engine/cache-aware-operations.md`, `system-prompt-composition.md`, `compaction.md`, `core/conversation-manager/README.md`, `modes.md`, `core/model-pool/README.md`, `backends/providers/README.md` | pending |
-| D. Secrets | `backends/secrets/README.md`, `egress-proxy.md`, `permissions.md § Secrets and fills`, `code-mode.md`, `execution-environments/README.md`, `computer-use/README.md`, `cross-cutting/observability/README.md` | pending |
+| A. Automated approvals | `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/interface/approval-ux.md`, `surfaces/triggers/scheduling.md`, `backends/providers/decision-models.md`, `core/model-pool/model-classes.md` | done |
+| B. MCP client | `cross-cutting/extensibility/mcp-client.md`, `README.md`, `core/tool-system/result-formatting.md`, `schema-and-registration.md` | harness side done; Kit adapter waits on the change request |
+| C. Cache-aware operations | `core/context-engine/cache-aware-operations.md`, `system-prompt-composition.md`, `compaction.md`, `core/conversation-manager/README.md`, `modes.md`, `core/model-pool/README.md`, `backends/providers/README.md` | done |
+| D. Secrets | `backends/secrets/README.md`, `egress-proxy.md`, `permissions.md § Secrets and fills`, `code-mode.md`, `execution-environments/README.md`, `computer-use/README.md`, `cross-cutting/observability/README.md` | done |
 
 The MCP client depends on SwiftAgentKit changes described in `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md`. The harness
 side is built against harness-owned protocols with fakes in tests; the Kit adapter is written when the Kit release
