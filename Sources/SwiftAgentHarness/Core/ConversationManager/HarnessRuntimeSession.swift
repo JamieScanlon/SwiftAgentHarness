@@ -849,6 +849,21 @@ public actor HarnessRuntimeSession {
         await memoryService.drainPendingWork(timeoutMs: timeoutMs)
     }
 
+    /// Re-renders the conversation's system prompt and tools at its next request: an operator-requested rebuild
+    /// point, which starts a new prompt series and pays one full cache write.
+    public func requestPromptRefresh(conversationID: UUID) async throws {
+        let domain = runtimeDependencies.persistenceDomain
+        guard var conversation = await domain.modelConversation(id: conversationID) else {
+            throw ConversationServiceError.conversationNotFound
+        }
+        conversation.metadata = PromptSeriesPolicy.bumpingRefreshGeneration(in: conversation.metadata)
+        conversation.updatedAt = Date()
+        await domain.replaceConversationInRegistry(conversation)
+        if let metadata = conversation.metadata {
+            try await domain.persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
+        }
+    }
+
     /// Sets the operator's cache-warming mode. A refresh repeats a conversation's last request at one output token
     /// shortly before its cache entry expires, when the expected saving clears the settings' threshold.
     ///

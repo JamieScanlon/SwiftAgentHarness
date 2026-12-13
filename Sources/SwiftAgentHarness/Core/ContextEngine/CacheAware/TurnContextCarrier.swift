@@ -24,6 +24,13 @@ enum TurnContextCarrier {
         return HarnessInjectedMessageMetadata.systemMessage(id: id, content: content, timestamp: date)
     }
 
+    /// A carrier for notes a run renders at its first model call (trigger reminder, recall, skill shortlist).
+    static func message(notes: [String], at date: Date = Date(), id: UUID = UUID()) -> Message? {
+        guard !notes.isEmpty else { return nil }
+        let content = ([openingTag, notes.joined(separator: "\n\n"), closingTag]).joined(separator: "\n")
+        return HarnessInjectedMessageMetadata.systemMessage(id: id, content: content, timestamp: date)
+    }
+
     static func isCarrier(_ message: Message) -> Bool {
         message.role == .system && message.content.hasPrefix(openingTag)
     }

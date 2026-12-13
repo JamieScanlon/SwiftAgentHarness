@@ -167,8 +167,12 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                 selectorConfigFingerprint: selectorConfigFingerprint
             )
         }
-        return ContextEngineAssembleResult(
-            messages: tier2Result.messages,
+        let series = result.projectionArtifact?.systemPromptAssembly?.promptSeries
+        let seriesMessages = [series?.newPin, series?.update].compactMap { $0 }
+        var outgoing = tier2Result.messages.filter { !PromptSeriesPinMessage.isPin($0) }
+        if let update = series?.update { outgoing.append(update) }
+        var assembled = ContextEngineAssembleResult(
+            messages: outgoing,
             transformOutput: result.transformOutput,
             checkpointPersistence: result.checkpointPersistence,
             memoryInjectionSnapshot: memorySnapshot,
@@ -184,6 +188,8 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             cacheExpiredHygieneWindow: result.cacheExpiredHygieneWindow,
             cacheTTLPruningTrim: ttlPruned.newTrim
         )
+        assembled.promptSeriesMessages = seriesMessages
+        return assembled
     }
 
     public func compact(
@@ -1371,6 +1377,25 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
                 logger?.warning("[DefaultContextEngine] system prompt assembly render failed: \(error)")
             }
         }
+        var promptSeries: PromptSeriesOutcome?
+        if let seriesPolicy = policy.promptSeries, let audit = renderAudit, let freshText = assembledSystemPromptText {
+            let fresh = PromptSeriesPolicy.sections(from: audit.product, providerStablePrefix: audit.providerStablePrefix)
+            let outcome = PromptSeriesPlanner.plan(
+                history: projectedMessages,
+                freshText: freshText,
+                freshSections: fresh.texts,
+                freshOrder: fresh.order,
+                modelKey: seriesPolicy.modelKey,
+                toolSurface: seriesPolicy.toolSurface,
+                refreshGeneration: seriesPolicy.refreshGeneration,
+                encoding: seriesPolicy.encoding
+            )
+            if let rebuild = outcome.rebuild {
+                logger?.info("[PromptSeries] rebuild point=\(rebuild.rawValue) conversation=\(conversation.id)")
+            }
+            assembledSystemPromptText = outcome.promptText
+            promptSeries = outcome
+        }
         let assembledPromptDigest = assembledSystemPromptText.map { SystemPromptDispatchCodec.sha256Digest(of: $0) }
         let replaySpec = renderAudit.map {
             SystemPromptAssemblyReplayer.buildReplaySpec(
@@ -1408,7 +1433,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
            !stablePrefix.isEmpty {
             dispatchMetadata[SystemPromptAssemblyMetadataKeys.providerStablePrefix] = stablePrefix
         }
-        return ContextEngineSystemPromptAssemblyArtifact(
+        var artifact = ContextEngineSystemPromptAssemblyArtifact(
             metadata: dispatchMetadata,
             fingerprint: fingerprint,
             tier1MemorySectionContent: bundle.memorySlice.tier1Content,
@@ -1421,6 +1446,8 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
             sectionProvenance: sectionProvenance,
             frozenSkillsIndexXML: renderAudit?.product.frozenSkillsIndexXML
         )
+        artifact.promptSeries = promptSeries
+        return artifact
     }
 
     private static func tier1ContentForCrossTierDedup(memoryTier1: String?, workspace: String?) -> String? {

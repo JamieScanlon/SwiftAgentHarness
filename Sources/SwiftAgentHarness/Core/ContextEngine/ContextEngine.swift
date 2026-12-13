@@ -126,6 +126,8 @@ public struct ContextEngineSystemPromptAssemblyPolicyInput: Sendable {
     let routingPolicyTools: [String]
     let routingPolicySkills: [String]
     let providerContribution: SystemPromptContribution?
+    /// Pinned prompt series for a binding that caches; nil sends a fresh render every request.
+    let promptSeries: PromptSeriesPolicy?
 
     init(
         resolvedModeProfile: ResolvedModeProfile,
@@ -135,8 +137,10 @@ public struct ContextEngineSystemPromptAssemblyPolicyInput: Sendable {
         toolPolicySignature: String,
         routingPolicyTools: [String],
         routingPolicySkills: [String],
-        providerContribution: SystemPromptContribution? = nil
+        providerContribution: SystemPromptContribution? = nil,
+        promptSeries: PromptSeriesPolicy? = nil
     ) {
+        self.promptSeries = promptSeries
         self.resolvedModeProfile = resolvedModeProfile
         self.strictAgentHarnessPrompts = strictAgentHarnessPrompts
         self.includeAgentSkills = includeAgentSkills
@@ -219,6 +223,8 @@ public struct ContextEngineSystemPromptAssemblyArtifact: Sendable {
     let replaySpecDigest: String?
     let sectionProvenance: [String: String]?
     let frozenSkillsIndexXML: String?
+    /// What the assembly did to the pinned prompt series.
+    var promptSeries: PromptSeriesOutcome?
 
     init(
         metadata: [String: String],
@@ -466,6 +472,8 @@ public struct ContextEngineAssembleResult: Sendable {
     let cacheExpiredHygieneWindow: Bool
     /// Tool results TTL pruning cleared in this pass, for the caller to persist so later requests replay them.
     let cacheTTLPruningTrim: ContextCacheTTLPruningTrim?
+    /// A pin and an update the caller appends to the history as raw messages, in that order.
+    var promptSeriesMessages: [Message] = []
 
     init(
         messages: [Message],

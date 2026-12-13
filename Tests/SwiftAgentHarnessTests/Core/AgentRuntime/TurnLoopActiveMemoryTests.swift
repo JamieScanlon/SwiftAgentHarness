@@ -18,7 +18,7 @@ struct TurnLoopActiveMemoryTests {
         )
     }
 
-    @Test("Iteration one prepends ephemeral active memory system message to model stream input")
+    @Test("Iteration one carries the active memory recall in a stored turn carrier")
     func iterationOnePrependsActiveMemory() async throws {
         let model = makeModel()
         let conversation = ModelConversation(
@@ -86,7 +86,7 @@ struct TurnLoopActiveMemoryTests {
         #expect(streamed.contains(where: { $0.content.contains("[Active Memory Recall]") }))
         #expect(streamed.contains(where: { $0.content.contains("grafana dashboard summary") }))
         let transcript = await state.snapshot().messages
-        #expect(transcript.contains(where: { $0.content.contains("[Active Memory Recall]") }) == false)
+        #expect(transcript.contains(where: { TurnContextCarrier.isCarrier($0) && $0.content.contains("[Active Memory Recall]") }))
     }
 
     @Test("verbose and trace emit post-reply status and debug follow-ups")

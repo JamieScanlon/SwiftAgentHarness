@@ -52,6 +52,10 @@ extension HarnessRuntimeSession {
         await agentRuntimeSessionService.testing_setOrchestratorConversationID(id)
     }
 
+    internal func testing_replaceConversation(_ conversation: ModelConversation) async {
+        await persistenceDomain.replaceConversationInRegistry(conversation)
+    }
+
     internal func testing_modelConversation(conversationID: UUID) async -> ModelConversation? {
         await persistenceDomain.modelConversation(id: conversationID)
     }

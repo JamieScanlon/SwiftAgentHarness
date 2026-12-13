@@ -17,7 +17,7 @@ struct TurnLoopProvenanceReminderTests {
         )
     }
 
-    @Test("iteration one prepends ephemeral provenance system message outside user body")
+    @Test("iteration one stores the provenance reminder in a turn carrier after the user message, outside its body")
     func iterationOnePrependsProvenanceReminder() async throws {
         let model = makeModel()
         let userMessage = Message(id: UUID(), role: .user, content: "external payload", timestamp: Date())
@@ -72,12 +72,15 @@ struct TurnLoopProvenanceReminderTests {
             lifecycleEmitter: AgentRuntimeLifecycleEmitter { _, _ in }
         )
         let streamed = await capture.messages()
-        #expect(streamed.first?.role == .system)
-        #expect(streamed.first?.content.contains(HarnessInjectedMessagePrefixes.triggerProvenance) == true)
-        #expect(streamed.first?.content.contains("user-deferred") == true)
-        #expect(streamed.contains(where: { $0.role == .user && $0.content == "external payload" }))
+        let carrier = try #require(streamed.last)
+        #expect(TurnContextCarrier.isCarrier(carrier))
+        #expect(carrier.content.contains(HarnessInjectedMessagePrefixes.triggerProvenance))
+        #expect(carrier.content.contains("user-deferred"))
+        let userIndex = try #require(streamed.lastIndex { $0.role == .user })
+        #expect(streamed[userIndex].content == "external payload")
+        #expect(userIndex < streamed.count - 1)
         let transcript = await state.snapshot().messages
-        #expect(transcript.contains(where: { $0.content.contains("[trigger-context]") }) == false)
+        #expect(transcript.filter { $0.content.contains("[trigger-context]") }.map(\.id) == [carrier.id])
     }
 }
 

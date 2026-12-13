@@ -216,7 +216,8 @@ public struct SystemPrompt: Sendable {
             text: text,
             sectionProvenance: provenanceMap,
             skillSnapshot: skillSnapshot,
-            frozenSkillsIndexXML: capturedFrozenIndexXML
+            frozenSkillsIndexXML: capturedFrozenIndexXML,
+            sections: sections
         )
     }
 

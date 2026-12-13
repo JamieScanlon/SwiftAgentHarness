@@ -177,17 +177,9 @@ struct TurnLoop {
                 ports.logger?.error("[TurnLoop] context assembly failed: \(error)")
                 throw error
             }
-            if isFirstModelCall {
-                if let reminder = configuration.ephemeralSystemReminder {
-                    let reminderMessage = HarnessInjectedMessageMetadata.systemMessage(
-                        id: UUID(),
-                        content: """
-\(HarnessInjectedMessagePrefixes.triggerProvenance)
-\(reminder)
-"""
-                    )
-                    messages = [reminderMessage] + messages
-                }
+            var turnNotes: [String] = []
+            if isFirstModelCall, let reminder = configuration.ephemeralSystemReminder {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.triggerProvenance)\n\(reminder)")
             }
             if isFirstModelCall, let memoryPort = ports.memory {
                 if ConversationActiveMemoryPolicy.shouldRunBlockingPreReplyRecall(for: conv) {
@@ -202,14 +194,7 @@ struct TurnLoop {
                     )
                     activeMemoryDiagnostics = outcome.diagnostics
                     if let recall = outcome.note {
-                        let recallMessage = HarnessInjectedMessageMetadata.systemMessage(
-                            id: UUID(),
-                            content: """
-\(HarnessInjectedMessagePrefixes.activeMemoryRecall)
-\(recall)
-"""
-                        )
-                        messages = [recallMessage] + messages
+                        turnNotes.append("\(HarnessInjectedMessagePrefixes.activeMemoryRecall)\n\(recall)")
                     }
                 } else {
                     activeMemoryDiagnostics = .skipped(
@@ -220,14 +205,17 @@ struct TurnLoop {
             }
             if isFirstModelCall, let skillShortlist = ports.skillShortlist,
                let note = await skillShortlist(conv, runID) {
-                let shortlistMessage = HarnessInjectedMessageMetadata.systemMessage(
-                    id: UUID(),
-                    content: """
-\(HarnessInjectedMessagePrefixes.skillShortlist)
-\(note)
-"""
-                )
-                messages = [shortlistMessage] + messages
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.skillShortlist)\n\(note)")
+            }
+            // The run's own notes ride with its turn carrier, stored as rendered, so every later request in the run,
+            // and every later turn, replays them where they first appeared.
+            if let carrier = TurnContextCarrier.message(notes: turnNotes) {
+                do {
+                    try await ports.conversation.append(carrier, conversationID: conversationID, runID: runID)
+                } catch {
+                    ports.logger?.warning("[TurnLoop] could not store the run's turn notes: \(error)")
+                }
+                messages.append(carrier)
             }
             let handle = try await ports.model.resolve(for: conv, orchestrator: orchestrator)
 

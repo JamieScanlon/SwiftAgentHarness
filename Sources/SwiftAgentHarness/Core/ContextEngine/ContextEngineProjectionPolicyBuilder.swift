@@ -67,7 +67,11 @@ enum ContextEngineProjectionPolicyBuilder {
         var providerEligibility: ProviderCacheTTLEligibility = .none
         var registrySupportsVision: Bool?
         var computerUseSupport: ComputerUseModelSupport?
+        var cacheBinding = OrchestratorRuntimeService.cacheBinding(for: conversation.model)
+        var codeModeSuitability: CodeModeSuitability?
         if let entry = await deps.registryEntryProvider?(conversation.model.id) {
+            codeModeSuitability = entry.codeMode
+            if let binding = entry.primaryBinding { cacheBinding = binding }
             registrySupportsVision = entry.capabilities.contains(.vision)
             computerUseSupport = entry.profile(for: .generate).flatMap { ComputerUseModelSupport(profile: $0) }
             if let binding = entry.primaryBinding {
@@ -85,7 +89,13 @@ enum ContextEngineProjectionPolicyBuilder {
             toolPolicySignature: deps.toolPolicy.stableAllowlistSignature(),
             routingPolicyTools: routingNames.tools,
             routingPolicySkills: routingNames.skills,
-            providerContribution: providerContribution
+            providerContribution: providerContribution,
+            promptSeries: promptSeriesPolicy(
+                conversation: conversation,
+                binding: cacheBinding,
+                codeModeActive: CodeModeActivation.isActive(deps.agentHarness.codeMode, modelName: conversation.model.modelName, suitability: codeModeSuitability),
+                configuration: deps.configurationSet.promptAssembly
+            )
         )
         let compactionCfg = deps.conversationTransformConfiguration.contextCompaction
         let contextPruningPolicy = ContextPruningPolicyResolver.resolve(
@@ -145,6 +155,25 @@ enum ContextEngineProjectionPolicyBuilder {
             resolvedMode: resolvedMode,
             enableContextTransform: enableCT,
             projectionPolicy: projectionPolicy
+        )
+    }
+
+    /// A binding that caches pins its prompt for a series; one that doesn't gets a fresh render every request.
+    static func promptSeriesPolicy(
+        conversation: ModelConversation,
+        binding: ProviderBinding,
+        codeModeActive: Bool,
+        configuration: PromptAssemblyConfiguration
+    ) -> PromptSeriesPolicy? {
+        guard configuration.pinnedPromptSeries else { return nil }
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
+        guard capabilities.ttlEligibility != .none else { return nil }
+        let toolSurface = codeModeActive ? "code-mode" : (DeferredToolDirectory.text(from: conversation.metadata) == nil ? "direct" : "deferred")
+        return PromptSeriesPolicy(
+            encoding: capabilities.inHistoryUpdates.prompt,
+            modelKey: PromptSeries.modelKey(for: conversation.model),
+            toolSurface: toolSurface,
+            refreshGeneration: PromptSeriesPolicy.refreshGeneration(from: conversation.metadata)
         )
     }
 }
