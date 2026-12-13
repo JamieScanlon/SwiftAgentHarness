@@ -192,7 +192,7 @@ struct DefaultSystemPromptAssemblyRenderer: SystemPromptAssemblyRendering {
                 "[DefaultSystemPromptAssemblyRenderer] System prompt build failed, retrying without agent skills: \(error)"
             )
             let fallbackPrompt = try await SystemPrompt(
-                includeCurrentDateTime: nil,
+                includeCurrentDateTime: policy.includeDateTime ? nil : false,
                 includeAgentSkills: false,
                 skillLoader: skillLoader,
                 logger: logger,

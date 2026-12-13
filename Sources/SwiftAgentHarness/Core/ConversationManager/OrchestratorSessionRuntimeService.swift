@@ -252,7 +252,7 @@ public actor OrchestratorSessionRuntimeService {
             resolvedModeProfile: resolved,
             strictAgentHarnessPrompts: deps.agentHarness.strictAgentHarnessPrompts,
             includeAgentSkills: resolved.context.includeSkills ?? deps.configurationSet.promptAssembly.includeAgentSkills,
-            includeDateTime: deps.configurationSet.promptAssembly.includeCurrentDateTime,
+            includeDateTime: deps.configurationSet.promptAssembly.systemPromptIncludesDate,
             toolPolicySignature: deps.toolPolicy.stableAllowlistSignature(),
             routingPolicyTools: routingNames.tools,
             routingPolicySkills: routingNames.skills,

@@ -8,6 +8,8 @@ enum HarnessInjectedMessagePrefixes {
     static let activeMemoryRecall = "[Active Memory Recall]"
     static let triggerProvenance = "[trigger-context]"
     static let skillShortlist = "[Skill Shortlist]"
+    static let turnContext = "<turn-context>"
+    static let contextUpdate = "<context-update>"
 
     static let coveragePrefixes: [String] = [
         memoryContext,
@@ -15,6 +17,8 @@ enum HarnessInjectedMessagePrefixes {
         activeMemoryRecall,
         triggerProvenance,
         skillShortlist,
+        turnContext,
+        contextUpdate,
     ]
 }
 

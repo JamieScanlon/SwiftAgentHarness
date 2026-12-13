@@ -1413,6 +1413,8 @@ public actor OrchestratorRuntimeService {
                 nil
             }
             systemPrompt = try await SystemPrompt(
+                includeCurrentDateTime: deps.configurationSet.promptAssembly.systemPromptIncludesDate,
+                includeAgentSkills: modeCtx?.resolvedProfile.context.includeSkills,
                 skillLoader: skillLoader,
                 logger: logger,
                 interactionMode: interactionMode,

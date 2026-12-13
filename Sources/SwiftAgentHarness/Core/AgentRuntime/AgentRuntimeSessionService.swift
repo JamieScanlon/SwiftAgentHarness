@@ -300,6 +300,15 @@ public actor AgentRuntimeSessionService {
                     transcriptMetadata: inputMetadata.additionalByMessageID[additional.id]
                 )
             }
+            if let carrier = TurnContextCarrier.message(at: Date(), configuration: deps.configurationSet.promptAssembly) {
+                _ = try await saveMessageToCache(
+                    carrier,
+                    for: conversation.id,
+                    expectedPreviousTailHarnessMessageID: nil,
+                    transcriptRunID: runID,
+                    transcriptMetadata: nil
+                )
+            }
             return RunOpening(anchorUserMessageID: newMessage.id, messageID: newMessage.id)
         }
     }

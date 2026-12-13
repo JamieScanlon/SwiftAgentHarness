@@ -56,10 +56,10 @@ public struct SystemPrompt: Sendable {
         var resolvedIncludeAgentSkills = true
         var resolvedStrictAgentHarnessPrompts = true
 
+        if let includeCurrentDateTime {
+            resolvedIncludeCurrentDateTime = includeCurrentDateTime
+        }
         if skipConfigLoad {
-            if let includeCurrentDateTime {
-                resolvedIncludeCurrentDateTime = includeCurrentDateTime
-            }
             if let includeAgentSkills {
                 resolvedIncludeAgentSkills = includeAgentSkills
             }

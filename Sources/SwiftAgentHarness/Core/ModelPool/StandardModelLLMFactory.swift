@@ -229,10 +229,14 @@ public struct StandardModelLLMFactory: ModelLLMFactoring {
                 authProfileStore: authProfileStore,
                 resolvedCredential: credential
             )
+            let encoded = InHistoryNoteEncodingLLM(
+                base: adapter,
+                encoding: ProviderRuntimeHooks.cacheCapabilities(binding: binding).inHistoryUpdates.prompt
+            )
             let promptPlanned: any LLMProtocol
             if case .enabled = advanced.promptCache {
                 promptPlanned = PromptCachePlanningLLM(
-                    base: adapter,
+                    base: encoded,
                     modelID: model.id,
                     binding: binding,
                     modelCapabilities: model.capabilities,
@@ -242,7 +246,7 @@ public struct StandardModelLLMFactory: ModelLLMFactoring {
                     attemptObserver: attemptObserver
                 )
             } else {
-                promptPlanned = adapter
+                promptPlanned = encoded
             }
             let cached: any LLMProtocol
             if case .enabled = advanced.responseCache {
