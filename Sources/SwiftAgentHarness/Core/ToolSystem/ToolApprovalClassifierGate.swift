@@ -279,6 +279,18 @@ public actor ToolApprovalClassifierGate {
         await stateStore.save(state, for: conversationID)
     }
 
+    /// A person overruled the reviewer's denial of `binding`: it leaves the denied set, so the next attempt runs on
+    /// the person's decision, and the streak resets. Returns the denial, or `nil` when the reviewer never denied it.
+    @discardableResult
+    public func recordOverrule(conversationID: UUID, binding: ToolCallApprovalBinding) async -> ApprovalReviewerDenialRecord? {
+        var state = await stateStore.state(for: conversationID)
+        guard let denial = state.denial(for: binding) else { return nil }
+        state.deniedBindings.removeAll { $0 == binding }
+        state.streak = []
+        await stateStore.save(state, for: conversationID)
+        return denial
+    }
+
     /// Reviews one flagged call: the once-per-operation rule, the reviewer's verdict, then the breaker.
     ///
     /// `canAskPerson` is `false` when nobody can answer an approval for this run; escalations then become denials

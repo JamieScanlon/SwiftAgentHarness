@@ -520,7 +520,7 @@ extension AgentRuntimeSessionService {
                 case .ended(let content):
                     return .denied(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content))
                 case .decided(let resolution):
-                    return await self.dispatchOutcome(
+                    let outcome = await self.dispatchOutcome(
                         for: resolution,
                         call: call,
                         toolCallID: toolCallID,
@@ -533,6 +533,15 @@ extension AgentRuntimeSessionService {
                         route: route,
                         provenanceObserver: provenanceObserver
                     )
+                    if resolution.isSingleUse {
+                        await self.toolApproval.forgetReviewerAllowance(
+                            conversationID: approvalConversationID,
+                            runID: runID,
+                            binding: ToolCallApprovalBinding.from(call: call),
+                            route: route
+                        )
+                    }
+                    return outcome
                 }
             },
             dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, _, lifecycleEmitter in

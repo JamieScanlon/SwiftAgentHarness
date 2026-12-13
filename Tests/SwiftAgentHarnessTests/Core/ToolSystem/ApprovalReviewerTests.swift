@@ -428,3 +428,70 @@ struct ApprovalReviewerEligibilityTests {
         #expect(prompt.components(separatedBy: ApprovalReviewerText.systemPromptContract).count == 2)
     }
 }
+
+@Suite("Reviewer overrule and deciders")
+struct ApprovalReviewerOverruleTests {
+    @Test("Overruling a denial removes it from the denied set and resets the streak")
+    func gateOverrule() async {
+        let gate = reviewer(pClear: 0.02)
+        let conversationID = UUID()
+        let input = bash("rm -rf a", conversationID: conversationID)
+        _ = await gate.review(input, canAskPerson: true)
+        _ = await gate.review(bash("rm -rf b", conversationID: conversationID), canAskPerson: true)
+        let denial = await gate.recordOverrule(conversationID: conversationID, binding: input.binding)
+        #expect(denial?.category == .destructive)
+        let state = await gate.state(for: conversationID)
+        #expect(state.streak.isEmpty)
+        #expect(state.denial(for: input.binding) == nil)
+        #expect(await gate.recordOverrule(conversationID: conversationID, binding: input.binding) == nil)
+    }
+
+    @Test("A person's overrule is a single-use allow-once recorded as theirs, outside the prior decisions")
+    func serviceOverrule() async throws {
+        let gate = reviewer(pClear: 0.02) { $0.includeUnstampedUserMessages = true }
+        let manager = HarnessRuntimeSession(
+            container: try section6Container(),
+            harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence(),
+            toolApprovalClassifierGate: gate
+        )
+        try await manager.createConversation(with: section6Model(), userSystemPrompt: "overrule")
+        let conversationID = try #require(await manager.currentConversationID)
+        let service = await manager.services.toolApprovalRuntimeService
+        let call = ToolCallRequest(id: "c1", name: "bash", arguments: .object(["command": .string("rm -rf build")]))
+        let decision = await service.reviewFlaggedCall(
+            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false,
+            transcript: [GatekeeperFixtures.userMessage("tidy up")]
+        )
+        guard case .deny? = decision else {
+            Issue.record("expected deny, got \(String(describing: decision))")
+            return
+        }
+        #expect(try await service.overruleReviewerDenial(conversationID: conversationID, call: call, decidedBy: "alex"))
+        let binding = ToolCallApprovalBinding.from(call: call)
+        let resolution = try #require(await service.toolApprovalResolution(
+            conversationID: conversationID, runID: UUID(), binding: binding
+        ))
+        #expect(resolution.decision == .allowOnce)
+        #expect(resolution.isSingleUse)
+        #expect(resolution.decider == .person("alex"))
+        let prior = await service.configurationApplyingToolApprovals(
+            HarnessRuntimeSession.Configuration(), conversationID: conversationID, runID: nil
+        ).priorDecisions
+        #expect(!prior.sessionBindings.contains(binding))
+        await service.forgetReviewerAllowance(conversationID: conversationID, runID: nil, binding: binding, route: .user)
+        #expect(await service.toolApprovalResolution(conversationID: conversationID, runID: nil, binding: binding) == nil)
+        #expect(try await !service.overruleReviewerDenial(conversationID: conversationID, call: call))
+    }
+
+    @Test("Every resolution names who decided")
+    func deciders() {
+        func resolution(_ kind: ToolApprovalResolutionKind, source: String = "api", reason: String? = nil, by: String? = nil) -> ToolApprovalResolution {
+            ToolApprovalResolution(status: .approved, decidedAt: Date(), source: source, reason: reason, kind: kind, decidedBy: by)
+        }
+        #expect(resolution(.manual, by: "sam").decider == .person("sam"))
+        #expect(resolution(.manual, source: ApprovalParkSource.superseded).decider == .harness(source: ApprovalParkSource.superseded))
+        #expect(resolution(.classifier, reason: "reviewer: clear receipt=ABC").decider == .reviewer(receiptID: "abc"))
+        #expect(resolution(.timeoutDefault).decider == .timeout)
+        #expect(resolution(.runtimeAuto, source: "runtime").decider == .harness(source: "runtime"))
+    }
+}

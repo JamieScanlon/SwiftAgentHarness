@@ -2,6 +2,11 @@ import EasyJSON
 import Foundation
 import SwiftAgentKit
 
+enum ToolApprovalOverruleError: Error, Equatable {
+    /// Strict tenancy: only a conversation's owner may overrule the reviewer.
+    case ownerRequired
+}
+
 actor ToolApprovalRuntimeService {
     private let deps: ConversationRuntimeDependencies
     private let topics: ConversationTopicPublicationPort
@@ -534,7 +539,8 @@ actor ToolApprovalRuntimeService {
         source: String,
         reason: String?,
         durable: Bool = false,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: String? = nil
     ) async throws {
         let binding = try await stateStore.resolveBindingForAPI(
             conversationID: conversationID,
@@ -567,7 +573,8 @@ actor ToolApprovalRuntimeService {
             kind: .manual,
             decision: decision,
             policyReason: "approvalRequired",
-            publicationSource: "api.toolApproval"
+            publicationSource: "api.toolApproval",
+            decidedBy: decidedBy
         )
     }
 
@@ -597,7 +604,8 @@ actor ToolApprovalRuntimeService {
         )
     }
 
-    /// Drops a reviewer allow once its call has been dispatched: a reviewer allow covers one call and never persists.
+    /// Drops a single-use allowance (a reviewer allow, or a person's overrule of a reviewer denial) once its call has
+    /// been dispatched: it covers one call and never persists.
     func forgetReviewerAllowance(
         conversationID: UUID,
         runID: UUID?,
@@ -609,8 +617,39 @@ actor ToolApprovalRuntimeService {
             runID: runID,
             binding: binding,
             route: route
-        )?.kind == .classifier else { return }
+        )?.isSingleUse == true else { return }
         await forgetToolApprovalResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
+    }
+
+    /// A person with approval authority overrules a reviewer denial: the operation may run once, on their decision.
+    /// It never offers *allow always*. Returns `false` when the reviewer hadn't denied this operation.
+    @discardableResult
+    func overruleReviewerDenial(
+        conversationID: UUID,
+        call: ToolCallRequest,
+        route: ToolApprovalRoute = .user,
+        decidedBy: String? = nil
+    ) async throws -> Bool {
+        if strictTenancy, await ownerAccountID(for: conversationID) == nil {
+            throw ToolApprovalOverruleError.ownerRequired
+        }
+        guard let gate = deps.toolApprovalClassifierGate else { return false }
+        let approvalConversationID = await approvalConversationID(for: conversationID, toolName: call.name)
+        let binding = ToolCallApprovalBinding.from(call: call)
+        guard await gate.recordOverrule(conversationID: approvalConversationID, binding: binding) != nil else { return false }
+        await stateStore.setResolution(
+            conversationID: approvalConversationID,
+            runID: nil,
+            binding: binding,
+            route: route,
+            status: .approved,
+            source: ToolApprovalResolution.reviewerOverruleSource,
+            reason: "a person overruled the approval reviewer",
+            kind: .manual,
+            decision: .allowOnce,
+            decidedBy: decidedBy
+        )
+        return true
     }
 
     func forgetToolApprovalResolution(
@@ -673,7 +712,8 @@ actor ToolApprovalRuntimeService {
         iteration: Int? = nil,
         modelID: UUID? = nil,
         approvalSpec: ToolApprovalContractSpec? = nil,
-        lifecycleEmitter: AgentRuntimeLifecycleEmitter? = nil
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter? = nil,
+        decidedBy: String? = nil
     ) async {
         let toolCallId = await stateStore.recordedToolCallId(
             conversationID: conversationID,
@@ -690,7 +730,8 @@ actor ToolApprovalRuntimeService {
             source: source,
             reason: reason,
             kind: kind,
-            decision: decision
+            decision: decision,
+            decidedBy: decidedBy
         )
         if kind == .manual, status != .pending, !ApprovalParkSource.harnessDecided.contains(source) {
             await recordPersonApprovalDecision(conversationID: conversationID)

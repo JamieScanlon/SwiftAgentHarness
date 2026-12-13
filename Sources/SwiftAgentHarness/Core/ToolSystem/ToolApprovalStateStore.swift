@@ -22,6 +22,8 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
     let reason: String?
     let kind: ToolApprovalResolutionKind
     let decision: ApprovalDecision?
+    /// The person who answered, when the surface identified them.
+    let decidedBy: String?
 
     init(
         status: ToolApprovalResolutionStatus,
@@ -29,7 +31,8 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
         source: String,
         reason: String?,
         kind: ToolApprovalResolutionKind,
-        decision: ApprovalDecision? = nil
+        decision: ApprovalDecision? = nil,
+        decidedBy: String? = nil
     ) {
         self.status = status
         self.decidedAt = decidedAt
@@ -37,7 +40,19 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
         self.reason = reason
         self.kind = kind
         self.decision = decision
+        self.decidedBy = decidedBy
     }
+}
+
+/// Who settled an approval: every decision records it, so a person's consent is never inferred from an automated one.
+enum ToolApprovalDecider: Sendable, Equatable {
+    /// A person answered the card or `/approve`; the identity when the surface gave one.
+    case person(String?)
+    case reviewer(receiptID: String?)
+    /// The request's declared timeout behavior.
+    case timeout
+    /// The harness settled it (a superseded, cancelled or expired wait, or a runtime auto-resolution).
+    case harness(source: String)
 }
 
 extension ToolApprovalResolution {
@@ -45,6 +60,23 @@ extension ToolApprovalResolution {
     /// person's decision and never count as one.
     var isPersonDecision: Bool {
         kind == .manual && !ApprovalParkSource.harnessDecided.contains(source)
+    }
+
+    /// Source of a person's *allow once* over a reviewer denial.
+    static let reviewerOverruleSource = "reviewer-overrule"
+
+    /// Covers exactly one call: a reviewer allow, or a person's overrule of a reviewer denial.
+    var isSingleUse: Bool {
+        kind == .classifier || source == Self.reviewerOverruleSource
+    }
+
+    var decider: ToolApprovalDecider {
+        switch kind {
+        case .manual where isPersonDecision: .person(decidedBy)
+        case .manual, .runtimeAuto: .harness(source: source)
+        case .classifier: .reviewer(receiptID: receiptID)
+        case .timeoutDefault: .timeout
+        }
     }
 
     /// The reviewer's receipt for a reviewer allow, read from the reason the harness wrote.
@@ -141,6 +173,7 @@ actor ToolApprovalStateStore {
         reason: String? = nil,
         kind: ToolApprovalResolutionKind = .manual,
         decision: ApprovalDecision? = nil,
+        decidedBy: String? = nil,
         decidedAt: Date = Date()
     ) async {
         let key = ToolApprovalStateKey(
@@ -161,7 +194,8 @@ actor ToolApprovalStateStore {
             source: source,
             reason: reason,
             kind: kind,
-            decision: resolvedDecision
+            decision: resolvedDecision,
+            decidedBy: decidedBy
         )
         resolutions[key] = resolution
         guard status != .pending else { return }
@@ -433,7 +467,7 @@ actor ToolApprovalStateStore {
                       route == nil || key.route == route,
                       value.status == .approved,
                       value.decision != .allowAlways,
-                      value.kind != .classifier
+                      !value.isSingleUse
                 else { return nil }
                 if let runID, let keyRunID = key.runID, keyRunID != runID {
                     return nil
@@ -456,7 +490,8 @@ actor ToolApprovalStateStore {
         for (key, value) in resolutions {
             guard key.conversationID == conversationID,
                   route == nil || key.route == route,
-                  value.status == .approved
+                  value.status == .approved,
+                  value.source != ToolApprovalResolution.reviewerOverruleSource
             else { continue }
             if let runID, let keyRunID = key.runID, keyRunID != runID { continue }
             switch value.kind {
