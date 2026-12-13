@@ -86,6 +86,10 @@ struct AutomationApprovalRoutingTests {
             workingDirectory: nil, grantable: true
         )
         #expect(required.approvalPresentation?.blocks.contains(.context(expected)) == true)
+        let buttons = required.approvalPresentation?.blocks.compactMap { block -> [ApprovalButton]? in
+            if case .buttons(let buttons) = block { buttons } else { nil }
+        }.first ?? []
+        #expect(buttons.map(\.id).contains(ApprovalDecision.allowAlways.rawValue))
         #expect(expected.contains("on every future run, until you revoke it or the automation changes"))
     }
 
@@ -151,7 +155,48 @@ struct AutomationApprovalUnitTests {
             automationName: "Nightly report", toolName: "bash",
             arguments: .object(["command": .string("python3 -c 1")]), workingDirectory: nil, grantable: false
         )
-        #expect(notGrantable.hasPrefix("\u{201C}Always allow\u{201D} allows this once"))
+        #expect(notGrantable == "This operation can't become a standing grant for \u{201C}Nightly report\u{201D}: it can only be allowed once.")
+    }
+
+    @Test("Removing a decision drops its button and keeps the rest of the card")
+    func removingDecision() {
+        let card = ApprovalPresentation.standard(title: "Run it?", context: ["why"])
+        let trimmed = card.removingDecision(.allowAlways)
+        let ids = trimmed.blocks.compactMap { block -> [String]? in
+            if case .buttons(let buttons) = block { buttons.map(\.id) } else { nil }
+        }.first
+        #expect(ids == [ApprovalDecision.allowOnce.rawValue, ApprovalDecision.deny.rawValue])
+        #expect(trimmed.blocks.contains(.context("why")))
+        let bare = ApprovalPresentation(blocks: [.text("t"), .buttons([ApprovalButton(id: "allowAlways", label: "x")])])
+        #expect(bare.removingDecision(.allowAlways).blocks == [.text("t")])
+    }
+
+    @Test("An automation's approval context says whether allow always could mint a grant")
+    func contextGrantability() async throws {
+        let session = HarnessRuntimeSession(
+            container: try section6Container(),
+            harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence()
+        )
+        let reference = AutomationReference(kind: .schedule, id: "nightly")
+        await session.installAutomationDefinitionLookup(FixedAutomationLookup(definition: AutomationDefinition(
+            reference: reference, name: "Nightly report", generation: 0, prompt: "p", senderVerdict: "system"
+        )))
+        await session.installAutomationApprovalRouter(StaticAutomationApprovalRouter(available: false))
+        let hostID = try await session.createConversation(with: section6Model(), userSystemPrompt: "a", origin: .system)
+        let service = await session.services.toolApprovalRuntimeService
+        let plain = ToolCallRequest(id: "a", name: "bash", arguments: .object(["command": .string("git status")]))
+        #expect(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: false) == nil)
+        try await session.stampTriggerHostConversation(
+            conversationID: hostID,
+            trigger: HarnessTrigger(id: "t", source: .cron, payload: "p", initiator: TriggerInitiator(kind: .system), trust: .system),
+            sessionKey: "cron:isolated:nightly"
+        )
+        let context = try #require(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: false))
+        #expect(context.grantable)
+        #expect(!context.canAskPerson)
+        let eval = ToolCallRequest(id: "b", name: "bash", arguments: .object(["command": .string("python3 -c 1")]))
+        #expect(await service.automationApprovalContext(conversationID: hostID, call: eval, isHumanOnly: false)?.grantable == false)
+        #expect(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: true)?.grantable == false)
     }
 
     @Test("A second card for the same automation waits until the first is answered; others don't")

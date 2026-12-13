@@ -204,6 +204,15 @@ public struct ApprovalPresentation: Codable, Sendable, Equatable {
         return ApprovalPresentation(blocks: blocks)
     }
 
+    /// A copy without the button for `decision`. A buttons block left empty is dropped.
+    public func removingDecision(_ decision: ApprovalDecision) -> ApprovalPresentation {
+        ApprovalPresentation(blocks: blocks.compactMap { block in
+            guard case .buttons(let buttons) = block else { return block }
+            let kept = buttons.filter { $0.id != decision.rawValue }
+            return kept.isEmpty ? nil : .buttons(kept)
+        })
+    }
+
     /// Conservative text rendering used as the universal fallback for any surface
     /// that can't render native controls. Includes the rich justification and the
     /// `/approve` and `/deny` recovery commands.

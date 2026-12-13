@@ -102,9 +102,11 @@ extension AgentRuntimeSessionService {
             return (.stopRequested, approvalConversationID)
         }
         let cardContext = (automation.map { [$0.scopeLine] } ?? []) + reviewerContext
+        let offersAllowAlways = automation?.grantable ?? true
         guard let reference = automation?.definition.reference else {
             return await presentApprovalAndWait(
-                request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext
+                request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
+                offersAllowAlways: offersAllowAlways
             )
         }
         guard await toolApproval.acquireAutomationApprovalSlot(reference) else {
@@ -121,7 +123,8 @@ extension AgentRuntimeSessionService {
             return (.decided(decided), approvalConversationID)
         }
         let outcome = await presentApprovalAndWait(
-            request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext
+            request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
+            offersAllowAlways: offersAllowAlways
         )
         await toolApproval.releaseAutomationApprovalSlot(reference)
         return outcome
@@ -132,7 +135,8 @@ extension AgentRuntimeSessionService {
         _ request: ToolApprovalWaitRequest,
         approvalConversationID: UUID,
         binding: ToolCallApprovalBinding,
-        cardContext: [String]
+        cardContext: [String],
+        offersAllowAlways: Bool
     ) async -> (wait: ToolApprovalWait, approvalConversationID: UUID) {
         let call = request.call
         let toolName = call.name
@@ -151,6 +155,9 @@ extension AgentRuntimeSessionService {
         )
         if !cardContext.isEmpty {
             spec.presentation = (spec.presentation ?? .standard(title: spec.title)).appendingContext(cardContext)
+        }
+        if !offersAllowAlways {
+            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).removingDecision(.allowAlways)
         }
         await request.lifecycleEmitter.emit(
             .toolApprovalRequired(

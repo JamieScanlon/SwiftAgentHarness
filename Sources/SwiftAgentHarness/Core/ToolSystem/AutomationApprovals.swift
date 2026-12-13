@@ -40,8 +40,8 @@ public enum AutomationApprovalText {
         grantable: Bool
     ) -> String {
         guard grantable else {
-            return "\u{201C}Always allow\u{201D} allows this once: this operation can't become a standing grant "
-                + "for \u{201C}\(automationName)\u{201D}."
+            return "This operation can't become a standing grant for \u{201C}\(automationName)\u{201D}: it can only "
+                + "be allowed once."
         }
         let place = workingDirectory.map { " in `\($0)`" } ?? ""
         return "\u{201C}Always allow\u{201D} lets \u{201C}\(automationName)\u{201D} \(operationPhrase(toolName: toolName, arguments: arguments))"
