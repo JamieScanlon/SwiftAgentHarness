@@ -8,6 +8,13 @@ extension HarnessRuntimeSession {
         await services.toolApprovalRuntimeService.installAutomationDefinitionLookup(lookup)
     }
 
+    /// Tells the runtime whether an automation's owner has a surface that can show approval cards. Without a
+    /// router the owner is assumed reachable; when the router says no, an automation's flagged calls are denied at
+    /// once with a message naming the fix.
+    public func installAutomationApprovalRouter(_ router: any AutomationApprovalRouting) async {
+        await services.toolApprovalRuntimeService.installAutomationApprovalRouter(router)
+    }
+
     /// The standing-grant ledger, newest first, optionally for one automation or one owner.
     public func standingGrants(automation: AutomationReference? = nil, ownerAccountID: UUID? = nil) async -> [StandingGrant] {
         await services.toolApprovalRuntimeService.listStandingGrants(automation: automation, ownerAccountID: ownerAccountID)

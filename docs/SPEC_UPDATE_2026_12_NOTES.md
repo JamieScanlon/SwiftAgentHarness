@@ -29,8 +29,8 @@ Notes from implementing the harness-template changes in commit `fb4ca74`. The pl
 - **"Nobody can be asked" is explicit.** The reviewer's hard stop and the "deny a retried operation with the same
   reason" path apply when no person can answer. The harness has no general notion of an unattended run on the
   model-call approval path (runs park and wait), so `ToolApprovalWaitRequest.canAskPerson` defaults to `true` and
-  the reviewer exposes `review(_:canAskPerson:)`. The automation routing work (no approval surface → deny) is
-  where `false` is set.
+  the reviewer exposes `review(_:canAskPerson:)`. It becomes `false` on an automation's run whose owner has no
+  approval surface (see the routing seam below).
 - **Strict inline-eval mode is a reviewer setting.** The spec makes inline interpreter evaluation human-only "when
   strict mode is on" but defines no strict mode. `ToolApprovalClassifierConfiguration.strictInlineEval` (default
   `true`) is that switch.
@@ -41,6 +41,33 @@ Notes from implementing the harness-template changes in commit `fb4ca74`. The pl
   and embedded hosts share no files; a host that wants the streak to survive a restart passes
   `FileApprovalReviewerStateStore()` (JSON per conversation under `~/.swiftAgentHarness/approvals/reviewer`).
 
+- **Standing grants live in their own store, not in `PermissionRuleStore`.** The spec says a standing grant is a
+  rule in scope `automation:<id>` and that the ledger is a view over that scope. The harness's durable rule store
+  keys rules by owner account and holds tool-rule tokens, with no place for a generation, a minting record, terms
+  or use counters. `StandingGrantLedger` over `StandingGrantStoring` (in memory by default,
+  `FileStandingGrantStore` for `~/.swiftAgentHarness/approvals/standing-grants.json`) keeps the same behavior: the
+  scope string is `automation:<id>`, grants are consulted only as prior decisions after base rules flag a call, and
+  they never apply outside their automation.
+- **The minting record is the automation's host conversation.** A grant dies with "the approval that minted it". The
+  harness keeps approval resolutions in memory, so the durable record a grant points at is the trigger host
+  conversation where the approval was raised (and the tool call id, for display). Deleting that conversation
+  invalidates the grant.
+- **An automation's run is recognized by its trigger host conversation.** A conversation (or the root of a
+  sub-agent's lineage) counts as an automation's only when it is a harness-created trigger host: root lineage,
+  system origin, a trigger fingerprint, and a `cron:<mode>:<id>` or `webhook:[delegated:]<route>` session key. Those
+  metadata keys are now harness-owned (clients can't write them). Hosts turn the feature on by installing
+  `TriggersRuntimeBundle.automationDefinitions` with `HarnessRuntimeSession.installAutomationDefinitionLookup`.
+- **Owner approval surfaces are a host seam.** The harness has no registry of connected surfaces that declare an
+  approvals capability. `AutomationApprovalRouting` answers whether an automation's owner can be reached; without
+  a router the owner is assumed reachable (the card then waits for its timeout, whose default is deny). With a
+  router that says no, the call is denied at once and the result names the fix. Keeping cards out of the announce
+  channel is likewise the host's routing decision.
+- **Expiry is a term of standing grants only.** `expiresAt` on an approval answer (`POST
+  /conversations/{id}/tool-approvals`) is honored when the answer mints a standing grant. Allow-always answers
+  outside automations still write ordinary rules, which carry no expiry.
+- **Who decided, over REST.** The approval and overrule routes record an authenticated owner's account id as the
+  decider, and otherwise the client-supplied `decidedBy` name.
+
 ### Gaps
 
 - **Delegate tool calls skip the dispatch preflight.** Sub-agent spawn and delegate calls are routed to the
@@ -50,6 +77,21 @@ Notes from implementing the harness-template changes in commit `fb4ca74`. The pl
   and permission-settings tool names that don't exist yet (they arrive with area D or later). They're listed by the
   names the spec pages use so the class holds the moment the tools land; tools that use other names must carry the
   `human-only` registry tag.
+
+- **Threaded schedules aren't recognized as automation runs.** A schedule in threaded routing mode runs in the
+  user's own conversation, which is not a trigger host, so its approvals behave like interactive ones (allow
+  always writes an ordinary rule) and get no standing grant.
+- **No executable content hash.** The spec allows a mutable file operand in a grant when its content is hashed.
+  The harness doesn't hash operands, so interpreters running files and executables outside the system bin
+  directories are never grantable.
+- **Approve from the grants ledger.** The no-surface denial names "approve the operation from the grants ledger" as
+  a fix, as the spec does. The ledger lists, revokes and filters grants; minting one from a denied approval
+  without a card isn't implemented yet.
+- **Automation definitions carry no working directory or tool restrictions.** Scheduled tasks and webhook routes
+  have no such fields today, so the generation doesn't cover them and the scope line has no "in `<dir>`" part.
+- **Generated Python bindings weren't regenerated.** `openapi/openapi.yaml` documents the ledger and overrule
+  routes and the new answer fields; `openapi/scripts/generate-python-bindings.sh` needs running in an environment
+  with the generator installed.
 
 ### Spec questions
 

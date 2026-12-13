@@ -133,6 +133,15 @@ private struct ToolApprovalResolutionRequest: Content {
     /// future runs auto-approve this tool.
     let durable: Bool?
     let arguments: JSON?
+    /// The answering person's display name, used when the request isn't authenticated as an owner.
+    let decidedBy: String?
+    /// ISO-8601 time after which a standing grant minted by this answer stops authorizing.
+    let expiresAt: String?
+
+    var expiryDate: Date? {
+        guard let expiresAt else { return nil }
+        return ISO8601DateFormatter().date(from: expiresAt)
+    }
 }
 
 private struct ActiveSubAgentInvocationListResponse: Content {
@@ -1337,6 +1346,9 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             guard let body = try? req.content.decode(ToolApprovalResolutionRequest.self) else {
                 return APILayerRESTErrorResponse.error(status: .badRequest, message: "Expected ToolApprovalResolutionRequest JSON body")
             }
+            if body.expiresAt != nil, body.expiryDate == nil {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: "expiresAt must be an ISO-8601 time")
+            }
             do {
                 try await dependencies.conversation.apiResolveToolApproval(
                     conversationID: conversationID,
@@ -1347,7 +1359,9 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                     source: body.source ?? "api.rest",
                     reason: body.reason,
                     durable: body.durable ?? false,
-                    arguments: body.arguments
+                    arguments: body.arguments,
+                    decidedBy: APISessionContext.authenticatedOwnerAccountID?.uuidString ?? body.decidedBy,
+                    expiresAt: body.expiryDate
                 )
                 await dependencies.notifyConversationStateChanged(conversationID)
                 return Response(status: .ok)

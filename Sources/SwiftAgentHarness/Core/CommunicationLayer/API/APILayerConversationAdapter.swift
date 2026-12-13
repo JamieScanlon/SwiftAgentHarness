@@ -287,7 +287,9 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: String? = nil,
+        expiresAt: Date? = nil
     ) async throws {
         guard await catalog.getConversation(id: conversationID) != nil else {
             throw APILayerConversationRouteError.conversationNotFound
@@ -301,7 +303,32 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             source: source,
             reason: reason,
             durable: durable,
-            arguments: arguments
+            arguments: arguments,
+            decidedBy: decidedBy,
+            expiresAt: expiresAt
+        )
+    }
+
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await policy.listStandingGrants(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await policy.revokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool {
+        guard await catalog.getConversation(id: conversationID) != nil else {
+            throw APILayerConversationRouteError.conversationNotFound
+        }
+        return try await policy.overruleReviewerDenial(
+            conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
         )
     }
 

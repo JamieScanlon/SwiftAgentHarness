@@ -110,8 +110,22 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: String?,
+        expiresAt: Date?
     ) async throws
+    /// The standing-grant ledger, optionally for one automation. Under strict tenancy, only the caller's grants.
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    /// Revokes a standing grant; `nil` when there is no such grant the caller may see.
+    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    /// Lets a person overrule one reviewer denial: the operation may run once. `false` when there was no denial.
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool
     func apiListAvailableSkills() async throws -> [AvailableSkillInfo]
     func apiListAvailableSkills(conversationID: UUID) async throws -> [AvailableSkillInfo]
     /// Global mode profile catalog rows for picker surfaces (`GET /api/modes`).
@@ -382,6 +396,27 @@ enum APILayerChatPreviewError: Error {
 }
 
 extension APILayerConversationManaging {
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        _ = (automationID, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        _ = (id, actor, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool {
+        _ = (conversationID, toolName, arguments, route, decidedBy)
+        throw APILayerConversationAPIError.unsupported
+    }
+
     func apiDeleteConversation(conversationID: UUID) async throws {
         try await apiDeleteConversation(conversationID: conversationID, hard: true)
     }
@@ -621,9 +656,11 @@ extension APILayerConversationManaging {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: String?,
+        expiresAt: Date?
     ) async throws {
-        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments)
+        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments, decidedBy, expiresAt)
         throw APILayerConversationAPIError.unsupported
     }
 }

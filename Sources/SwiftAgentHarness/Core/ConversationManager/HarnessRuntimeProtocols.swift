@@ -56,6 +56,9 @@ protocol ToolApprovalRuntimeServicing: Sendable {
     func recordPersonApprovalDecision(conversationID: UUID) async
     @discardableResult
     func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant?
+    func automationApprovalContext(conversationID: UUID, call: ToolCallRequest, isHumanOnly: Bool) async -> AutomationApprovalContext?
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool
+    func releaseAutomationApprovalSlot(_ reference: AutomationReference) async
     func toolApprovalResolution(
         conversationID: UUID,
         runID: UUID?,
@@ -361,4 +364,12 @@ extension ToolApprovalRuntimeServicing {
     func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant? {
         nil
     }
+
+    func automationApprovalContext(conversationID: UUID, call: ToolCallRequest, isHumanOnly: Bool) async -> AutomationApprovalContext? {
+        nil
+    }
+
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool { true }
+
+    func releaseAutomationApprovalSlot(_ reference: AutomationReference) async {}
 }

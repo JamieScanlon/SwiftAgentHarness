@@ -58,6 +58,12 @@ extension AgentRuntimeSessionService {
         ), decided.status != .pending {
             return (.decided(decided), approvalConversationID)
         }
+        let automation = await toolApproval.automationApprovalContext(
+            conversationID: approvalConversationID,
+            call: call,
+            isHumanOnly: request.isHumanOnly
+        )
+        let canAskPerson = request.canAskPerson && (automation?.canAskPerson ?? true)
         // Rules already resolved this call to *ask* (deny rules and the killswitch won earlier) and no prior decision
         // covers it, so the reviewer can only allow it once, deny it back to the agent, or leave it with a person.
         var reviewerContext: [String] = []
@@ -69,7 +75,7 @@ extension AgentRuntimeSessionService {
             isElevated: request.isElevated,
             isHumanOnly: request.isHumanOnly,
             transcript: request.transcript,
-            canAskPerson: request.canAskPerson,
+            canAskPerson: canAskPerson,
             iteration: request.iteration,
             modelID: request.modelID,
             lifecycleEmitter: request.lifecycleEmitter
@@ -83,9 +89,53 @@ extension AgentRuntimeSessionService {
         case nil:
             break
         }
+        if !canAskPerson, let automation {
+            return (
+                .ended(content: AutomationApprovalText.noSurface(
+                    automationName: automation.definition.name,
+                    operation: ApprovalOperationSummary.oneLine(toolName: toolName, arguments: call.arguments)
+                )),
+                approvalConversationID
+            )
+        }
         if request.runtimePolicy.stopOnApprovalRequest == true {
             return (.stopRequested, approvalConversationID)
         }
+        let cardContext = (automation.map { [$0.scopeLine] } ?? []) + reviewerContext
+        guard let reference = automation?.definition.reference else {
+            return await presentApprovalAndWait(
+                request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext
+            )
+        }
+        guard await toolApproval.acquireAutomationApprovalSlot(reference) else {
+            return (.ended(content: "Tool dispatch denied: denied-cancelled."), approvalConversationID)
+        }
+        // The card this one queued behind may have decided the same operation.
+        if let decided = await toolApproval.toolApprovalResolution(
+            conversationID: approvalConversationID,
+            runID: request.runID,
+            binding: binding,
+            route: request.route
+        ), decided.status != .pending {
+            await toolApproval.releaseAutomationApprovalSlot(reference)
+            return (.decided(decided), approvalConversationID)
+        }
+        let outcome = await presentApprovalAndWait(
+            request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext
+        )
+        await toolApproval.releaseAutomationApprovalSlot(reference)
+        return outcome
+    }
+
+    /// Publishes the approval card, parks the run and waits for the decision.
+    private func presentApprovalAndWait(
+        _ request: ToolApprovalWaitRequest,
+        approvalConversationID: UUID,
+        binding: ToolCallApprovalBinding,
+        cardContext: [String]
+    ) async -> (wait: ToolApprovalWait, approvalConversationID: UUID) {
+        let call = request.call
+        let toolName = call.name
         _ = await registerPendingToolApproval(
             conversationID: approvalConversationID,
             runID: request.runID,
@@ -99,8 +149,8 @@ extension AgentRuntimeSessionService {
             isElevated: request.isElevated,
             arguments: call.arguments
         )
-        if !reviewerContext.isEmpty {
-            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).appendingContext(reviewerContext)
+        if !cardContext.isEmpty {
+            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).appendingContext(cardContext)
         }
         await request.lifecycleEmitter.emit(
             .toolApprovalRequired(

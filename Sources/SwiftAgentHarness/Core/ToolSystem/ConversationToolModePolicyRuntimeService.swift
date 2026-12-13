@@ -186,7 +186,9 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         source: String,
         reason: String?,
         durable: Bool = false,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: String? = nil,
+        expiresAt: Date? = nil
     ) async throws {
         try await toolApproval.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -197,7 +199,34 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
             source: source,
             reason: reason,
             durable: durable,
-            arguments: arguments
+            arguments: arguments,
+            decidedBy: decidedBy,
+            expiresAt: expiresAt
+        )
+    }
+
+    func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        let grants = await toolApproval.listStandingGrants(ownerAccountID: ownerAccountID)
+        guard let automationID else { return grants }
+        return grants.filter { $0.automation.id == automationID }
+    }
+
+    func revokeStandingGrantForAPI(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await toolApproval.revokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func overruleReviewerDenialForAPI(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool {
+        try await toolApproval.overruleReviewerDenial(
+            conversationID: conversationID,
+            call: ToolCallRequest(id: nil, name: toolName, arguments: arguments),
+            route: route,
+            decidedBy: decidedBy
         )
     }
 }

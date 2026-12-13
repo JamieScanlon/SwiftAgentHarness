@@ -912,6 +912,38 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 
+  /conversations/{id}/tool-approvals/overrule:
+    post:
+      operationId: overruleReviewerDenial
+      tags: [Conversations]
+      summary: Overrule one approval-reviewer denial
+      description: |
+        A person lets an operation the approval reviewer denied run once. The overrule is recorded as that person's
+        decision, never persists, and resets the conversation's denial streak.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToolApprovalOverruleRequest"
+      responses:
+        "200":
+          description: The operation may run once
+        "403":
+          description: Strict tenancy and the caller doesn't own the conversation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Unknown conversation, or no reviewer denial of this operation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /conversations/{id}/checkpoints/invalidate:
     post:
       operationId: invalidateConversationCheckpoints
@@ -2061,6 +2093,64 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Exec approval not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants:
+    get:
+      operationId: listStandingGrants
+      tags: [ExecApprovals]
+      summary: List standing grants (the grants ledger)
+      description: |
+        Every standing grant an automation's approvals minted, newest first, with its exact operation, who minted it
+        and when, use count, last use, expiry and state (active, expired, revoked, invalidated). Under strict tenancy
+        only the caller's grants are listed.
+      parameters:
+        - name: automation
+          in: query
+          required: false
+          description: Only grants for this automation id (a scheduled task id or a webhook route name).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Grants, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrantListResponse"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants/{grantID}:
+    delete:
+      operationId: revokeStandingGrant
+      tags: [ExecApprovals]
+      summary: Revoke a standing grant
+      description: |
+        The grant stops authorizing at the automation's next start. Revoking an already revoked, expired or
+        invalidated grant changes nothing and returns the row as it is.
+      parameters:
+        - name: grantID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The grant after revocation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrant"
+        "404":
+          description: No such grant visible to the caller
           content:
             application/json:
               schema:
@@ -3398,11 +3488,21 @@ components:
           type: string
         durable:
           type: boolean
-          description: When true and status is `approved`, persists an allow-always tool rule so future runs auto-approve this tool.
+          description: |
+            When true and status is `approved`, persists an allow-always tool rule so future runs auto-approve this
+            tool. On an automation's run it instead mints a standing grant for the exact operation (or, for an
+            operation that can't be granted, allows it once).
         arguments:
           type: object
           additionalProperties: true
           description: Tool call arguments used to identify the pending approval binding. Required when multiple pending approvals exist for the same tool name.
+        decidedBy:
+          type: string
+          description: The answering person's name, recorded as who decided. An authenticated owner takes precedence.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When a standing grant minted by this answer stops authorizing. Omit for a grant that lasts until revoked.
 
     ConversationCheckpointInvalidateRequest:
       type: object
@@ -4457,6 +4557,107 @@ components:
           enum: [error]
         message:
           type: string
+
+    StandingGrantListResponse:
+      type: object
+      required: [grants]
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/StandingGrant"
+
+    StandingGrant:
+      type: object
+      required: [id, automation, automationName, generation, binding, operation, senderVerdict, mintingRecord, mintedAt, useCount, state]
+      properties:
+        id:
+          type: string
+          description: "`g-` followed by eight hex characters; cited in every provenance note for a call it authorized."
+        automation:
+          type: object
+          required: [kind, id]
+          properties:
+            kind:
+              type: string
+              enum: [schedule, webhook]
+            id:
+              type: string
+        automationName:
+          type: string
+        generation:
+          type: integer
+          description: The automation's definition generation the grant is bound to.
+        binding:
+          type: object
+          required: [toolName, argumentsFingerprint]
+          properties:
+            toolName:
+              type: string
+            argumentsFingerprint:
+              type: string
+        operation:
+          type: string
+          description: A display line for the operation. The binding, never this, is what matches.
+        agent:
+          type: string
+        senderVerdict:
+          type: string
+        ownerAccountID:
+          type: string
+          format: uuid
+        mintingRecord:
+          type: object
+          required: [conversationID, decidedAt]
+          properties:
+            conversationID:
+              type: string
+              format: uuid
+            toolCallID:
+              type: string
+            decidedAt:
+              type: string
+              format: date-time
+        mintedBy:
+          type: string
+        mintedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        useCount:
+          type: integer
+        lastUsedAt:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [active, expired, revoked, invalidated]
+        invalidation:
+          type: string
+          enum: [definition-changed, automation-deleted, minting-record-gone]
+        revokedAt:
+          type: string
+          format: date-time
+        revokedBy:
+          type: string
+
+    ToolApprovalOverruleRequest:
+      type: object
+      required: [toolName, arguments]
+      properties:
+        toolName:
+          type: string
+        arguments:
+          type: object
+          additionalProperties: true
+          description: The denied call's exact arguments.
+        route:
+          $ref: "#/components/schemas/ToolApprovalRoute"
+        decidedBy:
+          type: string
+          description: The overruling person's name. An authenticated owner takes precedence.
 
     ExecApprovalGrantsResponse:
       type: object

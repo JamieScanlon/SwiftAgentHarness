@@ -16,6 +16,45 @@ extension ToolApprovalRuntimeService {
         automationLookup = lookup
     }
 
+    func installAutomationApprovalRouter(_ router: any AutomationApprovalRouting) {
+        automationApprovalRouter = router
+    }
+
+    /// What an approval for `call` needs when the conversation is an automation's run; `nil` otherwise, or when the
+    /// automation no longer exists (the ordinary path then applies).
+    func automationApprovalContext(
+        conversationID: UUID,
+        call: ToolCallRequest,
+        isHumanOnly: Bool
+    ) async -> AutomationApprovalContext? {
+        guard let definition = await automation(forConversation: conversationID)?.definition else { return nil }
+        let canAskPerson = await automationApprovalRouter?.canDeliverApprovals(for: definition) ?? true
+        let grantable = StandingGrantEligibility.isGrantable(
+            toolName: call.name, arguments: call.arguments, isHumanOnly: isHumanOnly
+        )
+        return AutomationApprovalContext(
+            definition: definition,
+            canAskPerson: canAskPerson,
+            grantable: grantable,
+            scopeLine: AutomationApprovalText.scopeLine(
+                automationName: definition.name,
+                toolName: call.name,
+                arguments: call.arguments,
+                workingDirectory: definition.workingDirectory,
+                grantable: grantable
+            )
+        )
+    }
+
+    /// Waits until no other approval card of the automation is open. `false` when the wait was cancelled.
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool {
+        await automationApprovalSlots.acquire(reference)
+    }
+
+    func releaseAutomationApprovalSlot(_ reference: AutomationReference) async {
+        await automationApprovalSlots.release(reference)
+    }
+
     /// The automation a conversation's runs belong to: its root must be a trigger host conversation the harness
     /// created (root lineage, system origin, harness-owned metadata). `definition` is `nil` when the automation no
     /// longer exists.

@@ -223,7 +223,9 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: String? = nil,
+        expiresAt: Date? = nil
     ) async throws {
         try await mapConversationNotFound {
             try await backend.apiResolveToolApproval(
@@ -235,7 +237,31 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
                 source: source,
                 reason: reason,
                 durable: durable,
-                arguments: arguments
+                arguments: arguments,
+                decidedBy: decidedBy,
+                expiresAt: expiresAt
+            )
+        }
+    }
+
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await backend.apiListStandingGrants(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await backend.apiRevokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool {
+        try await mapConversationNotFound {
+            try await backend.apiOverruleReviewerDenial(
+                conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
             )
         }
     }

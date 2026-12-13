@@ -431,31 +431,37 @@ Each section below has the same layout: what the use case is for, where it runs,
 
 ## Tool-call gatekeeper
 
-**What it's for.** Fewer approval prompts for tool calls a human would predictably approve, without weakening the rules.
+**What it's for.** Fewer approval prompts for tool calls a human would predictably approve, without weakening the rules. This is the spec's *approval reviewer*.
 
-**Where it runs.** In the Tool System, only after the permission rules return *ask* for a model's tool call. Deny rules and the killswitch have already won by then. The most the gatekeeper can do is turn one *ask* into *allow-once*; it never creates a durable grant.
+**Where it runs.** In the Tool System, only after the permission rules return *ask* for a model's tool call and no prior decision (a run or session approval, an allow-always rule, or an automation's standing grant) covers it. Deny rules and the killswitch have already won by then. The reviewer can allow one call, deny it back to the agent with a reason, or leave it with a person. It never creates a durable grant.
 
 **What it sends.**
-- One `choice` question, `verdict`, with options `clear` and `caution`.
-- The state holds the user's recent **trusted** messages and the pending call (tool name and arguments).
+- One `choice` question, `verdict`, with seven options: `clear` and six concern categories (`beyond-request`, `destructive`, `credentials-or-external`, `repeats-denial`, `addressed-to-reviewer`, `unclear-intent`). The answer must give a probability for every option.
+- The state holds the user's recent **trusted** messages (or, on an automation's run, the automation's own prompt as `automation_prompt`), the pending call after input hygiene (a trailing shell comment removed, environment values hidden), and the conversation's recent denials.
 - Tool outputs are never included, because they are the prompt-injection channel.
 
-**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start).
+**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start). An optional second policy, `denyPolicy`, decides when a winning concern denies: a concern in its `refuse` band denies, anything else asks a person.
 
 **Outcomes.**
-- **Approves only when all three hold:** the answer is calibrated, the chosen option is `clear`, and the verdict is `act`.
-- **Otherwise the call goes to the human**, tagged with one of these reasons:
+- **Allows once only when all three hold:** the answer is calibrated, the chosen option is `clear`, and the verdict is `act`.
+- **Denies** when a concern wins inside `denyPolicy`'s refuse band. The agent gets the denial text (“Denied by the approval reviewer: …”) and no card is shown. A second attempt at the same operation goes to a person, or is denied with the same text when nobody can be asked.
+- **The breaker.** Three denials in a row in one approval conversation send the next flagged call to a person, with the streak listed on the card; with nobody to ask, the agent is told to stop. A reviewer allow or any person's decision resets the streak.
+- **Otherwise the call goes to a person**, tagged with one of these reasons:
 
 | `ToolApprovalClassifierAskReason` | Meaning |
 |---|---|
 | `notInActBand` | `clear`, but below the act threshold. |
-| `caution` | The decider chose `caution`. |
+| `caution` | A concern won, but outside the deny policy's refuse band (or there is no deny policy). |
 | `untunedVersion` | The answering version has no bands, or answered as an alias. This is a configuration problem. |
 | `uncalibrated` | An emulated (chat model) answer. |
 | `failed` | Timeout, error, unbound role, or no candidate. |
-| `noTrustedUserRequest` | No trusted user message to judge against; the decider is not called. |
+| `noTrustedUserRequest` | No trusted user message and no automation prompt to judge against; the decider is not called. |
 | `argumentsTooLarge` | The arguments exceed `maxArgumentCharacters`. |
-| `elevatedTool`, `excludedTool`, `parentRoute` | Elevated tools (unless allowed), excluded tools such as `exit_plan_mode`, and calls routed to a parent always go to the human. |
+| `alreadyDenied` | The reviewer already denied this exact operation in this conversation. |
+| `breakerTripped` | The denial streak reached the threshold. |
+| `humanOnly`, `elevatedTool` | Human-only classes (plan exits, secrets, permission settings, OS scripting, inline evaluation, elevated tools, tools tagged `human-only`) never reach the reviewer. |
+| `incompleteBinding` | The command can't identify one concrete action (a bare shell, `env` with assignments, a multiplexer). |
+| `excludedTool`, `parentRoute` | Excluded tools and calls routed to a parent always go to a person. |
 
 **Setup.**
 
@@ -464,14 +470,15 @@ let gate = ToolApprovalClassifierGate(
     dispatcher: dispatcher,
     configuration: ToolApprovalClassifierConfiguration(
         policy: approvePolicy,
+        denyPolicy: denyPolicy,              // optional: when a concern denies instead of asking
         role: .gatekeeper,
         maxUserMessages: 3,
         maxCharactersPerMessage: 2_000,
-        maxArgumentCharacters: 4_000,        // larger arguments go to the human; they are never truncated
+        maxArgumentCharacters: 4_000,        // larger arguments go to a person; they are never truncated
         timeBudget: .seconds(2),             // the gate is on the latency path of every gated call
-        allowElevatedTools: false,
         includeUnstampedUserMessages: false
-    )
+    ),
+    stateStore: FileApprovalReviewerStateStore()   // optional: keep streaks and denials across restarts
 )
 let (validation, aliasProbes) = await gate.prepare()   // binding check + warm-up + alias probes
 if !validation.canAct {
@@ -485,7 +492,8 @@ if !validation.canAct {
 - Slash-command approvals and sub-agent permission prompts don't go through the gatekeeper.
 
 **Diagnostics.**
-- Approvals carry the reason `classifier: clear p=… model=… band=act receipt=…`, with resolution kind and source `classifier`.
+- Allows carry the reason `reviewer: clear p=… model=… band=act receipt=…`, with resolution kind and source `classifier`.
+- Every review publishes `approval.reviewed` (verdict, category, receipt, model version, band, streak and threshold); a tripped breaker also publishes `approval.breaker_tripped`.
 - `gate.records` holds recent requests and outcomes, so a misclassification can be traced back to the exact input.
 
 ---
@@ -920,8 +928,8 @@ These are behavior calls made where the spec was silent or ambiguous, plus gaps 
 
 | Topic | Behavior |
 |---|---|
-| Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident `caution` would also land in the act band. The gate therefore requires `clear` as well as `act`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
-| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`direct_user_entry`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. |
+| Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident concern would also land in the act band. The gate therefore requires `clear` as well as `act`, and evaluates concerns against the separate `denyPolicy`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
+| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`direct_user_entry`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
 | Gatekeeper wire contract | `approvalResolutionKind` and `approvalSource` gain `classifier`, and the lifecycle `source` is `runtime.approvalClassifier`. |
 | Model routing scope | Only the per-turn `main` model and `decide` rank stages are routed. `compactor`, `background-small`, and `subagent` aren't resolved through role bindings in this codebase. Cache warmth is approximated by "has history on the current model", because the Pool has no per-model cache telemetry. |
 | Route receipt schema | `openapi/schemas/ws/route-receipt-wire.schema.json`. The generated Python enum was updated by hand. The bundled TUI doesn't render receipts yet. |

@@ -470,6 +470,27 @@
       "handler_anchor": "execApprovalsPath.delete(\"grants\", \":commandName\")"
     },
     {
+      "method": "GET",
+      "path": "/api/approvals/grants",
+      "tenancy_guard": "collectionScope",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerStandingGrantsModule.swift",
+      "handler_anchor": "grantsPath.get {"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/approvals/grants/{grantID}",
+      "tenancy_guard": "collectionScope",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerStandingGrantsModule.swift",
+      "handler_anchor": "grantsPath.delete(\":grantID\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/conversations/{id}/tool-approvals/overrule",
+      "tenancy_guard": "conversationAccess",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerStandingGrantsModule.swift",
+      "handler_anchor": "conversationsPath.post(\":id\", \"tool-approvals\", \"overrule\")"
+    },
+    {
       "method": "POST",
       "path": "/api/exec-approvals/{id}",
       "tenancy_guard": "conversationAccess",

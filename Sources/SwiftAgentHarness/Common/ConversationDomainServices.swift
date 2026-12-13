@@ -204,8 +204,19 @@ protocol ConversationToolModePolicyServicing: Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: String?,
+        expiresAt: Date?
     ) async throws
+    func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    func revokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func overruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool
 }
 
 protocol ConversationToolModePolicyOwning: Sendable {
@@ -225,8 +236,19 @@ protocol ConversationToolModePolicyOwning: Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: String?,
+        expiresAt: Date?
     ) async throws
+    func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    func revokeStandingGrantForAPI(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func overruleReviewerDenialForAPI(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool
 }
 
 struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
@@ -269,7 +291,9 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: String? = nil,
+        expiresAt: Date? = nil
     ) async throws {
         try await owner.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -280,7 +304,29 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
             source: source,
             reason: reason,
             durable: durable,
-            arguments: arguments
+            arguments: arguments,
+            decidedBy: decidedBy,
+            expiresAt: expiresAt
+        )
+    }
+
+    func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await owner.listStandingGrantsForAPI(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func revokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await owner.revokeStandingGrantForAPI(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func overruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: String?
+    ) async throws -> Bool {
+        try await owner.overruleReviewerDenialForAPI(
+            conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
         )
     }
 }

@@ -28,6 +28,9 @@ actor ToolApprovalRuntimeService {
     let standingGrants: StandingGrantLedger
     /// Installed by the triggers surface; without it no run is recognized as an automation's.
     var automationLookup: (any AutomationDefinitionLookup)?
+    /// Installed by the host; without it an automation's owner is assumed reachable.
+    var automationApprovalRouter: (any AutomationApprovalRouting)?
+    let automationApprovalSlots = AutomationApprovalSingleFlight()
 
     init(
         deps: ConversationRuntimeDependencies,
@@ -378,7 +381,8 @@ actor ToolApprovalRuntimeService {
                     modeRegistry: deps.modeRegistry,
                     logger: deps.logger
                 ),
-                isHumanOnly: isHumanOnly
+                isHumanOnly: isHumanOnly,
+                automationPrompt: await automation(forConversation: conversationID)?.definition?.prompt
             ),
             canAskPerson: canAskPerson
         )
