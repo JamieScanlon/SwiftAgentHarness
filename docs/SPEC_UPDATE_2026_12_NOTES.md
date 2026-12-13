@@ -141,3 +141,77 @@ through `MCPManager` and the orchestrator, as before.
   per-server logging switch yet.
 - **Counters aren't published.** `MCPServerCounters` keeps per-server snapshots and logs era verdicts and demotions.
   It isn't wired to the lifecycle event stream or a REST route.
+
+## C. Cache-aware operations
+
+Source: `core/context-engine/cache-aware-operations.md`, with the matching edits to `compaction.md`,
+`system-prompt-composition.md`, the Model Pool and the provider README.
+
+### Departures
+
+- **Anthropic's `persistent` cache-control type predates this update.** The harness kept it for the long tier, so
+  the "pin the top-level setting at the lowest level" guidance applies to effort only.
+- **Runtime bindings key on the model protocol.** Cache capabilities are looked up by `modelProtocol` and endpoint
+  model id, not a separately configured provider id. Two providers that share a protocol share a catalog row.
+- **Regression warnings gained an `unattributed` component.** When a cache read drops and no tracked component
+  changed, the monitor attributes it to `unattributed` instead of staying silent.
+- **The expiry hygiene window still assumes the short lifetime.** `resolveCacheExpiredHygieneWindow` passes `.short`
+  eligibility. The reported TTL from the last touch narrows the threshold, but a binding without a touch falls back
+  to the short tier.
+- **`ToolResultTrim` checkpoints are now applied.** Before this update they were written but never replayed. They now
+  replay through projection, which changes earlier outputs for conversations that had trims recorded.
+- **Fixed: `SystemPrompt` ignored an explicit `includeCurrentDateTime`.** It applied the flag only when
+  `skipConfigLoad` was set. It now always honors it, which the turn carrier depends on.
+- **The turn carrier is written on send-path run openings only.** Continue and restart reuse the run's existing
+  carrier rather than writing a fresh one.
+- **Carriers are rendered as notes even under `collapse`.** Collapse drops in-history updates, but a carrier holds
+  the current date and turn-scoped notes, which the model still needs. Under collapse they become user-role notes.
+- **The pin is a raw harness note, not a derived event.** `<prompt-series-pin>` is stored in the transcript as a
+  harness-injected system message holding JSON. Projection strips it before dispatch. The spec describes the pinned
+  state as a pure function of history; here that history includes the pin note.
+- **Updates are planned at any assembly and saved by the applicator.** The engine plans the series and appends the
+  update to the outgoing request; `ContextAssemblyPersistenceApplicator` stores it. An assembly whose request never
+  goes out still stores its update.
+- **Catalog in-history encodings come from known API shapes.** `inHistoryUpdates` for Anthropic (`prompt: note`,
+  `tools: pin`, `effort: break`) and OpenAI (`prompt: native`, `tools: pin`, `effort: break`) were set from the
+  documented request shapes, not measured against live caches.
+- **Compaction rebuild detection is heuristic.** A conversation with assistant replies and no pin is treated as a
+  compaction rebuild. Conversations created before this update therefore start their first series as `compaction`.
+- **The per-turn thinking override is invisible to the series.** Effort comes from the settings default, the mode
+  and the conversation's routing preferences. A turn-level thinking override doesn't reach the engine, so it is not
+  recorded in the history.
+- **First-call notes are now persisted carriers.** The trigger reminder, `[Active Memory Recall]` and
+  `[Skill Shortlist]` used to be prepended ephemerally at index 0 on the first model call. They now go into one
+  stored `<turn-context>` carrier after the user message, so later calls in the run replay the same bytes.
+- **The tool-surface signal is coarse.** Code mode on or off, and whether the deferred-tool directory is present,
+  define the tool surface for rebuild detection. Individual tool changes go through pin-and-gate instead.
+- **Tool pins are in memory and per session.** The pinned tool list for a series lives in `ToolSeriesPinStore`.
+  A restart re-pins from the current list, which is a rebuild the ledger doesn't name.
+- **Continuation has no production adapter yet.** `ContinuationEncodingLLM` and `ContinuationEncodingAdapter` are in
+  place and gated to the provider's own endpoint, but no bundled adapter conforms. Streams always go out in full,
+  since a started stream is never resent and a mid-stream thread error couldn't fall back.
+- **Cache-sharing summaries leave tool choice as sent.** On Anthropic a tool-choice change invalidates the message
+  cache, and no catalog field says where tool choice sits. The instruction asks for no tool calls, and a reply that
+  makes any falls back to the aux summarizer.
+- **Only the compaction summary shares the cache.** The pre-compaction memory flush and the "give the final answer"
+  request still go through their existing paths.
+- **Precompute is an opt-in operator setting.** `CacheWarmingSettings.precomputeCompactionSummary` defaults to off
+  because it spends money nobody asked for. The held summary is committed only when it covers exactly the slice the
+  compaction summarizes. With an earlier summarized checkpoint the slice usually differs, and the compaction then
+  runs a fresh (cold) summary in the expired window. The memory flush on the same warm prefix is not done.
+
+### Gaps
+
+- **No surface warns before an effort change that breaks the cache.** The engine logs it, but the UI doesn't yet
+  get a pre-change warning.
+- **Continuation state, tool pins, the cache-sharing book and held summaries aren't persisted.** Losing them costs
+  one full request or one cold summary, as the spec allows.
+- **Archive doesn't release provider session state.** Only deletion calls `releaseSession`; the harness has no
+  archive operation that reaches the runtime.
+
+### Spec questions
+
+- **Where does tool choice sit in each provider's cache key?** The cache-sharing rule says to set `tool_choice` to
+  `none` "on protocols where `tool_choice` sits outside the cache key", but the catalog has no field for it.
+- **What does "the conversation has moved" cover for a held summary across a compaction checkpoint?** Discarding on
+  any slice difference is safe but means precompute rarely pays after the first compaction.
