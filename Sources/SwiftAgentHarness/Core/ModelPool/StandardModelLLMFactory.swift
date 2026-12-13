@@ -229,9 +229,21 @@ public struct StandardModelLLMFactory: ModelLLMFactoring {
                 authProfileStore: authProfileStore,
                 resolvedCredential: credential
             )
+            let cacheCapabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
+            let continued: any LLMProtocol = ContinuationPolicy.isEnabled(binding: binding, capabilities: cacheCapabilities)
+                ? ContinuationEncodingLLM(
+                    base: adapter,
+                    endpoint: binding.serverURL,
+                    model: binding.endpointModelId,
+                    credentialKey: credential.map { String(describing: $0.id) },
+                    store: .shared,
+                    monitor: .shared,
+                    logger: logger
+                )
+                : adapter
             let encoded = InHistoryNoteEncodingLLM(
-                base: adapter,
-                encoding: ProviderRuntimeHooks.cacheCapabilities(binding: binding).inHistoryUpdates.prompt
+                base: continued,
+                encoding: cacheCapabilities.inHistoryUpdates.prompt
             )
             let promptPlanned: any LLMProtocol
             if case .enabled = advanced.promptCache {
