@@ -212,7 +212,8 @@ public actor HarnessRuntimeSession {
                 toolResultFormattingConfiguration: transformConfig.toolResultFormatting,
                 logger: logger,
                 providerFactory: compactionProviderFactory,
-                scheduling: compactionScheduling
+                scheduling: compactionScheduling,
+                sharesConversationCache: true
             ),
             llmFactory: resolvedFactory,
             registryEntryProvider: registryEntryProvider,

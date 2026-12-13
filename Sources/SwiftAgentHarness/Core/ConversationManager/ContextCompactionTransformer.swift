@@ -297,22 +297,36 @@ public struct ContextCompactionTransformer: ConversationTransforming {
         toolResultFormattingConfiguration: ToolResultFormattingConfiguration = .default,
         logger: Logger? = nil,
         providerFactory: (any ContextCompactionProviderFactoring)? = nil,
-        scheduling: ContextCompactionLLMScheduling? = nil
+        scheduling: ContextCompactionLLMScheduling? = nil,
+        sharesConversationCache: Bool = false
+    ) -> ContextCompactionTransformer {
+        makeProduction(
+            config: config,
+            toolResultFormattingConfiguration: toolResultFormattingConfiguration,
+            logger: logger,
+            providerFactory: providerFactory,
+            scheduling: scheduling,
+            cacheSharing: sharesConversationCache ? .shared : nil
+        )
+    }
+
+    static func makeProduction(
+        config: ContextCompactionConfiguration,
+        toolResultFormattingConfiguration: ToolResultFormattingConfiguration,
+        logger: Logger?,
+        providerFactory: (any ContextCompactionProviderFactoring)?,
+        scheduling: ContextCompactionLLMScheduling?,
+        cacheSharing: CacheSharingRequestBook?
     ) -> ContextCompactionTransformer {
         let resolvedFactory = providerFactory ?? DefaultContextCompactionProviderFactory()
-        if let provider = resolvedFactory.makeProvider(config: config, logger: logger, scheduling: scheduling) {
-            return ContextCompactionTransformer(
-                config: config,
-                toolResultFormattingConfiguration: toolResultFormattingConfiguration,
-                logger: logger,
-                summarizer: provider.summarizer,
-                turnSummarizer: provider.turnSummarizer
-            )
-        }
+        let provider = resolvedFactory.makeProvider(config: config, logger: logger, scheduling: scheduling)
+        let aux = provider?.summarizer ?? OllamaContextCompactionSummarizer(config: config, logger: logger, scheduling: nil)
         return ContextCompactionTransformer(
             config: config,
             toolResultFormattingConfiguration: toolResultFormattingConfiguration,
-            logger: logger
+            logger: logger,
+            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, logger: logger) } ?? aux,
+            turnSummarizer: provider?.turnSummarizer
         )
     }
 

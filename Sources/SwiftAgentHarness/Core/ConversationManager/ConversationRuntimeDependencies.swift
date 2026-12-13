@@ -23,6 +23,8 @@ struct ConversationRuntimeDependencies {
     let cacheWarmer: CacheWarmer
     /// Each conversation's pinned tool list for its current prompt series.
     let toolSeriesPins = ToolSeriesPinStore()
+    /// Each conversation's last real request, for cache-sharing internal calls.
+    let cacheSharingBook: CacheSharingRequestBook = .shared
     /// Full PromptConfig snapshot for the session (parsed once at composition root).
     let configurationSet: HarnessConfigurationSet
     let toolPolicy: ToolPolicyConfiguration

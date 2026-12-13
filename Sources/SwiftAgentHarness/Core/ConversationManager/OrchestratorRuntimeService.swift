@@ -436,17 +436,24 @@ public actor OrchestratorRuntimeService {
         let warmer = deps.cacheWarmer
         let domain = deps.persistenceDomain
         let compaction = deps.conversationTransformConfiguration.contextCompaction
+        let book = deps.cacheSharingBook
         return CacheWarmRequestObserver(
             started: { await warmer.noteRealRequestStarted(conversationID: conversationID) },
             completed: { llm, messages, config, response, startedAt in
-                guard await warmer.settings.mode != .off,
-                      let conversation = await domain.modelConversation(id: conversationID) else { return }
                 let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
                 guard let touch = CacheTouch.forRequest(
                     startedAt: startedAt,
                     capabilities: capabilities,
                     reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
                 ) else { return }
+                await book.record(
+                    conversationID: conversationID,
+                    request: CacheWarmCapturedRequest(messages: messages, config: config, llm: llm, model: model),
+                    touch: touch,
+                    promptTokens: CacheWarmer.promptTokens(from: response.metadata)
+                )
+                guard await warmer.settings.mode != .off,
+                      let conversation = await domain.modelConversation(id: conversationID) else { return }
                 let contextLimit = model.maxContextLength ?? compaction.fallbackContextLimitTokens
                 await warmer.noteRealRequestCompleted(
                     conversationID: conversationID,

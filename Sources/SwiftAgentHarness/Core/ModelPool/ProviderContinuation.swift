@@ -157,6 +157,7 @@ struct ContinuationEncodingLLM: LLMProtocol, AdapterAuthProbing {
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
         guard let adapter = base as? any ContinuationEncodingAdapter,
               !ModelInvocationTaskContext.isCacheWarm,
+              !ModelInvocationTaskContext.isCacheSharedSideRequest,
               let sessionID = ProviderSessionAffinityWire.sessionID(from: config.additionalParameters) else {
             return try await base.send(messages, config: config)
         }
