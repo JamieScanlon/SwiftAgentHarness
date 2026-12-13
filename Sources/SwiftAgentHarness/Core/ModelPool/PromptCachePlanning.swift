@@ -158,6 +158,7 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
     let policy: PromptCachePolicy
     let planner: any PromptCachePlanning
     let attemptObserver: (@Sendable (ModelCallAttemptObservation) async -> Void)?
+    var stabilityMonitor: CacheStabilityMonitor? = .shared
 
     var currentState: LLMRuntimeState { base.currentState }
     var stateUpdates: AsyncStream<LLMRuntimeState> { base.stateUpdates }
@@ -187,16 +188,18 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
             referenceInstant: ContextCacheTTLPruning.deterministicReferenceInstant(from: messages),
             messages: messages
         )
-        let response = try await ModelInvocationTaskContext.$promptCacheExpectsRead.withValue(expectsRead) {
-            try await base.send(messages, config: configured)
+        // Telemetry reads the prediction from the task-local, so it runs inside the same scope as the request.
+        return try await ModelInvocationTaskContext.$promptCacheExpectsRead.withValue(expectsRead) {
+            let response = try await base.send(messages, config: configured)
+            await emitPromptCacheTelemetry(
+                plan: plan,
+                messages: messages,
+                config: configured,
+                response: response,
+                transportKnobApplied: transportKnobApplied(plan: plan)
+            )
+            return response
         }
-        await emitPromptCacheTelemetry(
-            plan: plan,
-            messages: messages,
-            response: response,
-            transportKnobApplied: transportKnobApplied(plan: plan)
-        )
-        return response
     }
 
     func generateImage(_ config: ImageGenerationRequestConfig) async throws -> ImageGenerationResponse {
@@ -233,6 +236,7 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
                                 await emitPromptCacheTelemetry(
                                     plan: plan,
                                     messages: messages,
+                                    config: configured,
                                     response: final,
                                     transportKnobApplied: transportKnobApplied(plan: plan)
                                 )
@@ -267,10 +271,14 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
         if !plan.breakpoints.isEmpty {
             object[PromptCacheKnobKey.breakpoints] = .array(
                 plan.breakpoints.map { candidate in
-                    .object([
+                    var entry: [String: JSON] = [
                         "kind": .string(candidate.kind.rawValue),
                         "estimatedPrefixTokens": .integer(candidate.estimatedPrefixTokens),
-                    ])
+                    ]
+                    if let messageID = candidate.messageID {
+                        entry["messageID"] = .string(messageID.uuidString)
+                    }
+                    return .object(entry)
                 }
             )
         }
@@ -321,11 +329,25 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
     private func emitPromptCacheTelemetry(
         plan: PromptCachePlan,
         messages: [Message],
+        config: LLMRequestConfig,
         response: LLMResponse,
         transportKnobApplied: Bool
     ) async {
-        guard let attemptObserver else { return }
         let reported = CanonicalUsageExtraction.from(metadata: response.metadata)
+        let fingerprint = CacheRequestFingerprint.make(messages: messages, config: config, binding: binding)
+        if let stabilityMonitor, let sessionKey = CacheStabilityMonitor.sessionKey(config: config) {
+            await stabilityMonitor.record(
+                sessionKey: sessionKey,
+                fingerprint: fingerprint,
+                unexpectedWrite: unexpectedCacheWrite(
+                    plan: plan,
+                    cacheReadTokens: reported?.cacheReadTokens,
+                    cacheWriteTokens: reported?.cacheWriteTokens,
+                    valuesAreProviderReported: reported?.cacheReadTokens != nil || reported?.cacheWriteTokens != nil
+                )
+            )
+        }
+        guard let attemptObserver else { return }
         let valuesAreProviderReported = CanonicalUsageExtraction.valuesAreProviderReported(from: response.metadata)
             || reported?.cacheReadTokens != nil
             || reported?.cacheWriteTokens != nil
@@ -383,7 +405,9 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
                 promptCacheEstimatedCacheWriteTokens: cacheWriteTokens,
                 promptCacheEstimatedSavingsUSD: estimatedSavingsUSD,
                 promptCacheValuesAreProviderReported: valuesAreProviderReported,
-                promptCacheUnexpectedCacheWrite: unexpectedWrite ? true : nil
+                promptCacheUnexpectedCacheWrite: unexpectedWrite ? true : nil,
+                promptCacheWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)?.rawValue,
+                promptCacheKeySent: fingerprint.keySent
             )
         )
     }

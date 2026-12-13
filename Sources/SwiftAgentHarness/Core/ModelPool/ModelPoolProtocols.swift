@@ -190,6 +190,10 @@ public struct ModelCallAttemptObservation: Sendable, Equatable {
     public var promptCacheEstimatedSavingsUSD: Double?
     public var promptCacheValuesAreProviderReported: Bool?
     public var promptCacheUnexpectedCacheWrite: Bool?
+    /// The cache-write tier the provider reported (`short` / `long`).
+    public var promptCacheWriteTier: String?
+    /// Whether the request carried the provider session's cache key or affinity header.
+    public var promptCacheKeySent: Bool?
     public var latencyMs: Double?
     public var authProfileCredentialID: String?
     public var observedAt: Date
@@ -214,6 +218,8 @@ public struct ModelCallAttemptObservation: Sendable, Equatable {
         promptCacheEstimatedSavingsUSD: Double? = nil,
         promptCacheValuesAreProviderReported: Bool? = nil,
         promptCacheUnexpectedCacheWrite: Bool? = nil,
+        promptCacheWriteTier: String? = nil,
+        promptCacheKeySent: Bool? = nil,
         latencyMs: Double? = nil,
         authProfileCredentialID: String? = nil,
         observedAt: Date = Date()
@@ -237,6 +243,8 @@ public struct ModelCallAttemptObservation: Sendable, Equatable {
         self.promptCacheEstimatedSavingsUSD = promptCacheEstimatedSavingsUSD
         self.promptCacheValuesAreProviderReported = promptCacheValuesAreProviderReported
         self.promptCacheUnexpectedCacheWrite = promptCacheUnexpectedCacheWrite
+        self.promptCacheWriteTier = promptCacheWriteTier
+        self.promptCacheKeySent = promptCacheKeySent
         self.latencyMs = latencyMs
         self.authProfileCredentialID = authProfileCredentialID
         self.observedAt = observedAt

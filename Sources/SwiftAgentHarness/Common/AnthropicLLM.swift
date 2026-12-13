@@ -417,7 +417,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             if let native, config.availableTools.contains(where: { nativeNames.contains($0.name) }) {
                 tools.append(native.declaration)
             }
-            body["tools"] = tools
+            body["tools"] = AnthropicPromptCacheWire.markingToolSchemasEnd(tools, additionalParameters: config.additionalParameters)
             let policy = ToolChoiceTranslation.effectivePolicy(
                 config: config,
                 features: requestFeatures,
@@ -455,7 +455,17 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         var nativeCallIDs: Set<String> = []
         var encoded: [[String: Any]] = []
         encoded.reserveCapacity(messages.count)
+        let breakpointIDs = AnthropicPromptCacheWire.conversationBreakpointMessageIDs(from: config.additionalParameters)
         for message in messages {
+            let countBefore = encoded.count
+            defer {
+                if breakpointIDs.contains(message.id), encoded.count > countBefore {
+                    encoded[encoded.count - 1] = AnthropicPromptCacheWire.markingLastBlock(
+                        of: encoded[encoded.count - 1],
+                        additionalParameters: config.additionalParameters
+                    )
+                }
+            }
             switch message.role {
             case .user:
                 encoded.append(try encodeUserMessage(message, dispositions: dispositions, config: config))

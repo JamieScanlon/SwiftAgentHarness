@@ -276,6 +276,8 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
         public var promptCacheEstimatedSavingsUSD: Double?
         public var promptCacheValuesAreProviderReported: Bool?
         public var promptCacheUnexpectedCacheWrite: Bool?
+        public var promptCacheWriteTier: String?
+        public var promptCacheKeySent: Bool?
         public var errorClass: String?
         public var errorCode: String?
         public var latencyMs: Double?
@@ -298,6 +300,8 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             promptCacheEstimatedSavingsUSD: Double? = nil,
             promptCacheValuesAreProviderReported: Bool? = nil,
             promptCacheUnexpectedCacheWrite: Bool? = nil,
+            promptCacheWriteTier: String? = nil,
+            promptCacheKeySent: Bool? = nil,
             errorClass: String? = nil,
             errorCode: String? = nil,
             latencyMs: Double? = nil
@@ -319,6 +323,8 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             self.promptCacheEstimatedSavingsUSD = promptCacheEstimatedSavingsUSD
             self.promptCacheValuesAreProviderReported = promptCacheValuesAreProviderReported
             self.promptCacheUnexpectedCacheWrite = promptCacheUnexpectedCacheWrite
+            self.promptCacheWriteTier = promptCacheWriteTier
+            self.promptCacheKeySent = promptCacheKeySent
             self.errorClass = errorClass
             self.errorCode = errorCode
             self.latencyMs = latencyMs

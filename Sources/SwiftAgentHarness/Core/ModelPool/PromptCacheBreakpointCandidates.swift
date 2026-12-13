@@ -43,56 +43,64 @@ enum PromptCacheBreakpointCandidates {
             )
         }
 
-        if let rolling = rollingConversationCandidate(
+        candidates.append(contentsOf: conversationCandidates(
             messages: messages,
-            injectedPrefixTokens: injectedPrefixTokens,
             stableSystemTokens: stableSystemTokens,
-            toolTokens: toolTokens
-        ) {
-            candidates.append(rolling)
-        }
+            toolTokens: toolTokens,
+            stablePrefixIndex: candidates.first(where: { $0.kind == .stableSystemPrefixEnd })?.inclusiveMessageIndex
+        ))
 
         return candidates
     }
 
-    private static func rollingConversationCandidate(
+    static let rollingConversationMinimumBodyTokens = 2048
+
+    /// The rolling breakpoint at the tail, so each iteration re-reads the body and writes only the delta, and the
+    /// previous request's tail (the last message before the latest assistant reply), kept reachable.
+    private static func conversationCandidates(
         messages: [Message],
-        injectedPrefixTokens: Int,
         stableSystemTokens: Int,
-        toolTokens: Int
-    ) -> PromptCacheBreakpointCandidate? {
+        toolTokens: Int,
+        stablePrefixIndex: Int?
+    ) -> [PromptCacheBreakpointCandidate] {
         let baseTokens = stableSystemTokens + toolTokens
-        var accumulated = 0
-        var inclusiveIndex: Int?
-        var nonInjectedTurns = 0
-
-        for index in messages.indices.reversed() {
+        let conversational = messages.indices.filter { index in
             let message = messages[index]
-            if HarnessInjectedMessageMetadata.isHarnessInjected(message) {
-                continue
-            }
-            if message.role == .assistant || message.role == .user || message.role == .tool {
-                nonInjectedTurns += 1
-            }
-            accumulated += tokenEstimate(for: message.content)
-            inclusiveIndex = index
-            if accumulated >= defaultRollingWindowTokens {
-                break
-            }
+            guard !HarnessInjectedMessageMetadata.isHarnessInjected(message) else { return false }
+            return message.role == .assistant || message.role == .user || message.role == .tool
         }
-
-        guard let inclusiveIndex, nonInjectedTurns > 1 else { return nil }
-        let conversationBodyTokens = messages[inclusiveIndex...]
-            .filter { !HarnessInjectedMessageMetadata.isHarnessInjected($0) }
-            .reduce(0) { $0 + tokenEstimate(for: $1.content) }
-        guard conversationBodyTokens >= 2048 else { return nil }
-
-        return PromptCacheBreakpointCandidate(
-            kind: .rollingConversation,
-            estimatedPrefixTokens: baseTokens + conversationBodyTokens,
-            inclusiveMessageIndex: inclusiveIndex,
-            stableSystemPrefixCharacters: nil
-        )
+        guard conversational.count > 1, let tail = conversational.last else { return [] }
+        var bodyTokensThrough: [Int: Int] = [:]
+        var running = 0
+        for index in conversational {
+            running += tokenEstimate(for: messages[index].content)
+            bodyTokensThrough[index] = running
+        }
+        let tailBody = bodyTokensThrough[tail] ?? 0
+        guard tailBody >= rollingConversationMinimumBodyTokens else { return [] }
+        var result = [
+            PromptCacheBreakpointCandidate(
+                kind: .rollingConversation,
+                estimatedPrefixTokens: baseTokens + tailBody,
+                inclusiveMessageIndex: tail,
+                messageID: messages[tail].id
+            ),
+        ]
+        if let latestReply = conversational.last(where: { messages[$0].role == .assistant }),
+           let previous = conversational.last(where: { $0 < latestReply }),
+           previous > (stablePrefixIndex ?? -1),
+           let previousBody = bodyTokensThrough[previous],
+           previousBody >= rollingConversationMinimumBodyTokens {
+            result.append(
+                PromptCacheBreakpointCandidate(
+                    kind: .previousConversation,
+                    estimatedPrefixTokens: baseTokens + previousBody,
+                    inclusiveMessageIndex: previous,
+                    messageID: messages[previous].id
+                )
+            )
+        }
+        return result
     }
 
     private static func harnessInjectedPrefixTokenEstimate(messages: [Message]) -> Int {
