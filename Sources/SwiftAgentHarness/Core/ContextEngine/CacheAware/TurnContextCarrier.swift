@@ -39,7 +39,7 @@ enum TurnContextCarrier {
 /// How a binding receives harness notes that sit inside the history (turn carriers and context updates).
 enum InHistoryNoteEncoding {
     static func isInHistoryNote(_ message: Message) -> Bool {
-        TurnContextCarrier.isCarrier(message) || ContextUpdateMessage.isUpdate(message)
+        TurnContextCarrier.isCarrier(message) || ContextUpdateMessage.isUpdate(message) || EffortMarkers.isMarker(message)
     }
 
     /// Native bindings keep the note as a later system message. Otherwise a carrier becomes a user-role note at the

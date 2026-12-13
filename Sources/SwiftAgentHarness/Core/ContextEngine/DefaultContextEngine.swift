@@ -169,8 +169,14 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
         }
         let series = result.projectionArtifact?.systemPromptAssembly?.promptSeries
         let seriesMessages = [series?.newPin, series?.update].compactMap { $0 }
-        var outgoing = tier2Result.messages.filter { !PromptSeriesPinMessage.isPin($0) }
+        var outgoing = tier2Result.messages
         if let update = series?.update { outgoing.append(update) }
+        if let seriesPolicy = request.projectionPolicy?.systemPromptAssemblyPolicy?.promptSeries,
+           seriesPolicy.effortEncoding == .marker, let effort = seriesPolicy.effort {
+            if let pin = series?.newPin { outgoing.append(pin) }
+            outgoing = EffortMarkers.apply(to: outgoing, current: effort)
+        }
+        outgoing.removeAll(where: PromptSeriesPinMessage.isPin)
         var assembled = ContextEngineAssembleResult(
             messages: outgoing,
             transformOutput: result.transformOutput,
@@ -1388,10 +1394,15 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
                 modelKey: seriesPolicy.modelKey,
                 toolSurface: seriesPolicy.toolSurface,
                 refreshGeneration: seriesPolicy.refreshGeneration,
-                encoding: seriesPolicy.encoding
+                encoding: seriesPolicy.encoding,
+                effort: seriesPolicy.effort,
+                effortEncoding: seriesPolicy.effortEncoding
             )
             if let rebuild = outcome.rebuild {
                 logger?.info("[PromptSeries] rebuild point=\(rebuild.rawValue) conversation=\(conversation.id)")
+            }
+            if outcome.effortChangeBreaksCache {
+                logger?.warning("[PromptSeries] effort changed to \(seriesPolicy.effort ?? "-") on a binding without effort markers; this request rewrites the cache conversation=\(conversation.id)")
             }
             assembledSystemPromptText = outcome.promptText
             promptSeries = outcome

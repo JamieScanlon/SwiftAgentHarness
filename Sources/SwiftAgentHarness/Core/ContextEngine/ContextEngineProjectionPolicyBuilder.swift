@@ -94,7 +94,14 @@ enum ContextEngineProjectionPolicyBuilder {
                 conversation: conversation,
                 binding: cacheBinding,
                 codeModeActive: CodeModeActivation.isActive(deps.agentHarness.codeMode, modelName: conversation.model.modelName, suitability: codeModeSuitability),
-                configuration: deps.configurationSet.promptAssembly
+                configuration: deps.configurationSet.promptAssembly,
+                effort: EffortMarkers.label(for: ThinkingConfigResolver.resolve(
+                    settingsDefault: deps.thinkingPolicyConfiguration.defaultThinkingConfig,
+                    modeThinkingConfig: resolvedProfile.model.thinkingConfig,
+                    conversationThinkingConfig: conversation.routingPrefs?.modelOptions?.thinkingConfig,
+                    thinkingBudgets: deps.thinkingPolicyConfiguration.thinkingBudgets,
+                    callContext: .foreground
+                ))
             )
         )
         let compactionCfg = deps.conversationTransformConfiguration.contextCompaction
@@ -163,7 +170,8 @@ enum ContextEngineProjectionPolicyBuilder {
         conversation: ModelConversation,
         binding: ProviderBinding,
         codeModeActive: Bool,
-        configuration: PromptAssemblyConfiguration
+        configuration: PromptAssemblyConfiguration,
+        effort: String? = nil
     ) -> PromptSeriesPolicy? {
         guard configuration.pinnedPromptSeries else { return nil }
         let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
@@ -173,7 +181,9 @@ enum ContextEngineProjectionPolicyBuilder {
             encoding: capabilities.inHistoryUpdates.prompt,
             modelKey: PromptSeries.modelKey(for: conversation.model),
             toolSurface: toolSurface,
-            refreshGeneration: PromptSeriesPolicy.refreshGeneration(from: conversation.metadata)
+            refreshGeneration: PromptSeriesPolicy.refreshGeneration(from: conversation.metadata),
+            effort: effort,
+            effortEncoding: capabilities.inHistoryUpdates.effort
         )
     }
 }

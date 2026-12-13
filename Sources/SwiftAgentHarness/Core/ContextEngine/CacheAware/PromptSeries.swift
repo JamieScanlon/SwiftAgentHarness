@@ -155,6 +155,9 @@ struct PromptSeriesPolicy: Sendable, Equatable {
     var modelKey: String
     var toolSurface: String
     var refreshGeneration: Int
+    /// The effort level the next reply is generated at.
+    var effort: String? = nil
+    var effortEncoding: ProviderEffortUpdateEncoding = .breaksCache
 
     /// Metadata key holding the operator's refresh counter; bumping it is a rebuild point.
     static let refreshGenerationMetadataKey = "promptSeriesRefreshGeneration"
@@ -200,6 +203,8 @@ struct PromptSeriesOutcome: Sendable {
     /// An update to store at the end of the history.
     var update: Message?
     var rebuild: PromptSeriesRebuildPoint?
+    /// The effort moved on a binding that can't express it in history: this request pays a full cache write.
+    var effortChangeBreaksCache = false
 }
 
 enum PromptSeriesPlanner {
@@ -214,6 +219,8 @@ enum PromptSeriesPlanner {
         toolSurface: String,
         refreshGeneration: Int,
         encoding: ProviderPromptUpdateEncoding,
+        effort: String? = nil,
+        effortEncoding: ProviderEffortUpdateEncoding = .breaksCache,
         now: Date = Date()
     ) -> PromptSeriesOutcome {
         let latest = PromptSeries.latestPin(in: history)
@@ -233,17 +240,24 @@ enum PromptSeriesPlanner {
                 refreshGeneration: refreshGeneration,
                 reason: reason,
                 tools: nil,
-                effort: nil
+                effort: effort
             )
             return PromptSeriesOutcome(promptText: freshText, newPin: PromptSeriesPinMessage.message(pin, at: now), update: nil, rebuild: reason)
         }
         guard let latest, let state = PromptSeries.currentState(history) else {
             return PromptSeriesOutcome(promptText: freshText, newPin: nil, update: nil, rebuild: nil)
         }
-        guard encoding != .collapse,
-              let update = PromptSeries.diff(current: state, freshSections: freshSections, freshOrder: freshOrder) else {
-            return PromptSeriesOutcome(promptText: latest.pin.text, newPin: nil, update: nil, rebuild: nil)
-        }
-        return PromptSeriesOutcome(promptText: latest.pin.text, newPin: nil, update: ContextUpdateMessage.message(update, at: now), rebuild: nil)
+        var update = encoding == .collapse
+            ? ContextUpdate()
+            : (PromptSeries.diff(current: state, freshSections: freshSections, freshOrder: freshOrder) ?? ContextUpdate())
+        let effortChanged = effort != nil && effort != state.effort
+        if effortChanged { update.effort = effort }
+        return PromptSeriesOutcome(
+            promptText: latest.pin.text,
+            newPin: nil,
+            update: update.isEmpty ? nil : ContextUpdateMessage.message(update, at: now),
+            rebuild: nil,
+            effortChangeBreaksCache: effortChanged && state.effort != nil && effortEncoding == .breaksCache
+        )
     }
 }

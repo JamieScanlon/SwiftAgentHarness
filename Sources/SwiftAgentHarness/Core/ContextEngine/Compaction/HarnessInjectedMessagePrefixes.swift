@@ -10,6 +10,8 @@ enum HarnessInjectedMessagePrefixes {
     static let skillShortlist = "[Skill Shortlist]"
     static let turnContext = "<turn-context>"
     static let contextUpdate = "<context-update>"
+    static let effortMarker = "<effort-marker"
+    static let promptSeriesPin = "<prompt-series-pin>"
 
     static let coveragePrefixes: [String] = [
         memoryContext,
@@ -19,6 +21,8 @@ enum HarnessInjectedMessagePrefixes {
         skillShortlist,
         turnContext,
         contextUpdate,
+        effortMarker,
+        promptSeriesPin,
     ]
 }
 
