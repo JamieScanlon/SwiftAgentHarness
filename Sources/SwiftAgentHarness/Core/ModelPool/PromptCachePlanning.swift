@@ -407,7 +407,8 @@ struct PromptCachePlanningLLM: LLMProtocol, AdapterAuthProbing {
                 promptCacheValuesAreProviderReported: valuesAreProviderReported,
                 promptCacheUnexpectedCacheWrite: unexpectedWrite ? true : nil,
                 promptCacheWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)?.rawValue,
-                promptCacheKeySent: fingerprint.keySent
+                promptCacheKeySent: fingerprint.keySent,
+                usageKind: ModelInvocationTaskContext.isCacheWarm ? CacheWarmUsage.usageKind : nil
             )
         )
     }

@@ -19,6 +19,8 @@ struct ConversationRuntimeDependencies {
     let callScheduler: any ModelCallScheduling
     let invocationCoordinator: any ModelInvocationLifecycleTracking
     let runtimeLaneCoordinator: RuntimeLaneCoordinator
+    /// Keeps idle cache entries alive between requests; off unless the operator turns it on.
+    let cacheWarmer: CacheWarmer
     /// Full PromptConfig snapshot for the session (parsed once at composition root).
     let configurationSet: HarnessConfigurationSet
     let toolPolicy: ToolPolicyConfiguration
@@ -67,6 +69,7 @@ struct ConversationRuntimeDependencies {
         callScheduler: any ModelCallScheduling,
         invocationCoordinator: any ModelInvocationLifecycleTracking,
         runtimeLaneCoordinator: RuntimeLaneCoordinator,
+        cacheWarmer: CacheWarmer = CacheWarmer(),
         configurationSet: HarnessConfigurationSet = .lockedDownBaseline,
         toolPolicy: ToolPolicyConfiguration,
         trustPolicyConfiguration: TrustPolicyConfiguration,
@@ -99,6 +102,7 @@ struct ConversationRuntimeDependencies {
         self.callScheduler = callScheduler
         self.invocationCoordinator = invocationCoordinator
         self.runtimeLaneCoordinator = runtimeLaneCoordinator
+        self.cacheWarmer = cacheWarmer
         self.configurationSet = configurationSet
         self.toolPolicy = toolPolicy
         self.trustPolicyConfiguration = trustPolicyConfiguration

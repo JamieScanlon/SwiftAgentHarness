@@ -39,6 +39,8 @@ extension HarnessRuntimeSession {
         await persistenceDomain.replaceConversationInRegistry(c)
     }
 
+    internal var testing_cacheWarmer: CacheWarmer { runtimeDependencies.cacheWarmer }
+
     /// Test-only: drop the provider session identity, as a row persisted before the field existed would hydrate.
     internal func testing_clearProviderSessionID(conversationID: UUID) async {
         guard var c = await persistenceDomain.modelConversation(id: conversationID) else { return }

@@ -278,6 +278,8 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
         public var promptCacheUnexpectedCacheWrite: Bool?
         public var promptCacheWriteTier: String?
         public var promptCacheKeySent: Bool?
+        /// `cache_warm` for a cache-warming refresh; nil for an ordinary request.
+        public var usageKind: String?
         public var errorClass: String?
         public var errorCode: String?
         public var latencyMs: Double?
@@ -302,6 +304,7 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             promptCacheUnexpectedCacheWrite: Bool? = nil,
             promptCacheWriteTier: String? = nil,
             promptCacheKeySent: Bool? = nil,
+            usageKind: String? = nil,
             errorClass: String? = nil,
             errorCode: String? = nil,
             latencyMs: Double? = nil
@@ -325,6 +328,7 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             self.promptCacheUnexpectedCacheWrite = promptCacheUnexpectedCacheWrite
             self.promptCacheWriteTier = promptCacheWriteTier
             self.promptCacheKeySent = promptCacheKeySent
+            self.usageKind = usageKind
             self.errorClass = errorClass
             self.errorCode = errorCode
             self.latencyMs = latencyMs

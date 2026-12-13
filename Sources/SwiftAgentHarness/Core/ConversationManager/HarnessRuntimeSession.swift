@@ -849,6 +849,28 @@ public actor HarnessRuntimeSession {
         await memoryService.drainPendingWork(timeoutMs: timeoutMs)
     }
 
+    /// Sets the operator's cache-warming mode. A refresh repeats a conversation's last request at one output token
+    /// shortly before its cache entry expires, when the expected saving clears the settings' threshold.
+    ///
+    /// - Parameter decide: An extension hook that may veto a refresh (`false`), allow it (`true`), or defer to the
+    ///   policy (`nil`).
+    public func configureCacheWarming(
+        _ settings: CacheWarmingSettings,
+        decide: (@Sendable (CacheWarmDecisionContext) async -> Bool?)? = nil
+    ) async {
+        await runtimeDependencies.cacheWarmer.install(environment: cacheWarmerEnvironment())
+        await runtimeDependencies.cacheWarmer.configure(settings: settings, decisionOverride: decide)
+    }
+
+    func cacheWarmerEnvironment() -> CacheWarmerEnvironment {
+        let domain = runtimeDependencies.persistenceDomain
+        return OrchestratorRuntimeService.cacheWarmerEnvironment(
+            domain: domain,
+            recordTouch: { conversationID, touch in _ = await domain.recordCacheTouch(conversationID: conversationID, touch: touch) },
+            logger: runtimeDependencies.logger
+        )
+    }
+
     /// Turns computer use on: conversations gain a `delegate_computer_use` tool that runs the computer-use
     /// specialist against the configuration's display targets. Installing again replaces the configuration.
     public nonisolated func installComputerUse(_ configuration: ComputerUseConfiguration) {

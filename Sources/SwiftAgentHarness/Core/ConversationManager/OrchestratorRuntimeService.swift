@@ -432,6 +432,62 @@ public actor OrchestratorRuntimeService {
         await selection.recordCacheTouch(conversationID: conversationID, touch: touch)
     }
 
+    func cacheWarmObserver(conversationID: UUID, model: Model) -> CacheWarmRequestObserver {
+        let warmer = deps.cacheWarmer
+        let domain = deps.persistenceDomain
+        let compaction = deps.conversationTransformConfiguration.contextCompaction
+        return CacheWarmRequestObserver(
+            started: { await warmer.noteRealRequestStarted(conversationID: conversationID) },
+            completed: { llm, messages, config, response, startedAt in
+                guard await warmer.settings.mode != .off,
+                      let conversation = await domain.modelConversation(id: conversationID) else { return }
+                let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
+                guard let touch = CacheTouch.forRequest(
+                    startedAt: startedAt,
+                    capabilities: capabilities,
+                    reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
+                ) else { return }
+                let contextLimit = model.maxContextLength ?? compaction.fallbackContextLimitTokens
+                await warmer.noteRealRequestCompleted(
+                    conversationID: conversationID,
+                    request: CacheWarmCapturedRequest(
+                        messages: messages,
+                        config: config,
+                        llm: llm,
+                        model: model,
+                        projectionToken: CacheWarmProjectionToken.make(conversation)
+                    ),
+                    touch: touch,
+                    capabilities: capabilities,
+                    promptTokens: CacheWarmer.promptTokens(from: response.metadata),
+                    compactionThresholdTokens: ContextCompactionPolicy.proactiveThresholdTokens(modelContextLimitTokens: contextLimit, config: compaction),
+                    interactive: conversation.origin == .user && conversation.parentConversationID == nil,
+                    window: CacheWarmer.window(after: response)
+                )
+            }
+        )
+    }
+
+    /// The warmer's hooks into persistence; the series it starts outlive any single turn.
+    static func cacheWarmerEnvironment(
+        domain: ConversationPersistenceDomain,
+        recordTouch: @escaping @Sendable (UUID, CacheTouch) async -> Void,
+        logger: Logger?
+    ) -> CacheWarmerEnvironment {
+        CacheWarmerEnvironment(
+            isStillCurrent: { conversationID, request in
+                guard let conversation = await domain.modelConversation(id: conversationID) else { return false }
+                return CacheWarmProjectionToken.make(conversation) == request.projectionToken
+            },
+            recordTouch: recordTouch,
+            recordUsage: { usage in
+                logger?.info("[CacheWarmer] \(CacheWarmUsage.usageKind) conversation=\(usage.conversationID) window=\(usage.window.rawValue) read=\(usage.readTokens ?? 0) write=\(usage.writeTokens ?? 0) costUSD=\(usage.costUSD ?? 0)")
+            },
+            now: { Date() },
+            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) }
+        )
+    }
+
     static func cacheBinding(for model: Model) -> ProviderBinding {
         ProviderBinding(
             providerId: model.modelProtocol.rawValue,
@@ -1437,7 +1493,11 @@ public actor OrchestratorRuntimeService {
                 coordinator: deps.invocationCoordinator
             )
         }
-        let trackedLLM = ContextTrackingLLM(baseLLM: baseRuntimeLLM, onCompleteResponse: contextSnapshotSink)
+        let trackedLLM = ContextTrackingLLM(
+            baseLLM: baseRuntimeLLM,
+            cacheWarmObserver: activeConversationID.map { cacheWarmObserver(conversationID: $0, model: effectivePrimaryModel) },
+            onCompleteResponse: contextSnapshotSink
+        )
         let llm = QueuedLLM(baseLLM: StatefulLLM(baseLLM: trackedLLM))
         let mcpManager = await installedStartup.mcpManagerForOrchestration()
         let a2aManager = await installedStartup.a2aManagerForOrchestration()
