@@ -299,6 +299,12 @@ public actor SecretsService {
         return value
     }
 
+    /// Resolves a config reference from a fresh read of the store, registering the value with the redactor first.
+    func resolveReference(_ ref: SecretRef, owner: SecretOwnerScope) async throws -> SecretBytes {
+        let snapshot = try await store.snapshot(scope: owner, names: [ref.id])
+        return try await resolve(ref.id, in: snapshot, capability: .credentialResolver)
+    }
+
     func registerFilledField(_ value: SecretBytes, name: String, owner: SecretOwnerScope) async {
         await redactor.register(value, name: name, owner: owner)
     }

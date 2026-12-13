@@ -114,6 +114,7 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func resetConversationsFromCatalog(availableModels: [Model]) async throws {
+        await deps.activateAuthSecretReferences()
         if SessionPersistenceConfiguration.transcriptVerifyOnStartup,
            let root = SessionPersistenceConfiguration.sessionStoreRoot {
             let report = try SessionTranscriptIntegrityScanner.runTranscriptIntegrityMaintenance(

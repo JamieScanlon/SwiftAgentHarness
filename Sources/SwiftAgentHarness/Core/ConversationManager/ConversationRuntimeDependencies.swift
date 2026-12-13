@@ -110,7 +110,7 @@ struct ConversationRuntimeDependencies {
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime
         self.modeRegistry = modeRegistry
-        self.llmFactory = llmFactory
+        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         self.modelCompletionSettlementSink = modelCompletionSettlementSink
         self.callScheduler = callScheduler
         self.invocationCoordinator = invocationCoordinator
@@ -137,5 +137,27 @@ struct ConversationRuntimeDependencies {
         self.inputAdmission = inputAdmission
         self.restartRecovery = restartRecovery
         self.logger = logger
+    }
+}
+
+extension ConversationRuntimeDependencies {
+    /// The standard factory's auth store gets a snapshot of its own unless a host gave it one.
+    static func attachingAuthSecretSnapshot(to factory: any ModelLLMFactoring) -> any ModelLLMFactoring {
+        guard var standard = factory as? StandardModelLLMFactory, standard.authProfileStore.secretSnapshot == nil else { return factory }
+        standard.authProfileStore.secretSnapshot = AuthSecretSnapshot()
+        return standard
+    }
+
+    /// Resolves the auth profiles' secret references into their snapshot. Unresolved ones are logged by name and
+    /// their profiles aren't offered, so the failure is visible now instead of mid-turn.
+    func activateAuthSecretReferences() async {
+        guard let standard = llmFactory as? StandardModelLLMFactory, let snapshot = standard.authProfileStore.secretSnapshot else { return }
+        let refs = standard.authProfileStore.secretReferences()
+        guard !refs.isEmpty else { return }
+        let secrets = self.secrets
+        await snapshot.activate(refs) { ref in try await secrets.resolveReference(ref, owner: .local) }
+        for (ref, reason) in snapshot.unresolvedReferences.sorted(by: { $0.key.id < $1.key.id }) {
+            logger?.warning("auth_profile_secret_unresolved", metadata: ["secret": .string(ref.id), "reason": .string(reason)])
+        }
     }
 }
