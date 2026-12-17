@@ -10,10 +10,11 @@
 
 ## Status
 
-Delivered in SwiftAgentKit 0.27.0 and in use here at commit `ab0b9bba4f470158361730e7b4871eeca439eca8` (no tag yet).
-The twelve items came with `b171615`, the follow-ups below with `ab0b9bb`. "Live" means tests in this repository ran it
+Delivered in SwiftAgentKit 0.27.0 (`6ea2106`), which this repository requires. The twelve items came with `b171615`,
+the follow-ups below with `ab0b9bb`. The release has the same MCP code as `ab0b9bb`; the two open follow-ups below are
+not in it. "Live" means tests in this repository ran it
 against a stdio process or a localhost HTTP server (`MCPLiveConnectionTests`). "Kit" means SwiftAgentKit's own tests
-cover it, which we ran at that commit: 288 passed. Nothing was run against a third-party MCP server.
+cover it, which we ran at `ab0b9bb`: 288 passed. Nothing was run against a third-party MCP server.
 
 | Item | Verified | Notes |
 |---|---|---|

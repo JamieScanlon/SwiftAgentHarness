@@ -59,8 +59,7 @@ have been removed.
 
 ## B. MCP client
 
-The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27
-(`ab0b9bb`). `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
+The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27.0. `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
 orchestrator no longer dispatches MCP tools itself. `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md` says how each requested
 change was verified and what is still open there.
 
