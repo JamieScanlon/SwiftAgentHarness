@@ -37,6 +37,9 @@ public struct RequesterCapture: Codable, Sendable, Equatable {
     public var ownerVerdict: Bool?
     /// The admission origin class, kept so a re-checked capture keeps its steering and listing class.
     public var origin: InputOrigin
+    /// The automation whose run this is: set for the run its trigger opened and for the sub-agent runs it spawns.
+    /// Standing grants key on it, so only the harness writes it.
+    public var automation: AutomationReference?
 
     public init(
         principal: String,
@@ -44,7 +47,8 @@ public struct RequesterCapture: Codable, Sendable, Equatable {
         originSurface: String,
         authSource: InputAuthSource,
         ownerVerdict: Bool?,
-        origin: InputOrigin
+        origin: InputOrigin,
+        automation: AutomationReference? = nil
     ) {
         self.principal = principal
         self.trustLevel = trustLevel
@@ -52,6 +56,7 @@ public struct RequesterCapture: Codable, Sendable, Equatable {
         self.authSource = authSource
         self.ownerVerdict = ownerVerdict
         self.origin = origin
+        self.automation = automation
     }
 
     /// Captures a submitter. A submitter that names no grant is the embedded host's own caller.
@@ -62,7 +67,8 @@ public struct RequesterCapture: Codable, Sendable, Equatable {
             originSurface: Self.originSurface(origin: submitter.origin, surface: originSurface, authSource: submitter.authSource),
             authSource: submitter.authSource ?? .embeddedHost,
             ownerVerdict: submitter.senderIsOwner,
-            origin: submitter.origin
+            origin: submitter.origin,
+            automation: submitter.automation
         )
     }
 
@@ -77,7 +83,8 @@ public struct RequesterCapture: Codable, Sendable, Equatable {
             inputTrustRaw: trustLevel,
             senderIsOwner: verdict,
             origin: origin,
-            authSource: authSource
+            authSource: authSource,
+            automation: automation
         )
     }
 

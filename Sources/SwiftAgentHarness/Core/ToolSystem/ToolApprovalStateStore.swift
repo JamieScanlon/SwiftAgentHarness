@@ -22,8 +22,8 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
     let reason: String?
     let kind: ToolApprovalResolutionKind
     let decision: ApprovalDecision?
-    /// The person who answered, when the surface identified them.
-    let decidedBy: String?
+    /// The person who answered, when the surface authenticated them.
+    let decidedBy: ApprovalDeciderIdentity?
 
     init(
         status: ToolApprovalResolutionStatus,
@@ -32,7 +32,7 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
         reason: String?,
         kind: ToolApprovalResolutionKind,
         decision: ApprovalDecision? = nil,
-        decidedBy: String? = nil
+        decidedBy: ApprovalDeciderIdentity? = nil
     ) {
         self.status = status
         self.decidedAt = decidedAt
@@ -47,7 +47,7 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
 /// Who settled an approval: every decision records it, so a person's consent is never inferred from an automated one.
 enum ToolApprovalDecider: Sendable, Equatable {
     /// A person answered the card or `/approve`; the identity when the surface gave one.
-    case person(String?)
+    case person(ApprovalDeciderIdentity?)
     case reviewer(receiptID: String?)
     /// The request's declared timeout behavior.
     case timeout
@@ -113,6 +113,16 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
         self.timeoutBehavior = timeoutBehavior
         self.presentation = presentation
     }
+
+    /// Adds what the card should say beyond the ordinary prompt, and drops *allow always* where it isn't offered.
+    mutating func addToCard(context: [String], offersAllowAlways: Bool) {
+        if !context.isEmpty {
+            presentation = (presentation ?? .standard(title: title)).appendingContext(context)
+        }
+        if !offersAllowAlways {
+            presentation = (presentation ?? .standard(title: title)).removingDecision(.allowAlways)
+        }
+    }
 }
 
 struct ToolApprovalTimedOutResolution: Sendable, Equatable {
@@ -126,6 +136,13 @@ struct ToolApprovalTimedOutResolution: Sendable, Equatable {
     let reason: String
     let spec: ToolApprovalContractSpec
     let resolvedAt: Date
+}
+
+/// What an approval raised by an automation's run remembers about it.
+struct PendingApprovalAutomation: Sendable, Equatable {
+    var reference: AutomationReference
+    /// The tool carries the human-only tag, which the call's arguments alone don't show.
+    var isHumanOnly: Bool
 }
 
 private struct ToolApprovalStateKey: Hashable, Sendable {
@@ -161,6 +178,8 @@ actor ToolApprovalStateStore {
     /// The pending call's arguments, so a decision made without them (an API answer by tool name) can still see the
     /// exact operation.
     private var pendingArguments: [ToolApprovalStateKey: JSON] = [:]
+    /// The automation whose run asked, kept so an answer that arrives after the run ended still knows it.
+    private var pendingAutomations: [ToolApprovalStateKey: PendingApprovalAutomation] = [:]
 
     init(coordinator: ApprovalCoordinator = ApprovalCoordinator()) {
         self.coordinator = coordinator
@@ -176,7 +195,7 @@ actor ToolApprovalStateStore {
         reason: String? = nil,
         kind: ToolApprovalResolutionKind = .manual,
         decision: ApprovalDecision? = nil,
-        decidedBy: String? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
         decidedAt: Date = Date()
     ) async {
         let key = ToolApprovalStateKey(
@@ -292,6 +311,7 @@ actor ToolApprovalStateStore {
         keyByID[key.coordinatorID] = nil
         toolCallIDs[key] = nil
         pendingArguments[key] = nil
+        pendingAutomations[key] = nil
         await coordinator.forget(id: key.coordinatorID)
     }
 
@@ -395,6 +415,39 @@ actor ToolApprovalStateStore {
             decision: nil
         )
         return true
+    }
+
+    func noteAutomation(
+        _ automation: PendingApprovalAutomation,
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) {
+        pendingAutomations[
+            ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        ] = automation
+    }
+
+    func recordedAutomation(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) -> PendingApprovalAutomation? {
+        pendingAutomations[
+            ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        ]
+    }
+
+    /// The id the coordinator knows an approval by; a standing grant records it as the approval that was answered.
+    nonisolated func approvalID(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) -> String {
+        ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route).coordinatorID
     }
 
     func recordedArguments(

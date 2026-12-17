@@ -74,6 +74,8 @@ struct ApprovalParkDetail: Codable, Sendable, Equatable {
     var argumentsJSON: String
     var route: ToolApprovalRoute
     var isElevated: Bool
+    /// The tool carries the human-only tag, which the call alone doesn't show.
+    var isHumanOnly: Bool?
 }
 
 /// A stored wait in the catalog. Written right after the `run_parked` entry; removed when the call wakes or the run

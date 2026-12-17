@@ -22,7 +22,7 @@ actor ToolApprovalRuntimeService {
             _ toolCallId: String?,
             _ binding: ToolCallApprovalBinding
         ) async -> Void)?
-    private let stateStore = ToolApprovalStateStore()
+    let stateStore = ToolApprovalStateStore()
     private let permissionRules: any PermissionRuleStore
     private let denialHygiene: any ExecApprovalDenialHygieneHandling
     let standingGrants: StandingGrantLedger
@@ -30,6 +30,7 @@ actor ToolApprovalRuntimeService {
     var automationLookup: (any AutomationDefinitionLookup)?
     /// Installed by the host; without it an automation's owner is assumed reachable.
     var automationApprovalRouter: (any AutomationApprovalRouting)?
+    var automationApprovalAuthority: any AutomationApprovalAuthorityChecking = OwnershipAutomationApprovalAuthority()
     let automationApprovalSlots = AutomationApprovalSingleFlight()
 
     init(
@@ -213,7 +214,7 @@ actor ToolApprovalRuntimeService {
                 decisions.allowAlwaysRules.append(scoped)
             }
         }
-        decisions.standingGrants += await standingGrantCandidates(forConversation: root)
+        decisions.standingGrants += await standingGrantCandidates(conversationID: conversationID, runID: runID)
         decisions.merge(configuration.priorDecisions)
         out.priorDecisions = decisions
         return out
@@ -331,6 +332,13 @@ actor ToolApprovalRuntimeService {
         requestedAt: Date = Date()
     ) async -> Bool {
         let binding = ToolCallApprovalBinding.from(call: call)
+        if await stateStore.recordedAutomation(conversationID: conversationID, runID: runID, binding: binding, route: route) == nil,
+           let automation = await automation(conversationID: conversationID, runID: runID) {
+            await stateStore.noteAutomation(
+                PendingApprovalAutomation(reference: automation.reference, isHumanOnly: false),
+                conversationID: conversationID, runID: runID, binding: binding, route: route
+            )
+        }
         return await stateStore.registerPendingApproval(
             conversationID: conversationID,
             runID: runID,
@@ -382,7 +390,7 @@ actor ToolApprovalRuntimeService {
                     logger: deps.logger
                 ),
                 isHumanOnly: isHumanOnly,
-                automationPrompt: await automation(forConversation: conversationID)?.definition?.prompt
+                automationPrompt: await automation(conversationID: conversationID, runID: runID)?.definition?.prompt
             ),
             canAskPerson: canAskPerson
         )
@@ -555,7 +563,7 @@ actor ToolApprovalRuntimeService {
         reason: String?,
         durable: Bool = false,
         arguments: JSON? = nil,
-        decidedBy: String? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
         expiresAt: Date? = nil
     ) async throws {
         let binding = try await stateStore.resolveBindingForAPI(
@@ -582,6 +590,7 @@ actor ToolApprovalRuntimeService {
                 conversationID: conversationID,
                 runID: runID,
                 binding: binding,
+                route: route,
                 arguments: callArguments,
                 toolCallID: await stateStore.recordedToolCallId(
                     conversationID: conversationID, runID: runID, binding: binding, route: route
@@ -667,7 +676,7 @@ actor ToolApprovalRuntimeService {
         conversationID: UUID,
         call: ToolCallRequest,
         route: ToolApprovalRoute = .user,
-        decidedBy: String? = nil
+        decidedBy: ApprovalDeciderIdentity? = nil
     ) async throws -> Bool {
         if strictTenancy, await ownerAccountID(for: conversationID) == nil {
             throw ToolApprovalOverruleError.ownerRequired
@@ -752,7 +761,7 @@ actor ToolApprovalRuntimeService {
         modelID: UUID? = nil,
         approvalSpec: ToolApprovalContractSpec? = nil,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter? = nil,
-        decidedBy: String? = nil
+        decidedBy: ApprovalDeciderIdentity? = nil
     ) async {
         let toolCallId = await stateStore.recordedToolCallId(
             conversationID: conversationID,

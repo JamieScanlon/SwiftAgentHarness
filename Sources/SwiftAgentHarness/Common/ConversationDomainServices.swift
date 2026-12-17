@@ -205,17 +205,24 @@ protocol ConversationToolModePolicyServicing: Sendable {
         reason: String?,
         durable: Bool,
         arguments: JSON?,
-        decidedBy: String?,
+        decidedBy: ApprovalDeciderIdentity?,
         expiresAt: Date?
     ) async throws
     func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
-    func revokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    func allowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
+    func revokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
     func overruleReviewerDenial(
         conversationID: UUID,
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool
 }
 
@@ -237,17 +244,24 @@ protocol ConversationToolModePolicyOwning: Sendable {
         reason: String?,
         durable: Bool,
         arguments: JSON?,
-        decidedBy: String?,
+        decidedBy: ApprovalDeciderIdentity?,
         expiresAt: Date?
     ) async throws
     func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
-    func revokeStandingGrantForAPI(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    func allowDeniedAutomationOperationForAPI(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
+    func revokeStandingGrantForAPI(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
     func overruleReviewerDenialForAPI(
         conversationID: UUID,
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool
 }
 
@@ -292,7 +306,7 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         reason: String?,
         durable: Bool,
         arguments: JSON? = nil,
-        decidedBy: String? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
         expiresAt: Date? = nil
     ) async throws {
         try await owner.resolveToolApprovalForAPI(
@@ -314,7 +328,22 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         try await owner.listStandingGrantsForAPI(automationID: automationID, ownerAccountID: ownerAccountID)
     }
 
-    func revokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+    func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        try await owner.listDeniedAutomationOperationsForAPI(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func allowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await owner.allowDeniedAutomationOperationForAPI(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func revokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
         try await owner.revokeStandingGrantForAPI(id: id, by: actor, ownerAccountID: ownerAccountID)
     }
 
@@ -323,7 +352,7 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool {
         try await owner.overruleReviewerDenialForAPI(
             conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy

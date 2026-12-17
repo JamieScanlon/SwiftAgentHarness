@@ -31,9 +31,54 @@ protocol TriggerRuntimeDispatching: Sendable {
         originSenderIsOwner: Bool?,
         requestID: String?
     ) async throws
+
+    /// Dispatches naming the automation that fired, so the run it opens is recorded as that automation's.
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?,
+        automation: AutomationReference?
+    ) async throws
 }
 
 extension TriggerRuntimeDispatching {
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?,
+        automation: AutomationReference?
+    ) async throws {
+        try await dispatchTriggerMessage(
+            conversationID: conversationID,
+            text: text,
+            systemReminder: systemReminder,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            requestID: requestID
+        )
+    }
+
     func dispatchTriggerMessage(
         conversationID: UUID,
         text: String,
@@ -172,7 +217,8 @@ struct TriggerDispatchService: Sendable {
                 originSurface: resolved.sourceMetadata["channel"] ?? resolved.source.rawValue,
                 originSenderID: resolved.sourceMetadata["senderId"] ?? resolved.initiator.id,
                 originSenderIsOwner: Self.senderIsOwner(for: resolved),
-                requestID: resolved.derivedRequestID
+                requestID: resolved.derivedRequestID,
+                automation: AutomationReference.from(trigger: resolved)
             )
             // Only isolated runs are billed by conversation. A threaded fire shares the user's
             // conversation with their own turns, so charging it would bill their typing to their

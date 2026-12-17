@@ -295,7 +295,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         reason: String?,
         durable: Bool,
         arguments: JSON? = nil,
-        decidedBy: String? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
         expiresAt: Date? = nil
     ) async throws {
         guard await catalog.getConversation(id: conversationID) != nil else {
@@ -320,7 +320,22 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         try await policy.listStandingGrants(automationID: automationID, ownerAccountID: ownerAccountID)
     }
 
-    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        try await policy.listDeniedAutomationOperations(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await policy.allowDeniedAutomationOperation(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
         try await policy.revokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
     }
 
@@ -329,7 +344,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool {
         guard await catalog.getConversation(id: conversationID) != nil else {
             throw APILayerConversationRouteError.conversationNotFound

@@ -17,6 +17,7 @@ private struct OneAutomationLookup: AutomationDefinitionLookup {
 
 @Suite("APILayer standing grant and overrule routes")
 struct APILayerStandingGrantsRouteTests {
+    private let nightly = AutomationReference(kind: .schedule, id: "nightly")
     private let arguments = JSON.object(["command": .string("git status")])
 
     /// A runtime session with an automation's host conversation and one pending approval on it.
@@ -48,7 +49,7 @@ struct APILayerStandingGrantsRouteTests {
     @Test("Answering allow always with an expiry mints a grant the ledger lists; revoking is idempotent")
     func ledgerRoundTrip() async throws {
         let (session, hostID, model) = try await automationSession()
-        let runID = UUID()
+        let runID = await AutomationRunTestSupport.openRun(session, conversationID: hostID, automation: nightly)
         _ = await session.services.toolApprovalRuntimeService.registerPendingToolApproval(
             conversationID: hostID, runID: runID,
             call: ToolCallRequest(id: "c1", name: "bash", arguments: arguments), route: .user, isElevated: false
@@ -74,7 +75,11 @@ struct APILayerStandingGrantsRouteTests {
                 let grants = try #require(json?["grants"] as? [[String: Any]])
                 #expect(grants.count == 1)
                 grantID = grants.first?["id"] as? String ?? ""
-                #expect(grants.first?["mintedBy"] as? String == "alex")
+                let decision = try #require(grants.first?["mintingDecision"] as? [String: Any])
+                let decider = try #require(decision["decidedBy"] as? [String: Any])
+                #expect((decider["principal"] as? [String: Any])?["kind"] as? String == "host")
+                #expect(decider["unverifiedLabel"] as? String == "alex")
+                #expect(decision["conversationID"] as? String == hostID.uuidString)
                 #expect(grants.first?["expiresAt"] as? String == expiry)
                 #expect(grants.first?["state"] as? String == "active")
             })
@@ -87,13 +92,64 @@ struct APILayerStandingGrantsRouteTests {
                     #expect(res.status == .ok)
                     let json = try JSONSerialization.jsonObject(with: Data(res.body.readableBytesView)) as? [String: Any]
                     #expect(json?["state"] as? String == "revoked")
-                    #expect(json?["revokedBy"] as? String == "api.rest")
+                    let revoker = json?["revokedBy"] as? [String: Any]
+                    #expect((revoker?["principal"] as? [String: Any])?["kind"] as? String == "host")
                 })
             }
             try await app.testing().test(.DELETE, "/api/approvals/grants/g-missing", afterResponse: { res async throws in
                 #expect(res.status == .notFound)
             })
         }
+    }
+
+    @Test("An operation denied with nobody to ask is listed and can be allowed from the ledger, once")
+    func allowFromLedger() async throws {
+        let (session, hostID, model) = try await automationSession()
+        await session.installAutomationApprovalRouter(StaticAutomationApprovalRouter(available: false))
+        let runID = await AutomationRunTestSupport.openRun(session, conversationID: hostID, automation: nightly)
+        let service = await session.services.toolApprovalRuntimeService
+        for command in ["git status", "python3 -c 1"] {
+            let call = ToolCallRequest(id: command, name: "bash", arguments: .object(["command": .string(command)]))
+            let context = try #require(await service.automationApprovalContext(
+                conversationID: hostID, runID: runID, call: call, route: .user, isHumanOnly: false
+            ))
+            await service.recordUnansweredAutomationCall(context, conversationID: hostID, call: call)
+        }
+        let allow = try body(["decidedBy": "alex", "expiresAt": "2027-01-01T00:00:00Z"])
+        let api = APILayer(port: 0)
+        try await withApp { app in
+            await api.configureRoutesForTesting(app: app, runtimeSession: session, modelProvider: APILayerRESTStubModelProvider(models: [model]))
+            var ids: [Bool: String] = [:]
+            try await app.testing().test(.GET, "/api/approvals/grants?automation=nightly", afterResponse: { res async throws in
+                let json = try JSONSerialization.jsonObject(with: Data(res.body.readableBytesView)) as? [String: Any]
+                #expect((json?["grants"] as? [Any])?.isEmpty == true)
+                let denied = try #require(json?["denied"] as? [[String: Any]])
+                #expect(denied.count == 2)
+                for row in denied {
+                    ids[row["grantable"] as? Bool ?? false] = row["id"] as? String
+                }
+                #expect(denied.contains { ($0["scopeLine"] as? String)?.contains("run `git status`") == true })
+            })
+            let grantable = try #require(ids[true])
+            let refused = try #require(ids[false])
+            try await app.testing().test(.POST, "/api/approvals/grants/denied/\(refused)/allow-always", afterResponse: { res async throws in
+                #expect(res.status == .conflict)
+            })
+            try await app.testing().test(.POST, "/api/approvals/grants/denied/\(grantable)/allow-always", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(data: allow)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .ok)
+                let json = try JSONSerialization.jsonObject(with: Data(res.body.readableBytesView)) as? [String: Any]
+                #expect(json?["state"] as? String == "active")
+                #expect((json?["mintingDecision"] as? [String: Any])?["approvalID"] as? String == grantable)
+                #expect(json?["expiresAt"] as? String == "2027-01-01T00:00:00Z")
+            })
+            try await app.testing().test(.POST, "/api/approvals/grants/denied/\(grantable)/allow-always", afterResponse: { res async throws in
+                #expect(res.status == .notFound)
+            })
+        }
+        #expect(await session.standingGrants().map(\.binding) == [ToolCallApprovalBinding.from(toolName: "bash", arguments: arguments)])
     }
 
     @Test("An expiry that isn't ISO-8601 is refused")
@@ -156,7 +212,7 @@ struct APILayerStandingGrantsRouteTests {
         let resolution = await session.services.toolApprovalRuntimeService.toolApprovalResolution(
             conversationID: hostID, runID: nil, binding: ToolCallApprovalBinding.from(call: call)
         )
-        #expect(resolution?.decider == .person("alex"))
+        #expect(resolution?.decider == .person(ApprovalDeciderIdentity(principal: .host, unverifiedLabel: "alex")))
         #expect(resolution?.isSingleUse == true)
     }
 }

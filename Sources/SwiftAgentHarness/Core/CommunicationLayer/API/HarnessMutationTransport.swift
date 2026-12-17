@@ -33,6 +33,9 @@ public struct EmbeddedSendMessageRequest: Sendable {
     public var kind: InputKind
     /// Sent as the `Idempotency-Key` header.
     public var idempotencyKey: String?
+    /// The automation that fired this send. It stays in process: it travels beside the request, never in its body, so
+    /// no network client can claim to be an automation.
+    public var automation: AutomationReference?
 
     public init(
         message: String,
@@ -48,7 +51,8 @@ public struct EmbeddedSendMessageRequest: Sendable {
         inputOrigin: InputOrigin? = nil,
         delivery: InputDelivery? = nil,
         kind: InputKind = .message,
-        idempotencyKey: String? = nil
+        idempotencyKey: String? = nil,
+        automation: AutomationReference? = nil
     ) {
         self.message = message
         self.imageNames = imageNames
@@ -64,6 +68,7 @@ public struct EmbeddedSendMessageRequest: Sendable {
         self.delivery = delivery
         self.kind = kind
         self.idempotencyKey = idempotencyKey
+        self.automation = automation
     }
 }
 

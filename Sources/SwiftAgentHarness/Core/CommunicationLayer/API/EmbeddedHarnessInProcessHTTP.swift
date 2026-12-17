@@ -2,6 +2,16 @@ import Foundation
 import NIOCore
 import Vapor
 
+/// The automation behind an in-process request. Only ``EmbeddedHarnessInProcessHTTP`` stores it, so a handler that
+/// finds one knows the harness itself fired the request.
+private struct RequestAutomationKey: StorageKey {
+    typealias Value = AutomationReference
+}
+
+extension Request {
+    var firedByAutomation: AutomationReference? { storage[RequestAutomationKey.self] }
+}
+
 /// Dispatches HTTP requests through a Vapor application's route pipeline without a listen socket.
 enum EmbeddedHarnessInProcessHTTP {
     static func perform(
@@ -9,7 +19,8 @@ enum EmbeddedHarnessInProcessHTTP {
         method: HTTPMethod,
         path: String,
         headers: HTTPHeaders,
-        body: ByteBuffer
+        body: ByteBuffer,
+        automation: AutomationReference? = nil
     ) async throws -> EmbeddedLoopbackHTTPResponse {
         try await app.asyncBoot()
 
@@ -30,6 +41,7 @@ enum EmbeddedHarnessInProcessHTTP {
             logger: app.logger,
             on: eventLoop
         )
+        request.storage[RequestAutomationKey.self] = automation
 
         let response = try await app.responder.respond(to: request).get()
         let responseBody = try await response.body.collect(on: eventLoop).get()

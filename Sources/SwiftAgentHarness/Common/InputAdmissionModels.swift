@@ -238,19 +238,23 @@ public struct InputSubmitter: Codable, Sendable, Equatable {
     public var origin: InputOrigin
     /// The grant the input arrived under. `nil` for an in-process caller that named none (the embedded host).
     public var authSource: InputAuthSource?
+    /// The automation the input was fired by. Only the harness's own trigger dispatch sets it; a request body can't.
+    public var automation: AutomationReference?
 
     public init(
         principal: String,
         inputTrustRaw: String?,
         senderIsOwner: Bool?,
         origin: InputOrigin,
-        authSource: InputAuthSource? = nil
+        authSource: InputAuthSource? = nil,
+        automation: AutomationReference? = nil
     ) {
         self.principal = principal
         self.inputTrustRaw = inputTrustRaw
         self.senderIsOwner = senderIsOwner
         self.origin = origin
         self.authSource = authSource
+        self.automation = automation
     }
 
     public static let localPrincipal = "local"

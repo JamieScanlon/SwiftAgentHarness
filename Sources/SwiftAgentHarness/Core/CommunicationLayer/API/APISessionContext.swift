@@ -12,4 +12,13 @@ enum APISessionContext {
 
     /// True while a Vapor REST handler is actively serving a request (suppresses nested embedded loopback).
     @TaskLocal public static var servingRESTRequest: Bool = false
+
+    /// Who a decision on this request counts as: the authenticated account, or the host's own user when the API runs
+    /// without accounts. `unverifiedLabel` is the name the client sent, if any.
+    static func approvalDecider(unverifiedLabel: String? = nil) -> ApprovalDeciderIdentity {
+        ApprovalDeciderIdentity(
+            principal: authenticatedOwnerAccountID.map(ApprovalPrincipal.account) ?? .host,
+            unverifiedLabel: unverifiedLabel
+        )
+    }
 }

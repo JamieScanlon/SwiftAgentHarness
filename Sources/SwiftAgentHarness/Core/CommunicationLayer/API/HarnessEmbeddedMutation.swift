@@ -28,6 +28,7 @@ enum HarnessEmbeddedMutation {
         originSenderID: String?,
         originSenderIsOwner: Bool? = nil,
         requestID: String? = nil,
+        automation: AutomationReference? = nil,
         session: EmbeddedHarnessAPISession = EmbeddedHarnessAPISession(),
         fallbackRuntime: (any APILayerChatRuntimeManaging)? = nil
     ) async throws {
@@ -64,7 +65,8 @@ enum HarnessEmbeddedMutation {
                 originSenderID: originSenderID,
                 originSenderIsNonOwner: senderIsNonOwner,
                 inputOrigin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
-                idempotencyKey: requestID
+                idempotencyKey: requestID,
+                automation: automation
             )
         )
             return
@@ -77,12 +79,12 @@ enum HarnessEmbeddedMutation {
             AppendInputCommand(
                 conversationID: conversationID,
                 text: text,
-                submitter: InputSubmitter(
-                    principal: APIInputAdmissionHTTP.principal(originSenderID: originSenderID),
-                    inputTrustRaw: sanitizedTrust,
+                submitter: triggerSubmitter(
+                    originSurface: originSurface,
+                    originSenderID: originSenderID,
                     senderIsOwner: originSenderIsOwner,
-                    origin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
-                    authSource: InputAuthSource(kind: .trigger, ref: originSurface ?? "trigger")
+                    inputTrustRaw: sanitizedTrust,
+                    automation: automation
                 ),
                 idempotencyKey: requestID,
                 bodyDigest: requestID,
@@ -103,6 +105,23 @@ enum HarnessEmbeddedMutation {
         if let stream = outcome.stream {
             Task { for await _ in stream.partialContent {} }
         }
+    }
+
+    static func triggerSubmitter(
+        originSurface: String?,
+        originSenderID: String?,
+        senderIsOwner: Bool?,
+        inputTrustRaw: String?,
+        automation: AutomationReference?
+    ) -> InputSubmitter {
+        InputSubmitter(
+            principal: APIInputAdmissionHTTP.principal(originSenderID: originSenderID),
+            inputTrustRaw: inputTrustRaw,
+            senderIsOwner: senderIsOwner,
+            origin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
+            authSource: automation?.authSource ?? InputAuthSource(kind: .trigger, ref: originSurface ?? "trigger"),
+            automation: automation
+        )
     }
 
     static func sendMessageAndDrain(

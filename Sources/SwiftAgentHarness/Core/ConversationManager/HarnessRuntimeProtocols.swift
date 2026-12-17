@@ -56,7 +56,15 @@ protocol ToolApprovalRuntimeServicing: Sendable {
     func recordPersonApprovalDecision(conversationID: UUID) async
     @discardableResult
     func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant?
-    func automationApprovalContext(conversationID: UUID, call: ToolCallRequest, isHumanOnly: Bool) async -> AutomationApprovalContext?
+    func automationApprovalContext(
+        conversationID: UUID,
+        runID: UUID?,
+        call: ToolCallRequest,
+        route: ToolApprovalRoute,
+        isHumanOnly: Bool
+    ) async -> AutomationApprovalContext?
+    /// Lists a call denied because nobody could be asked, for the grants ledger.
+    func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async
     func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool
     func releaseAutomationApprovalSlot(_ reference: AutomationReference) async
     func toolApprovalResolution(
@@ -365,9 +373,17 @@ extension ToolApprovalRuntimeServicing {
         nil
     }
 
-    func automationApprovalContext(conversationID: UUID, call: ToolCallRequest, isHumanOnly: Bool) async -> AutomationApprovalContext? {
+    func automationApprovalContext(
+        conversationID: UUID,
+        runID: UUID?,
+        call: ToolCallRequest,
+        route: ToolApprovalRoute,
+        isHumanOnly: Bool
+    ) async -> AutomationApprovalContext? {
         nil
     }
+
+    func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async {}
 
     func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool { true }
 

@@ -133,7 +133,7 @@ private struct ToolApprovalResolutionRequest: Content {
     /// future runs auto-approve this tool.
     let durable: Bool?
     let arguments: JSON?
-    /// The answering person's display name, used when the request isn't authenticated as an owner.
+    /// The name the client gives the answering person: recorded as an unverified label, never as who decided.
     let decidedBy: String?
     /// ISO-8601 time after which a standing grant minted by this answer stops authorizing.
     let expiresAt: String?
@@ -1360,7 +1360,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                     reason: body.reason,
                     durable: body.durable ?? false,
                     arguments: body.arguments,
-                    decidedBy: APISessionContext.authenticatedOwnerAccountID?.uuidString ?? body.decidedBy,
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy),
                     expiresAt: body.expiryDate
                 )
                 await dependencies.notifyConversationStateChanged(conversationID)
@@ -2423,11 +2423,12 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             inputTrustRaw: inputTrustRaw,
             senderIsOwner: senderIsOwner,
             origin: origin,
-            authSource: APIInputAdmissionHTTP.authSource(
+            authSource: req.firedByAutomation?.authSource ?? APIInputAdmissionHTTP.authSource(
                 originSenderID: chatRequest.originSenderID,
                 originSurface: chatRequest.originSurface,
                 origin: origin
-            )
+            ),
+            automation: req.firedByAutomation
         )
         let requestID: String?
         do {

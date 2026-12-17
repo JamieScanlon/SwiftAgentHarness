@@ -470,6 +470,11 @@ actor InputAdmissionCoordinator {
         loadRecord(conversationID).inFlight
     }
 
+    /// The in-flight record of the run `runID`, in whichever conversation it runs.
+    func inFlightRecord(runID: UUID) -> InFlightRunRecord? {
+        records.values.lazy.compactMap(\.inFlight).first { $0.runId == runID }
+    }
+
     /// Changes the in-flight record of `runID`. No-op when another run (or none) is recorded.
     func updateInFlight(conversationID: UUID, runID: UUID, _ mutate: (inout InFlightRunRecord) -> Void) {
         var record = loadRecord(conversationID)

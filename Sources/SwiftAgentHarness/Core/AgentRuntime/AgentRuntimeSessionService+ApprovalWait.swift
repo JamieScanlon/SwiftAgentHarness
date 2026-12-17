@@ -60,7 +60,9 @@ extension AgentRuntimeSessionService {
         }
         let automation = await toolApproval.automationApprovalContext(
             conversationID: approvalConversationID,
+            runID: request.runID,
             call: call,
+            route: request.route,
             isHumanOnly: request.isHumanOnly
         )
         let canAskPerson = request.canAskPerson && (automation?.canAskPerson ?? true)
@@ -90,6 +92,7 @@ extension AgentRuntimeSessionService {
             break
         }
         if !canAskPerson, let automation {
+            await toolApproval.recordUnansweredAutomationCall(automation, conversationID: approvalConversationID, call: call)
             return (
                 .ended(content: AutomationApprovalText.noSurface(
                     automationName: automation.definition.name,
@@ -153,12 +156,7 @@ extension AgentRuntimeSessionService {
             isElevated: request.isElevated,
             arguments: call.arguments
         )
-        if !cardContext.isEmpty {
-            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).appendingContext(cardContext)
-        }
-        if !offersAllowAlways {
-            spec.presentation = (spec.presentation ?? .standard(title: spec.title)).removingDecision(.allowAlways)
-        }
+        spec.addToCard(context: cardContext, offersAllowAlways: offersAllowAlways)
         await request.lifecycleEmitter.emit(
             .toolApprovalRequired(
                 ToolApprovalRequiredInfo(
@@ -188,6 +186,7 @@ extension AgentRuntimeSessionService {
                 approvalConversationID: approvalConversationID,
                 route: request.route,
                 isElevated: request.isElevated,
+                isHumanOnly: request.isHumanOnly,
                 timeoutMs: spec.timeoutMs
             )
             await supersedeParksForPendingSteers(conversationID: request.conversationID, runID: runID)

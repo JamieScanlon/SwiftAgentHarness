@@ -2105,8 +2105,9 @@ paths:
       summary: List standing grants (the grants ledger)
       description: |
         Every standing grant an automation's approvals minted, newest first, with its exact operation, who minted it
-        and when, use count, last use, expiry and state (active, expired, revoked, invalidated). Under strict tenancy
-        only the caller's grants are listed.
+        and when, use count, last use, expiry and state (active, expired, revoked, invalidated). `denied` lists the
+        operations automations were recently denied because nobody could be asked, latest first. Under strict tenancy
+        only the caller's rows are listed.
       parameters:
         - name: automation
           in: query
@@ -2123,6 +2124,65 @@ paths:
                 $ref: "#/components/schemas/StandingGrantListResponse"
         "401":
           description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants/denied/{deniedID}/allow-always:
+    post:
+      operationId: allowDeniedAutomationOperation
+      tags: [ExecApprovals]
+      summary: Allow a denied automation operation from the ledger
+      description: |
+        Mints the standing grant that answering the call's approval card with *allow always* would have. It applies
+        from the automation's next start; the denied call isn't rerun.
+      parameters:
+        - name: deniedID
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decidedBy:
+                  type: string
+                  description: A name for the deciding person, recorded as an unverified label.
+                expiresAt:
+                  type: string
+                  format: date-time
+      responses:
+        "200":
+          description: The minted grant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrant"
+        "400":
+          description: Invalid body or expiry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: The caller holds no approval authority over the automation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such row visible to the caller, or the automation was edited or deleted since
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: No standing grant may cover this operation
           content:
             application/json:
               schema:
@@ -4560,29 +4620,100 @@ components:
 
     StandingGrantListResponse:
       type: object
-      required: [grants]
+      required: [grants, denied]
       properties:
         grants:
           type: array
           items:
             $ref: "#/components/schemas/StandingGrant"
+        denied:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeniedAutomationOperation"
+
+    AutomationReference:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          type: string
+          enum: [schedule, webhook]
+        id:
+          type: string
+
+    ApprovalDeciderIdentity:
+      type: object
+      description: Who made an approval decision.
+      required: [principal]
+      properties:
+        principal:
+          type: object
+          required: [kind]
+          properties:
+            kind:
+              type: string
+              enum: [account, api-key, host]
+              description: "`host` is the embedding host's own user, when the API runs without accounts."
+            id:
+              type: string
+        unverifiedLabel:
+          type: string
+          description: A name the client sent. It establishes no authority.
+
+    DeniedAutomationOperation:
+      type: object
+      required: [id, automation, automationName, generation, binding, operation, scopeLine, grantable, conversationID, firstDeniedAt, lastDeniedAt, denialCount]
+      properties:
+        id:
+          type: string
+        automation:
+          $ref: "#/components/schemas/AutomationReference"
+        automationName:
+          type: string
+        generation:
+          type: integer
+        ownerAccountID:
+          type: string
+          format: uuid
+        binding:
+          type: object
+          required: [toolName, argumentsFingerprint]
+          properties:
+            toolName:
+              type: string
+            argumentsFingerprint:
+              type: string
+        operation:
+          type: string
+        scopeLine:
+          type: string
+          description: Exactly what allowing it would authorize.
+        grantable:
+          type: boolean
+          description: False when the operation is one no standing grant may cover.
+        conversationID:
+          type: string
+          format: uuid
+        toolCallID:
+          type: string
+        firstDeniedAt:
+          type: string
+          format: date-time
+        lastDeniedAt:
+          type: string
+          format: date-time
+        denialCount:
+          type: integer
 
     StandingGrant:
       type: object
-      required: [id, automation, automationName, generation, binding, operation, senderVerdict, mintingRecord, mintedAt, useCount, state]
+      required: [id, automation, automationName, generation, binding, operation, senderVerdict, mintingDecision, mintedAt, useCount, state]
       properties:
         id:
           type: string
           description: "`g-` followed by eight hex characters; cited in every provenance note for a call it authorized."
         automation:
-          type: object
-          required: [kind, id]
-          properties:
-            kind:
-              type: string
-              enum: [schedule, webhook]
-            id:
-              type: string
+          $ref: "#/components/schemas/AutomationReference"
         automationName:
           type: string
         generation:
@@ -4606,10 +4737,15 @@ components:
         ownerAccountID:
           type: string
           format: uuid
-        mintingRecord:
+        mintingDecision:
           type: object
-          required: [conversationID, decidedAt]
+          description: The approval decision that minted the grant. The grant dies when this decision is withdrawn.
+          required: [decidedBy, decidedAt, approvalID, conversationID]
           properties:
+            decidedBy:
+              $ref: "#/components/schemas/ApprovalDeciderIdentity"
+            approvalID:
+              type: string
             conversationID:
               type: string
               format: uuid
@@ -4618,8 +4754,6 @@ components:
             decidedAt:
               type: string
               format: date-time
-        mintedBy:
-          type: string
         mintedAt:
           type: string
           format: date-time
@@ -4636,12 +4770,12 @@ components:
           enum: [active, expired, revoked, invalidated]
         invalidation:
           type: string
-          enum: [definition-changed, automation-deleted, minting-record-gone]
+          enum: [definition-changed, automation-deleted, decision-withdrawn]
         revokedAt:
           type: string
           format: date-time
         revokedBy:
-          type: string
+          $ref: "#/components/schemas/ApprovalDeciderIdentity"
 
     ToolApprovalOverruleRequest:
       type: object
@@ -4657,7 +4791,7 @@ components:
           $ref: "#/components/schemas/ToolApprovalRoute"
         decidedBy:
           type: string
-          description: The overruling person's name. An authenticated owner takes precedence.
+          description: A name for the overruling person, recorded as an unverified label.
 
     ExecApprovalGrantsResponse:
       type: object

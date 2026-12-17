@@ -11,6 +11,15 @@ enum StandingGrantMintOutcome: Sendable, Equatable {
     case notGrantable
 }
 
+public enum DeniedAutomationOperationError: Error, Sendable, Equatable {
+    /// No such row the caller may see, or its automation or conversation is gone.
+    case notFound
+    /// The operation is one no standing grant may cover.
+    case notGrantable
+    /// The person holds no approval authority over the automation.
+    case notAuthorized
+}
+
 extension ToolApprovalRuntimeService {
     func installAutomationDefinitionLookup(_ lookup: any AutomationDefinitionLookup) {
         automationLookup = lookup
@@ -20,15 +29,31 @@ extension ToolApprovalRuntimeService {
         automationApprovalRouter = router
     }
 
-    /// What an approval for `call` needs when the conversation is an automation's run; `nil` otherwise, or when the
-    /// automation no longer exists (the ordinary path then applies).
+    func installAutomationApprovalAuthority(_ authority: any AutomationApprovalAuthorityChecking) {
+        automationApprovalAuthority = authority
+    }
+
+    /// What an approval for `call` needs when `runID` is an automation's run; `nil` otherwise, or when the automation
+    /// no longer exists (the ordinary path then applies).
     func automationApprovalContext(
         conversationID: UUID,
+        runID: UUID?,
         call: ToolCallRequest,
+        route: ToolApprovalRoute,
         isHumanOnly: Bool
     ) async -> AutomationApprovalContext? {
-        guard let definition = await automation(forConversation: conversationID)?.definition else { return nil }
-        let canAskPerson = await automationApprovalRouter?.canDeliverApprovals(for: definition) ?? true
+        guard let automation = await automation(conversationID: conversationID, runID: runID) else { return nil }
+        var canAskPerson = true
+        if let definition = automation.definition, let automationApprovalRouter {
+            canAskPerson = await automationApprovalRouter.canDeliverApprovals(for: definition)
+        }
+        if canAskPerson {
+            await stateStore.noteAutomation(
+                PendingApprovalAutomation(reference: automation.reference, isHumanOnly: isHumanOnly),
+                conversationID: conversationID, runID: runID, binding: ToolCallApprovalBinding.from(call: call), route: route
+            )
+        }
+        guard let definition = automation.definition else { return nil }
         let grantable = StandingGrantEligibility.isGrantable(
             toolName: call.name, arguments: call.arguments, isHumanOnly: isHumanOnly
         )
@@ -46,6 +71,23 @@ extension ToolApprovalRuntimeService {
         )
     }
 
+    /// Lists a call that was denied because nobody could be asked, so a person can allow it from the ledger.
+    func recordUnansweredAutomationCall(
+        _ context: AutomationApprovalContext,
+        conversationID: UUID,
+        call: ToolCallRequest
+    ) async {
+        await standingGrants.recordDenied(
+            definition: context.definition,
+            binding: ToolCallApprovalBinding.from(call: call),
+            operation: ApprovalOperationSummary.oneLine(toolName: call.name, arguments: call.arguments),
+            scopeLine: context.scopeLine,
+            grantable: context.grantable,
+            conversationID: conversationID,
+            toolCallID: call.id
+        )
+    }
+
     /// Waits until no other approval card of the automation is open. `false` when the wait was cancelled.
     func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool {
         await automationApprovalSlots.acquire(reference)
@@ -55,34 +97,35 @@ extension ToolApprovalRuntimeService {
         await automationApprovalSlots.release(reference)
     }
 
-    /// The automation a conversation's runs belong to: its root must be a trigger host conversation the harness
-    /// created (root lineage, system origin, harness-owned metadata). `definition` is `nil` when the automation no
-    /// longer exists.
-    func automation(forConversation conversationID: UUID) async -> (reference: AutomationReference, definition: AutomationDefinition?)? {
+    /// The automation a run belongs to, from who the run was opened for: the conversation never decides it, so an
+    /// interactive turn in a conversation an automation also uses is not the automation's. Without a `runID`, the
+    /// conversation's open run is meant. `definition` is `nil` when the automation no longer exists.
+    func automation(conversationID: UUID, runID: UUID?) async -> (reference: AutomationReference, definition: AutomationDefinition?)? {
         guard let automationLookup else { return nil }
-        let root = await rootConversationID(for: conversationID)
-        guard let conversation = await deps.persistenceDomain.modelConversation(id: root),
-              TriggerHostConversationMetadata.isFullyConfiguredTriggerHost(
-                  metadata: conversation.metadata,
-                  lineageKind: conversation.lineageKind,
-                  origin: conversation.origin
-              ),
-              case .object(let metadata)? = conversation.metadata,
-              case .string(let sessionKey)? = metadata[TriggerHostConversationMetadata.sessionKeyKey],
-              let reference = AutomationReference.from(sessionKey: sessionKey)
-        else { return nil }
+        let inFlight = if let runID {
+            await deps.inputAdmission.inFlightRecord(runID: runID)
+        } else {
+            await deps.inputAdmission.inFlightRecord(conversationID: conversationID)
+        }
+        guard let reference = inFlight?.requester?.automation else { return nil }
         return (reference, await automationLookup.definition(for: reference))
+    }
+
+    /// Whether the decision that minted a grant still stands: its maker still holds approval authority over the
+    /// automation, and the conversation it was made in still exists.
+    private func stands(_ decision: StandingGrantMintingDecision, over definition: AutomationDefinition) async -> Bool {
+        guard await deps.persistenceDomain.modelConversation(id: decision.conversationID) != nil else { return false }
+        return await automationApprovalAuthority.holdsApprovalAuthority(decision.decidedBy.principal, over: definition)
     }
 
     /// The automation's grants that may authorize a start now, as prior-decision candidates. Grants that fail a check
     /// are expired or invalidated on the way, and their events published.
-    func standingGrantCandidates(forConversation conversationID: UUID) async -> [ToolStandingGrantMatchCandidate] {
-        guard let automation = await automation(forConversation: conversationID) else { return [] }
-        let persistence = deps.persistenceDomain
+    func standingGrantCandidates(conversationID: UUID, runID: UUID?) async -> [ToolStandingGrantMatchCandidate] {
+        guard let automation = await automation(conversationID: conversationID, runID: runID) else { return [] }
         let (usable, transitions) = await standingGrants.usableGrants(
             for: automation.reference,
             definition: automation.definition,
-            recordExists: { record in await persistence.modelConversation(id: record.conversationID) != nil }
+            decisionStands: { decision, definition in await self.stands(decision, over: definition) }
         )
         for transition in transitions {
             await publishStandingGrantEvent(transition, conversationID: conversationID)
@@ -93,7 +136,7 @@ extension ToolApprovalRuntimeService {
                 citation: ToolStandingGrantCitation(
                     grantID: grant.id,
                     automationName: grant.automationName,
-                    mintedBy: grant.mintedBy ?? "the owner",
+                    mintedBy: grant.mintingDecision.decidedBy.principal.displayName,
                     mintedAt: grant.mintedAt,
                     useNumber: grant.useCount + 1
                 )
@@ -106,31 +149,95 @@ extension ToolApprovalRuntimeService {
         conversationID: UUID,
         runID: UUID?,
         binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute,
         arguments: JSON?,
         toolCallID: String?,
-        decidedBy: String?,
+        decidedBy: ApprovalDeciderIdentity?,
         expiresAt: Date?
     ) async -> StandingGrantMintOutcome {
-        guard let automation = await automation(forConversation: conversationID) else { return .notAutomation }
-        guard let definition = automation.definition,
+        guard let automationLookup else { return .notAutomation }
+        let recorded = await stateStore.recordedAutomation(
+            conversationID: conversationID, runID: runID, binding: binding, route: route
+        )
+        let live = await automation(conversationID: conversationID, runID: runID)?.reference
+        guard let reference = recorded?.reference ?? live else { return .notAutomation }
+        let identity = decidedBy ?? .host
+        guard let definition = await automationLookup.definition(for: reference),
               let arguments,
               ToolCallApprovalBinding.from(toolName: binding.toolName, arguments: arguments) == binding,
-              StandingGrantEligibility.isGrantable(toolName: binding.toolName, arguments: arguments)
+              StandingGrantEligibility.isGrantable(
+                  toolName: binding.toolName, arguments: arguments, isHumanOnly: recorded?.isHumanOnly ?? false
+              ),
+              await automationApprovalAuthority.holdsApprovalAuthority(identity.principal, over: definition)
         else { return .notGrantable }
         let grant = await standingGrants.mint(
             definition: definition,
             binding: binding,
             operation: ApprovalOperationSummary.oneLine(toolName: binding.toolName, arguments: arguments),
-            mintingRecord: StandingGrantMintingRecord(
-                conversationID: await rootConversationID(for: conversationID),
-                toolCallID: toolCallID,
-                decidedAt: Date()
+            decision: StandingGrantMintingDecision(
+                decidedBy: identity,
+                decidedAt: Date(),
+                approvalID: stateStore.approvalID(conversationID: conversationID, runID: runID, binding: binding, route: route),
+                conversationID: conversationID,
+                toolCallID: toolCallID
             ),
-            mintedBy: decidedBy,
             expiresAt: expiresAt
         )
+        await standingGrants.removeDenied(automation: reference, binding: binding)
         await publishStandingGrantEvent(StandingGrantTransition(kind: .minted, grant: grant), conversationID: conversationID)
         return .minted(grant)
+    }
+
+    /// A person's *allow always* on an operation the ledger lists as denied with nobody to ask. It mints what
+    /// answering the card would have, under the same rules.
+    func allowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date? = nil,
+        ownerAccountID: UUID? = nil
+    ) async throws -> StandingGrant {
+        if strictTenancyEnabled, ownerAccountID == nil { throw ToolApprovalOverruleError.ownerRequired }
+        guard let row = await listDeniedAutomationOperations(ownerAccountID: ownerAccountID).first(where: { $0.id == id }),
+              let definition = await automationLookup?.definition(for: row.automation)
+        else { throw DeniedAutomationOperationError.notFound }
+        guard row.grantable else { throw DeniedAutomationOperationError.notGrantable }
+        guard await automationApprovalAuthority.holdsApprovalAuthority(decidedBy.principal, over: definition) else {
+            throw DeniedAutomationOperationError.notAuthorized
+        }
+        guard await deps.persistenceDomain.modelConversation(id: row.conversationID) != nil else {
+            throw DeniedAutomationOperationError.notFound
+        }
+        let grant = await standingGrants.mint(
+            definition: definition,
+            binding: row.binding,
+            operation: row.operation,
+            decision: StandingGrantMintingDecision(
+                decidedBy: decidedBy,
+                decidedAt: Date(),
+                approvalID: row.id,
+                conversationID: row.conversationID,
+                toolCallID: row.toolCallID
+            ),
+            expiresAt: expiresAt
+        )
+        await standingGrants.removeDenied(automation: row.automation, binding: row.binding)
+        await publishStandingGrantEvent(StandingGrantTransition(kind: .minted, grant: grant), conversationID: row.conversationID)
+        return grant
+    }
+
+    /// Operations recently denied because nobody could be asked, latest first. A row whose automation was deleted or
+    /// edited since is left out: it no longer says what the automation does.
+    func listDeniedAutomationOperations(
+        automation: AutomationReference? = nil,
+        ownerAccountID: UUID? = nil
+    ) async -> [DeniedAutomationOperation] {
+        var rows: [DeniedAutomationOperation] = []
+        for row in await standingGrants.deniedOperations(automation: automation, ownerAccountID: ownerAccountID) {
+            guard let definition = await automationLookup?.definition(for: row.automation),
+                  definition.generation == row.generation else { continue }
+            rows.append(row)
+        }
+        return rows
     }
 
     /// A call started under a standing grant: one use is counted. Returns `nil` when the grant stopped being active
@@ -147,7 +254,7 @@ extension ToolApprovalRuntimeService {
     }
 
     /// Revokes a grant from the ledger. Revoking twice is a no-op. Under strict tenancy only the grant's owner may.
-    func revokeStandingGrant(id: String, by actor: String? = nil, ownerAccountID: UUID? = nil) async throws -> StandingGrant? {
+    func revokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity? = nil, ownerAccountID: UUID? = nil) async throws -> StandingGrant? {
         if strictTenancyEnabled {
             guard let ownerAccountID, let existing = await standingGrants.grant(id: id) else {
                 throw ToolApprovalOverruleError.ownerRequired
@@ -158,7 +265,7 @@ extension ToolApprovalRuntimeService {
         if changed {
             await publishStandingGrantEvent(
                 StandingGrantTransition(kind: .revoked, grant: grant),
-                conversationID: grant.mintingRecord.conversationID
+                conversationID: grant.mintingDecision.conversationID
             )
         }
         return grant
@@ -190,7 +297,7 @@ extension ToolApprovalRuntimeService {
         switch transition.kind {
         case .invalidated: detail.stateReason = grant.invalidation?.rawValue
         case .expired: detail.stateReason = StandingGrantState.expired.rawValue
-        case .revoked: detail.stateReason = grant.revokedBy
+        case .revoked: detail.stateReason = grant.revokedBy?.principal.kind.rawValue
         case .minted, .used: break
         }
         await publication.publishRuntimeLifecycleWithFanout(RuntimeLifecycleEventPayload(

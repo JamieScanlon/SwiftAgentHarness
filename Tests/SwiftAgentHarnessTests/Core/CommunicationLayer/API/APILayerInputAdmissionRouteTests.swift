@@ -242,6 +242,63 @@ struct APILayerInputAdmissionRouteTests {
         #expect(command.submitter.origin == .channel)
     }
 
+    @Test("A client can't claim its message was fired by an automation")
+    func automationClaimIgnored() async throws {
+        let conversationID = UUID()
+        let runtime = InputRouteRuntimeStub { _ in
+            AppendInputOutcome(response: AppendInputResponseBody(.started(inputID: UUID(), runID: UUID(), messageID: UUID())))
+        }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, runtime: runtime) { app in
+            try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/messages", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(string: #"{"message":"hi","inputOrigin":"trigger","originSurface":"cron","automation":{"kind":"schedule","id":"nightly"}}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .created)
+            })
+        }
+        let command = try #require(await runtime.recorder.commands.first)
+        #expect(command.submitter.automation == nil)
+    }
+
+    @Test("The in-process client names the automation that fired, outside the request body")
+    func automationOverLoopback() async throws {
+        let conversationID = UUID()
+        let nightly = AutomationReference(kind: .schedule, id: "nightly")
+        let runtime = InputRouteRuntimeStub { _ in
+            AppendInputOutcome(response: AppendInputResponseBody(.started(inputID: UUID(), runID: UUID(), messageID: UUID())))
+        }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, runtime: runtime) { app in
+            var headers = HTTPHeaders()
+            headers.contentType = .json
+            let response = try await EmbeddedHarnessInProcessHTTP.perform(
+                app: app,
+                method: .POST,
+                path: "/api/conversations/\(conversationID.uuidString)/messages",
+                headers: headers,
+                body: ByteBuffer(string: #"{"message":"hi","inputOrigin":"trigger"}"#),
+                automation: nightly
+            )
+            #expect(response.status == .created)
+        }
+        let submitter = try #require(await runtime.recorder.commands.first).submitter
+        #expect(submitter.automation == nightly)
+        #expect(submitter.authSource == nightly.authSource)
+    }
+
+    @Test("Without a loopback client the submitter still names the automation, through to the run's requester")
+    func automationSubmitter() {
+        let nightly = AutomationReference(kind: .schedule, id: "nightly")
+        func submitter(_ automation: AutomationReference?) -> InputSubmitter {
+            HarnessEmbeddedMutation.triggerSubmitter(
+                originSurface: "cron", originSenderID: "job-1", senderIsOwner: nil, inputTrustRaw: nil, automation: automation
+            )
+        }
+        let capture = RequesterCapture(submitter: submitter(nightly))
+        #expect(capture.automation == nightly)
+        #expect(capture.authSource == nightly.authSource)
+        #expect(RequesterCapture(submitter: submitter(nil)).automation == nil)
+    }
+
     @Test("POST /messages maps admission errors to their status and code")
     func admissionErrorsMapToHTTP() async throws {
         let conversationID = UUID()

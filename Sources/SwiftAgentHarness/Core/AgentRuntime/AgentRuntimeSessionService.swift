@@ -377,7 +377,7 @@ public actor AgentRuntimeSessionService {
             }
             await invokeTestingPreRunStateSendHook(for: conversation)
 
-let inFlight: InFlightRunRecord
+            var inFlight: InFlightRunRecord
             if let recorded = durableOpening?.inFlight {
                 inFlight = recorded
             } else {
@@ -386,6 +386,9 @@ let inFlight: InFlightRunRecord
                     configuration: resolvedConfiguration,
                     conversation: conversation
                 )
+            }
+            if inFlight.requester?.automation == nil {
+                inFlight.requester?.automation = await automationDelegating(to: conversation)
             }
             await deps.inputAdmission.recordRunOpening(
                 conversationID: sendingConversationID,

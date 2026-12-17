@@ -113,20 +113,29 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
         reason: String?,
         durable: Bool,
         arguments: JSON?,
-        decidedBy: String?,
+        decidedBy: ApprovalDeciderIdentity?,
         expiresAt: Date?
     ) async throws
     /// The standing-grant ledger, optionally for one automation. Under strict tenancy, only the caller's grants.
     func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    /// Operations automations were recently denied because nobody could be asked.
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    /// A person's *allow always* on a denied operation; mints its standing grant.
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
     /// Revokes a standing grant; `nil` when there is no such grant the caller may see.
-    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
     /// Lets a person overrule one reviewer denial: the operation may run once. `false` when there was no denial.
     func apiOverruleReviewerDenial(
         conversationID: UUID,
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool
     func apiListAvailableSkills() async throws -> [AvailableSkillInfo]
     func apiListAvailableSkills(conversationID: UUID) async throws -> [AvailableSkillInfo]
@@ -403,7 +412,22 @@ extension APILayerConversationManaging {
         throw APILayerConversationAPIError.unsupported
     }
 
-    func apiRevokeStandingGrant(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        _ = (automationID, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        _ = (id, decidedBy, expiresAt, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
         _ = (id, actor, ownerAccountID)
         throw APILayerConversationAPIError.unsupported
     }
@@ -413,7 +437,7 @@ extension APILayerConversationManaging {
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool {
         _ = (conversationID, toolName, arguments, route, decidedBy)
         throw APILayerConversationAPIError.unsupported
@@ -663,7 +687,7 @@ extension APILayerConversationManaging {
         reason: String?,
         durable: Bool,
         arguments: JSON?,
-        decidedBy: String?,
+        decidedBy: ApprovalDeciderIdentity?,
         expiresAt: Date?
     ) async throws {
         let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments, decidedBy, expiresAt)

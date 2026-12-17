@@ -187,7 +187,7 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         reason: String?,
         durable: Bool = false,
         arguments: JSON? = nil,
-        decidedBy: String? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
         expiresAt: Date? = nil
     ) async throws {
         try await toolApproval.resolveToolApprovalForAPI(
@@ -211,7 +211,24 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         return grants.filter { $0.automation.id == automationID }
     }
 
-    func revokeStandingGrantForAPI(id: String, by actor: String?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+    func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        let rows = await toolApproval.listDeniedAutomationOperations(ownerAccountID: ownerAccountID)
+        guard let automationID else { return rows }
+        return rows.filter { $0.automation.id == automationID }
+    }
+
+    func allowDeniedAutomationOperationForAPI(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await toolApproval.allowDeniedAutomationOperation(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func revokeStandingGrantForAPI(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
         try await toolApproval.revokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
     }
 
@@ -220,7 +237,7 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         toolName: String,
         arguments: JSON,
         route: ToolApprovalRoute,
-        decidedBy: String?
+        decidedBy: ApprovalDeciderIdentity?
     ) async throws -> Bool {
         try await toolApproval.overruleReviewerDenial(
             conversationID: conversationID,

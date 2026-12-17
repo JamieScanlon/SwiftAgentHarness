@@ -466,14 +466,14 @@ struct ApprovalReviewerOverruleTests {
             Issue.record("expected deny, got \(String(describing: decision))")
             return
         }
-        #expect(try await service.overruleReviewerDenial(conversationID: conversationID, call: call, decidedBy: "alex"))
+        #expect(try await service.overruleReviewerDenial(conversationID: conversationID, call: call, decidedBy: ApprovalDeciderIdentity(principal: .host, unverifiedLabel: "alex")))
         let binding = ToolCallApprovalBinding.from(call: call)
         let resolution = try #require(await service.toolApprovalResolution(
             conversationID: conversationID, runID: UUID(), binding: binding
         ))
         #expect(resolution.decision == .allowOnce)
         #expect(resolution.isSingleUse)
-        #expect(resolution.decider == .person("alex"))
+        #expect(resolution.decider == .person(ApprovalDeciderIdentity(principal: .host, unverifiedLabel: "alex")))
         let prior = await service.configurationApplyingToolApprovals(
             HarnessRuntimeSession.Configuration(), conversationID: conversationID, runID: nil
         ).priorDecisions
@@ -485,10 +485,10 @@ struct ApprovalReviewerOverruleTests {
 
     @Test("Every resolution names who decided")
     func deciders() {
-        func resolution(_ kind: ToolApprovalResolutionKind, source: String = "api", reason: String? = nil, by: String? = nil) -> ToolApprovalResolution {
+        func resolution(_ kind: ToolApprovalResolutionKind, source: String = "api", reason: String? = nil, by: ApprovalDeciderIdentity? = nil) -> ToolApprovalResolution {
             ToolApprovalResolution(status: .approved, decidedAt: Date(), source: source, reason: reason, kind: kind, decidedBy: by)
         }
-        #expect(resolution(.manual, by: "sam").decider == .person("sam"))
+        #expect(resolution(.manual, by: .host).decider == .person(.host))
         #expect(resolution(.manual, source: ApprovalParkSource.superseded).decider == .harness(source: ApprovalParkSource.superseded))
         #expect(resolution(.classifier, reason: "reviewer: clear receipt=ABC").decider == .reviewer(receiptID: "abc"))
         #expect(resolution(.timeoutDefault).decider == .timeout)

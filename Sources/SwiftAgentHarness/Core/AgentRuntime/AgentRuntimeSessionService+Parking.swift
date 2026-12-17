@@ -38,6 +38,7 @@ extension AgentRuntimeSessionService {
         approvalConversationID: UUID,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        isHumanOnly: Bool = false,
         timeoutMs: Int?
     ) async {
         guard let toolCallID = call.id else { return }
@@ -69,7 +70,8 @@ extension AgentRuntimeSessionService {
                 toolName: call.name,
                 argumentsJSON: Self.encodedArguments(call.arguments),
                 route: route,
-                isElevated: isElevated
+                isElevated: isElevated,
+                isHumanOnly: isHumanOnly
             )
         )
         await deps.inputAdmission.addPark(conversationID: conversationID, park: park)
@@ -198,6 +200,13 @@ extension AgentRuntimeSessionService {
         conversationID: UUID
     ) async {
         let call = ToolCallRequest(id: toolCallID, name: approval.toolName, arguments: Self.decodedArguments(approval.argumentsJSON))
+        let automation = await toolApproval.automationApprovalContext(
+            conversationID: approval.approvalConversationId,
+            runID: park.runId,
+            call: call,
+            route: approval.route,
+            isHumanOnly: approval.isHumanOnly ?? false
+        )
         _ = await toolApproval.registerPendingToolApproval(
             conversationID: approval.approvalConversationId,
             runID: park.runId,
@@ -206,11 +215,15 @@ extension AgentRuntimeSessionService {
             isElevated: approval.isElevated,
             requestedAt: park.parkedAt
         )
-        let spec = await approvalContractSpec(
+        var spec = await approvalContractSpec(
             toolName: approval.toolName,
             route: approval.route,
             isElevated: approval.isElevated,
             arguments: call.arguments
+        )
+        spec.addToCard(
+            context: automation.map { [$0.scopeLine] } ?? [],
+            offersAllowAlways: automation?.grantable ?? true
         )
         await publishRuntimeLifecycleEventIfBound(
             RuntimeLifecycleEventPayload(

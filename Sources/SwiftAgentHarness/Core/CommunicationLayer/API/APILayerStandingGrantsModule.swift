@@ -4,7 +4,9 @@ import Vapor
 
 /// The standing-grant ledger over REST, and a person's overrule of a reviewer denial.
 ///
-/// - `GET /approvals/grants?automation=<id>` lists grants, newest first.
+/// - `GET /approvals/grants?automation=<id>` lists grants, newest first, and the operations recently denied because
+///   nobody could be asked.
+/// - `POST /approvals/grants/denied/:id/allow-always` mints the grant for one of those operations.
 /// - `DELETE /approvals/grants/:id` revokes one; revoking twice returns the same row.
 /// - `POST /conversations/:id/tool-approvals/overrule` lets one denied operation run once.
 struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
@@ -12,6 +14,13 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
 
     private struct GrantListResponse: Encodable {
         var grants: [StandingGrant]
+        var denied: [DeniedAutomationOperation]
+    }
+
+    private struct AllowDeniedRequest: Content {
+        /// A name for the deciding person, recorded as an unverified label.
+        var decidedBy: String?
+        var expiresAt: String?
     }
 
     private struct OverruleRequest: Content {
@@ -29,12 +38,49 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
             if let forbidden { return forbidden }
             let automationID = (try? req.query.get(String.self, at: "automation"))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            let filter = automationID?.isEmpty == false ? automationID : nil
             do {
-                let rows = try await dependencies.conversation.apiListStandingGrants(
-                    automationID: automationID?.isEmpty == false ? automationID : nil,
+                return Self.json(GrantListResponse(
+                    grants: try await dependencies.conversation.apiListStandingGrants(
+                        automationID: filter, ownerAccountID: owner
+                    ),
+                    denied: try await dependencies.conversation.apiListDeniedAutomationOperations(
+                        automationID: filter, ownerAccountID: owner
+                    )
+                ))
+            } catch {
+                return Self.failure(error, dependencies: dependencies)
+            }
+        }
+
+        grantsPath.post("denied", ":deniedID", "allow-always") { req async -> Response in
+            guard let deniedID = req.parameters.get("deniedID")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !deniedID.isEmpty else {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: "Invalid denied operation ID")
+            }
+            let (forbidden, owner) = dependencies.tenancyResolveCollectionOwnerScope(explicitOwner: nil)
+            if let forbidden { return forbidden }
+            var body = AllowDeniedRequest()
+            if let length = req.body.data?.readableBytes, length > 0 {
+                guard let decoded = try? req.content.decode(AllowDeniedRequest.self) else {
+                    return APILayerRESTErrorResponse.error(status: .badRequest, message: "Expected AllowDeniedRequest JSON body")
+                }
+                body = decoded
+            }
+            var expiry: Date?
+            if let raw = body.expiresAt {
+                guard let date = ISO8601DateFormatter().date(from: raw) else {
+                    return APILayerRESTErrorResponse.error(status: .badRequest, message: "expiresAt must be an ISO-8601 time")
+                }
+                expiry = date
+            }
+            do {
+                return Self.json(try await dependencies.conversation.apiAllowDeniedAutomationOperation(
+                    id: deniedID,
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy),
+                    expiresAt: expiry,
                     ownerAccountID: owner
-                )
-                return Self.json(GrantListResponse(grants: rows))
+                ))
             } catch {
                 return Self.failure(error, dependencies: dependencies)
             }
@@ -50,7 +96,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
             do {
                 guard let grant = try await dependencies.conversation.apiRevokeStandingGrant(
                     id: grantID,
-                    by: owner?.uuidString ?? "api.rest",
+                    by: APISessionContext.approvalDecider(),
                     ownerAccountID: owner
                 ) else {
                     return APILayerRESTErrorResponse.error(status: .notFound, message: "Standing grant not found")
@@ -78,7 +124,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
                     toolName: body.toolName,
                     arguments: body.arguments,
                     route: body.route ?? .user,
-                    decidedBy: APISessionContext.authenticatedOwnerAccountID?.uuidString ?? body.decidedBy
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy)
                 )
                 guard overruled else {
                     return APILayerRESTErrorResponse.error(
@@ -105,6 +151,12 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
 
     private static func failure(_ error: Error, dependencies: APILayerRouteDependencies) -> Response {
         switch error {
+        case DeniedAutomationOperationError.notFound:
+            return APILayerRESTErrorResponse.error(status: .notFound, message: "Denied operation not found")
+        case DeniedAutomationOperationError.notGrantable:
+            return APILayerRESTErrorResponse.error(status: .conflict, message: "This operation can't become a standing grant")
+        case DeniedAutomationOperationError.notAuthorized:
+            return APILayerRESTErrorResponse.error(status: .forbidden, message: "No approval authority over this automation")
         case ToolApprovalOverruleError.ownerRequired:
             return APILayerRESTErrorResponse.error(status: .forbidden, message: "An authenticated owner is required")
         case is APILayerConversationAPIError:

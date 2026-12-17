@@ -55,6 +55,36 @@ struct HarnessTriggerRuntimeAdapter: TriggerRuntimeDispatching {
         originSenderIsOwner: Bool?,
         requestID: String?
     ) async throws {
+        try await dispatchTriggerMessage(
+            conversationID: conversationID,
+            text: text,
+            systemReminder: systemReminder,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            requestID: requestID,
+            automation: nil
+        )
+    }
+
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?,
+        automation: AutomationReference?
+    ) async throws {
         try await HarnessEmbeddedMutation.dispatchTriggerMessage(
             conversationID: conversationID,
             text: text,
@@ -67,6 +97,7 @@ struct HarnessTriggerRuntimeAdapter: TriggerRuntimeDispatching {
             originSenderID: originSenderID,
             originSenderIsOwner: originSenderIsOwner,
             requestID: requestID,
+            automation: automation,
             session: session,
             fallbackRuntime: runtime
         )

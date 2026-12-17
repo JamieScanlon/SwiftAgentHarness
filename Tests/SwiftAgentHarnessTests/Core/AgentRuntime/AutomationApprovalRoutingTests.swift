@@ -61,7 +61,9 @@ struct AutomationApprovalRoutingTests {
             sessionKey: "cron:isolated:nightly"
         )
         try await beforeRun(hostID)
-        let response = try await manager.sendMessageAndStreamResponse(definition.prompt, images: [], conversationID: hostID)
+        let response = try #require(await AutomationRunTestSupport.send(
+            manager, definition.prompt, conversationID: hostID, automation: reference
+        ))
         await awaitStreamingRunSettled(manager, response: response, timeoutMS: 15_000)
         return (await publisher.runtimeLifecycleEvents(for: hostID), try await manager.listMessages(conversationID: hostID))
     }
@@ -74,6 +76,10 @@ struct AutomationApprovalRoutingTests {
         let result = try #require(messages.first { $0.role == .tool && $0.toolCallId == "call_no_surface" })
         #expect(result.content.hasPrefix("Denied: no approval surface is connected for \u{201C}Nightly report\u{201D}'s owner"))
         #expect(result.content.contains("grants ledger"))
+        let denied = try #require(await manager.deniedAutomationOperations(automation: reference).first)
+        #expect(denied.binding == ToolCallApprovalBinding.from(toolName: toolName, arguments: .object([:])))
+        #expect(denied.toolCallID == "call_no_surface")
+        #expect(denied.grantable)
     }
 
     @Test("The card says up front what allow always would mint")
@@ -119,8 +125,10 @@ struct AutomationApprovalRoutingTests {
             let service = await manager.services.toolApprovalRuntimeService
             _ = await service.standingGrants.mint(
                 definition: definition, binding: binding, operation: "`\(toolName)`",
-                mintingRecord: StandingGrantMintingRecord(conversationID: hostID, toolCallID: "earlier", decidedAt: Date()),
-                mintedBy: "alex", expiresAt: nil
+                decision: StandingGrantMintingDecision(
+                    decidedBy: .host, decidedAt: Date(), approvalID: "earlier", conversationID: hostID, toolCallID: "earlier"
+                ),
+                expiresAt: nil
             )
         }
         #expect(!lifecycle.contains { $0.name == .toolApprovalRequired })
@@ -185,18 +193,20 @@ struct AutomationApprovalUnitTests {
         let hostID = try await session.createConversation(with: section6Model(), userSystemPrompt: "a", origin: .system)
         let service = await session.services.toolApprovalRuntimeService
         let plain = ToolCallRequest(id: "a", name: "bash", arguments: .object(["command": .string("git status")]))
-        #expect(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: false) == nil)
-        try await session.stampTriggerHostConversation(
-            conversationID: hostID,
-            trigger: HarnessTrigger(id: "t", source: .cron, payload: "p", initiator: TriggerInitiator(kind: .system), trust: .system),
-            sessionKey: "cron:isolated:nightly"
-        )
-        let context = try #require(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: false))
-        #expect(context.grantable)
-        #expect(!context.canAskPerson)
+        func context(_ call: ToolCallRequest, runID: UUID, isHumanOnly: Bool = false) async -> AutomationApprovalContext? {
+            await service.automationApprovalContext(
+                conversationID: hostID, runID: runID, call: call, route: .user, isHumanOnly: isHumanOnly
+            )
+        }
+        let person = await AutomationRunTestSupport.openRun(session, conversationID: hostID, automation: nil)
+        #expect(await context(plain, runID: person) == nil)
+        let fire = await AutomationRunTestSupport.openRun(session, conversationID: hostID, automation: reference)
+        let granted = try #require(await context(plain, runID: fire))
+        #expect(granted.grantable)
+        #expect(!granted.canAskPerson)
         let eval = ToolCallRequest(id: "b", name: "bash", arguments: .object(["command": .string("python3 -c 1")]))
-        #expect(await service.automationApprovalContext(conversationID: hostID, call: eval, isHumanOnly: false)?.grantable == false)
-        #expect(await service.automationApprovalContext(conversationID: hostID, call: plain, isHumanOnly: true)?.grantable == false)
+        #expect(await context(eval, runID: fire)?.grantable == false)
+        #expect(await context(plain, runID: fire, isHumanOnly: true)?.grantable == false)
     }
 
     @Test("A second card for the same automation waits until the first is answered; others don't")

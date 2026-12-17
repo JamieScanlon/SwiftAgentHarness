@@ -8,7 +8,7 @@ public enum ConversationHarnessMetadataKeys {
         "_transformDebug",
         DeferredToolLoading.metadataKey,
         DeferredToolDirectory.metadataKey,
-        // A trigger host conversation is how the runtime recognizes an automation's runs for standing grants.
+        // A delegated fire's worker takes its automation from the host conversation's session key.
         TriggerHostConversationMetadata.triggerHostKey,
         TriggerHostConversationMetadata.sessionKeyKey,
         TriggerHostConversationMetadata.triggerFingerprintKey,

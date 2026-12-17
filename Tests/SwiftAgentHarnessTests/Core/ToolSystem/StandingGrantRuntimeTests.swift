@@ -16,9 +16,20 @@ private actor MutableAutomationLookup: AutomationDefinitionLookup {
     }
 }
 
+private actor RevocableAuthority: AutomationApprovalAuthorityChecking {
+    private var withdrawn: Set<ApprovalPrincipal> = []
+
+    func withdraw(_ principal: ApprovalPrincipal) { withdrawn.insert(principal) }
+
+    func holdsApprovalAuthority(_ principal: ApprovalPrincipal, over automation: AutomationDefinition) -> Bool {
+        !withdrawn.contains(principal)
+    }
+}
+
 @Suite("Standing grants in the approval runtime")
 struct StandingGrantRuntimeTests {
     private let reference = AutomationReference(kind: .schedule, id: "nightly")
+    private let alex = ApprovalDeciderIdentity(principal: .account(UUID()), unverifiedLabel: "alex")
 
     private func definition(generation: Int = 0) -> AutomationDefinition {
         AutomationDefinition(
@@ -33,11 +44,11 @@ struct StandingGrantRuntimeTests {
         let lookup: MutableAutomationLookup
         let hostID: UUID
         /// The fire whose call was asked about; later fires are new runs.
-        let runID = UUID()
+        let runID: UUID
     }
 
-    /// A runtime session with an automation's host conversation, as the trigger dispatcher creates it.
-    private func fixture(sessionKey: String = "cron:isolated:nightly", stamp: Bool = true) async throws -> Fixture {
+    /// A runtime session with a conversation and one open run in it: the automation's, or an interactive one.
+    private func fixture(stamp: Bool = true, automation: Bool = true) async throws -> Fixture {
         let session = HarnessRuntimeSession(
             container: try section6Container(),
             harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence()
@@ -52,13 +63,19 @@ struct StandingGrantRuntimeTests {
                     id: "nightly-1", source: .cron, payload: "summarise the night's reports",
                     initiator: TriggerInitiator(kind: .system), trust: .system
                 ),
-                sessionKey: sessionKey
+                sessionKey: "cron:isolated:nightly"
             )
         }
         let lookup = MutableAutomationLookup()
         await lookup.set(definition(), for: reference)
         await session.installAutomationDefinitionLookup(lookup)
-        return Fixture(session: session, service: await session.services.toolApprovalRuntimeService, lookup: lookup, hostID: hostID)
+        let runID = await AutomationRunTestSupport.openRun(
+            session, conversationID: hostID, automation: automation ? reference : nil
+        )
+        return Fixture(
+            session: session, service: await session.services.toolApprovalRuntimeService, lookup: lookup,
+            hostID: hostID, runID: runID
+        )
     }
 
     private func ask(_ fixture: Fixture, command: String, callID: String = "c1") async -> ToolCallRequest {
@@ -72,14 +89,15 @@ struct StandingGrantRuntimeTests {
     private func allowAlways(_ fixture: Fixture, expiresAt: Date? = nil) async throws {
         try await fixture.service.resolveToolApprovalForAPI(
             conversationID: fixture.hostID, runID: fixture.runID, toolName: "bash", route: .user,
-            status: .approved, source: "api", reason: nil, durable: true, decidedBy: "alex", expiresAt: expiresAt
+            status: .approved, source: "api", reason: nil, durable: true, decidedBy: alex, expiresAt: expiresAt
         )
     }
 
     /// What a later fire of the automation starts with.
     private func priorDecisions(_ fixture: Fixture) async -> ToolPriorDecisions {
-        await fixture.service.configurationApplyingToolApprovals(
-            HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: UUID()
+        let later = await AutomationRunTestSupport.openRun(fixture.session, conversationID: fixture.hostID, automation: reference)
+        return await fixture.service.configurationApplyingToolApprovals(
+            HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: later
         ).priorDecisions
     }
 
@@ -96,20 +114,23 @@ struct StandingGrantRuntimeTests {
         #expect(grant.automation == reference)
         #expect(grant.scope == "automation:nightly")
         #expect(grant.binding == ToolCallApprovalBinding.from(call: call))
-        #expect(grant.mintedBy == "alex")
+        #expect(grant.mintingDecision.decidedBy == alex)
         #expect(grant.expiresAt == expiry)
-        #expect(grant.mintingRecord.conversationID == fixture.hostID)
-        #expect(grant.mintingRecord.toolCallID == "c1")
+        #expect(grant.mintingDecision.conversationID == fixture.hostID)
+        #expect(grant.mintingDecision.toolCallID == "c1")
+        #expect(grant.mintingDecision.approvalID.contains(fixture.runID.uuidString))
         #expect(grant.operation.contains("git status"))
 
         let resolution = try #require(await fixture.service.toolApprovalResolution(
             conversationID: fixture.hostID, runID: fixture.runID, binding: grant.binding
         ))
         #expect(resolution.decision == .allowOnce)
+        let later = await AutomationRunTestSupport.openRun(fixture.session, conversationID: fixture.hostID, automation: reference)
         let configuration = await fixture.service.configurationApplyingToolApprovals(
-            HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: UUID()
+            HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: later
         )
         #expect(configuration.preApprovedToolRules.isEmpty)
+        #expect(configuration.priorDecisions.standingGrants.first?.citation.mintedBy == alex.principal.displayName)
         #expect(configuration.priorDecisions.standingGrants.map(\.binding) == [grant.binding])
         #expect(configuration.priorDecisions.standingGrants.first?.citation.useNumber == 1)
         #expect(configuration.priorDecisions.standingGrants.first?.citation.automationName == "Nightly report")
@@ -167,11 +188,11 @@ struct StandingGrantRuntimeTests {
         _ = await ask(fixture, command: "git status")
         try await allowAlways(fixture)
         let grant = try #require(await fixture.session.standingGrants().first)
-        let revoked = try await fixture.session.revokeStandingGrant(id: grant.id, by: "alex")
+        let revoked = try await fixture.session.revokeStandingGrant(id: grant.id, by: alex)
         #expect(revoked?.state == .revoked)
         #expect(await priorDecisions(fixture).standingGrants.isEmpty)
-        let again = try await fixture.session.revokeStandingGrant(id: grant.id, by: "sam")
-        #expect(again?.revokedBy == "alex")
+        let again = try await fixture.session.revokeStandingGrant(id: grant.id, by: .host)
+        #expect(again?.revokedBy == alex)
         #expect(try await fixture.session.revokeStandingGrant(id: "g-missing") == nil)
     }
 
@@ -191,9 +212,9 @@ struct StandingGrantRuntimeTests {
         #expect(resolution?.decision == .allowOnce)
     }
 
-    @Test("Outside an automation, allow always still writes an ordinary rule")
-    func ordinaryConversation() async throws {
-        let fixture = try await fixture(stamp: false)
+    @Test("An interactive turn in the automation's own conversation still writes an ordinary rule")
+    func interactiveTurn() async throws {
+        let fixture = try await fixture(automation: false)
         _ = await ask(fixture, command: "git status")
         try await allowAlways(fixture)
         #expect(await fixture.session.standingGrants().isEmpty)
@@ -203,6 +224,107 @@ struct StandingGrantRuntimeTests {
         #expect(!configuration.preApprovedToolRules.isEmpty)
     }
 
+    @Test("A schedule threaded into a person's conversation mints grants that the person's own turns never use")
+    func threadedSchedule() async throws {
+        let fixture = try await fixture(stamp: false)
+        _ = await ask(fixture, command: "git status")
+        try await allowAlways(fixture)
+        #expect(await fixture.session.standingGrants().first?.automation == reference)
+
+        let person = await AutomationRunTestSupport.openRun(fixture.session, conversationID: fixture.hostID, automation: nil)
+        let theirs = await fixture.service.configurationApplyingToolApprovals(
+            HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: person
+        )
+        #expect(theirs.priorDecisions.standingGrants.isEmpty)
+        #expect(theirs.preApprovedToolRules.isEmpty)
+        #expect(await priorDecisions(fixture).standingGrants.count == 1)
+    }
+
+    @Test("An answer that arrives after the automation's run ended still mints a grant, never a rule")
+    func lateAnswer() async throws {
+        let fixture = try await fixture()
+        _ = await ask(fixture, command: "git status")
+        await AutomationRunTestSupport.openRun(fixture.session, conversationID: fixture.hostID, automation: nil)
+        try await allowAlways(fixture)
+        #expect(await fixture.session.standingGrants().count == 1)
+    }
+
+    @Test("A tool tagged human-only never becomes a grant, whatever the answer says")
+    func humanOnlyTag() async throws {
+        let fixture = try await fixture()
+        let call = ToolCallRequest(id: "c1", name: "bash", arguments: .object(["command": .string("git status")]))
+        let context = try #require(await fixture.service.automationApprovalContext(
+            conversationID: fixture.hostID, runID: fixture.runID, call: call, route: .user, isHumanOnly: true
+        ))
+        #expect(!context.grantable)
+        _ = await ask(fixture, command: "git status")
+        try await allowAlways(fixture)
+        #expect(await fixture.session.standingGrants().isEmpty)
+    }
+
+    @Test("A grant dies when the person who minted it loses authority over the automation")
+    func authorityWithdrawn() async throws {
+        let fixture = try await fixture()
+        let authority = RevocableAuthority()
+        await fixture.session.installAutomationApprovalAuthority(authority)
+        _ = await ask(fixture, command: "git status")
+        try await allowAlways(fixture)
+        #expect(await priorDecisions(fixture).standingGrants.count == 1)
+        await authority.withdraw(alex.principal)
+        #expect(await priorDecisions(fixture).standingGrants.isEmpty)
+        let grant = try #require(await fixture.session.standingGrants().first)
+        #expect(grant.state == .invalidated)
+        #expect(grant.invalidation == .decisionWithdrawn)
+    }
+
+    @Test("Someone with no authority over the automation can't mint a grant")
+    func mintingNeedsAuthority() async throws {
+        let fixture = try await fixture()
+        var owned = definition()
+        owned.ownerAccountID = UUID()
+        await fixture.lookup.set(owned, for: reference)
+        _ = await ask(fixture, command: "git status")
+        try await allowAlways(fixture)
+        #expect(await fixture.session.standingGrants().isEmpty)
+    }
+
+    @Test("Deleting the conversation the approval was raised in withdraws the decision")
+    func conversationDeleted() async throws {
+        let fixture = try await fixture()
+        _ = await ask(fixture, command: "git status")
+        try await allowAlways(fixture)
+        let other = try await fixture.session.createConversation(with: section6Model(), userSystemPrompt: "x", origin: .system)
+        try await fixture.session.deleteConversation(conversationID: fixture.hostID, hard: true)
+        let run = await AutomationRunTestSupport.openRun(fixture.session, conversationID: other, automation: reference)
+        #expect(await fixture.service.standingGrantCandidates(conversationID: other, runID: run).isEmpty)
+        #expect(await fixture.session.standingGrants().first?.invalidation == .decisionWithdrawn)
+    }
+
+    @Test("A denied operation can be allowed from the ledger until the automation is edited")
+    func allowDenied() async throws {
+        let fixture = try await fixture()
+        let call = ToolCallRequest(id: "c1", name: "bash", arguments: .object(["command": .string("git status")]))
+        let context = try #require(await fixture.service.automationApprovalContext(
+            conversationID: fixture.hostID, runID: fixture.runID, call: call, route: .user, isHumanOnly: false
+        ))
+        await fixture.service.recordUnansweredAutomationCall(context, conversationID: fixture.hostID, call: call)
+        let row = try #require(await fixture.session.deniedAutomationOperations(automation: reference).first)
+        #expect(row.scopeLine == context.scopeLine)
+
+        await fixture.lookup.set(definition(generation: 1), for: reference)
+        #expect(await fixture.session.deniedAutomationOperations().isEmpty)
+        await #expect(throws: DeniedAutomationOperationError.notFound) {
+            try await fixture.session.allowDeniedAutomationOperation(id: row.id, decidedBy: alex)
+        }
+
+        await fixture.lookup.set(definition(), for: reference)
+        let grant = try await fixture.session.allowDeniedAutomationOperation(id: row.id, decidedBy: alex)
+        #expect(grant.mintingDecision.decidedBy == alex)
+        #expect(grant.mintingDecision.approvalID == row.id)
+        #expect(await fixture.session.deniedAutomationOperations().isEmpty)
+        #expect(await priorDecisions(fixture).standingGrants.map(\.binding) == [ToolCallApprovalBinding.from(call: call)])
+    }
+
     @Test("Without an installed lookup no run is an automation's")
     func noLookup() async throws {
         let session = HarnessRuntimeSession(
@@ -210,23 +332,8 @@ struct StandingGrantRuntimeTests {
             harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence()
         )
         let hostID = try await session.createConversation(with: section6Model(), userSystemPrompt: "x", origin: .system)
-        try await session.stampTriggerHostConversation(
-            conversationID: hostID,
-            trigger: HarnessTrigger(id: "t", source: .cron, payload: "p", initiator: TriggerInitiator(kind: .system), trust: .system),
-            sessionKey: "cron:isolated:nightly"
-        )
+        let runID = await AutomationRunTestSupport.openRun(session, conversationID: hostID, automation: reference)
         let service = await session.services.toolApprovalRuntimeService
-        #expect(await service.automation(forConversation: hostID) == nil)
-    }
-
-    @Test("A sub-agent of an automation run belongs to the same automation")
-    func subAgentRun() async throws {
-        let fixture = try await fixture()
-        let child = try await fixture.service.deps.persistenceDomain.createIsolatedSubAgent(
-            parentConversationID: fixture.hostID, selectedModel: section6Model(), userSystemPrompt: "child",
-            interactionMode: .chat
-        )
-        let found = await fixture.service.automation(forConversation: child.id)
-        #expect(found?.reference == reference)
+        #expect(await service.automation(conversationID: hostID, runID: runID) == nil)
     }
 }

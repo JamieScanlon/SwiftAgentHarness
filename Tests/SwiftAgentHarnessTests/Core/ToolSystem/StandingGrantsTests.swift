@@ -18,11 +18,16 @@ private func definition(_ id: String = "nightly", generation: Int = 0) -> Automa
     )
 }
 
-private func record(_ conversationID: UUID = UUID()) -> StandingGrantMintingRecord {
-    StandingGrantMintingRecord(conversationID: conversationID, toolCallID: "c1", decidedAt: Date())
+private let alex = ApprovalDeciderIdentity(principal: .account(UUID()), unverifiedLabel: "alex")
+private let sam = ApprovalDeciderIdentity(principal: .account(UUID()), unverifiedLabel: "sam")
+
+private func decision(_ decider: ApprovalDeciderIdentity = .host) -> StandingGrantMintingDecision {
+    StandingGrantMintingDecision(
+        decidedBy: decider, decidedAt: Date(), approvalID: "approval-1", conversationID: UUID(), toolCallID: "c1"
+    )
 }
 
-private let recordAlwaysExists: @Sendable (StandingGrantMintingRecord) async -> Bool = { _ in true }
+private let alwaysStands: @Sendable (StandingGrantMintingDecision, AutomationDefinition) async -> Bool = { _, _ in true }
 
 @Suite("Automation references")
 struct AutomationReferenceTests {
@@ -35,6 +40,30 @@ struct AutomationReferenceTests {
     func parses(key: String, expected: AutomationReference) {
         #expect(AutomationReference.from(sessionKey: key) == expected)
         #expect(expected.scope == "automation:\(expected.id)")
+    }
+
+    @Test("A trigger names its automation only when a definition fired it")
+    func fromTrigger() {
+        func trigger(_ source: TriggerSource, _ metadata: [String: String]) -> HarnessTrigger {
+            HarnessTrigger(
+                id: "t", source: source, sourceMetadata: metadata, payload: "p",
+                initiator: TriggerInitiator(kind: .system), trust: .system
+            )
+        }
+        #expect(AutomationReference.from(trigger: trigger(.cron, ["cronJobId": "nightly"])) == AutomationReference(kind: .schedule, id: "nightly"))
+        #expect(AutomationReference.from(trigger: trigger(.webhook, ["routeName": "deploys"])) == AutomationReference(kind: .webhook, id: "deploys"))
+        #expect(AutomationReference.from(trigger: trigger(.cron, [:])) == nil)
+        #expect(AutomationReference.from(trigger: trigger(.fileEvent, ["routeName": "deploys"])) == nil)
+        #expect(AutomationReference.from(trigger: trigger(.channel, ["cronJobId": "nightly"])) == nil)
+        #expect(AutomationReference(kind: .schedule, id: "nightly").authSource == InputAuthSource(kind: .trigger, ref: "schedule:nightly"))
+    }
+
+    @Test("Only a delegated host's session key names the automation its sub-agents work for")
+    func delegating() {
+        #expect(AutomationReference.delegating(sessionKey: "cron:delegated:nightly")?.id == "nightly")
+        #expect(AutomationReference.delegating(sessionKey: "webhook:delegated:deploys")?.id == "deploys")
+        #expect(AutomationReference.delegating(sessionKey: "cron:isolated:nightly") == nil)
+        #expect(AutomationReference.delegating(sessionKey: "webhook:deploys") == nil)
     }
 
     @Test("Other session keys name none", arguments: ["", "cron:isolated:", "cron:x", "webhook:", "channel:slack:1", "webhook:a:b"])
@@ -81,7 +110,7 @@ struct StandingGrantLedgerTests {
         let expiry = Date().addingTimeInterval(3600)
         let grant = await ledger.mint(
             definition: definition(), binding: binding, operation: "`bash` `git status`",
-            mintingRecord: record(), mintedBy: "alex", expiresAt: expiry
+            decision: decision(alex), expiresAt: expiry
         )
         #expect(grant.id.hasPrefix("g-"))
         #expect(grant.id.count == 10)
@@ -89,67 +118,68 @@ struct StandingGrantLedgerTests {
         #expect(grant.state == .active)
         #expect(grant.generation == 0)
         #expect(grant.expiresAt == expiry)
-        #expect(grant.mintedBy == "alex")
+        #expect(grant.mintingDecision.decidedBy == alex)
+        #expect(grant.mintingDecision.approvalID == "approval-1")
         let again = await ledger.mint(
             definition: definition(), binding: binding, operation: "x",
-            mintingRecord: record(), mintedBy: "sam", expiresAt: nil
+            decision: decision(sam), expiresAt: nil
         )
         #expect(again == grant)
         #expect(await ledger.list().count == 1)
     }
 
-    @Test("A grant is usable only while unexpired, at its generation, with its automation and minting record")
+    @Test("A grant is usable only while unexpired, at its generation, with its automation and minting decision")
     func checks() async {
         let ledger = StandingGrantLedger()
         let reference = definition().reference
         let now = Date()
         let expiring = await ledger.mint(definition: definition(), binding: bashBinding("ls"), operation: "ls",
-                                         mintingRecord: record(), mintedBy: nil, expiresAt: now.addingTimeInterval(60), now: now)
+                                         decision: decision(), expiresAt: now.addingTimeInterval(60), now: now)
         let lasting = await ledger.mint(definition: definition(), binding: bashBinding("git status"), operation: "git",
-                                        mintingRecord: record(), mintedBy: nil, expiresAt: nil, now: now)
+                                        decision: decision(), expiresAt: nil, now: now)
 
-        let fresh = await ledger.usableGrants(for: reference, definition: definition(), recordExists: recordAlwaysExists, now: now)
+        let fresh = await ledger.usableGrants(for: reference, definition: definition(), decisionStands: alwaysStands, now: now)
         #expect(Set(fresh.usable.map(\.id)) == [expiring.id, lasting.id])
         #expect(fresh.transitions.isEmpty)
 
         let later = await ledger.usableGrants(
-            for: reference, definition: definition(), recordExists: recordAlwaysExists, now: now.addingTimeInterval(61)
+            for: reference, definition: definition(), decisionStands: alwaysStands, now: now.addingTimeInterval(61)
         )
         #expect(later.usable.map(\.id) == [lasting.id])
         #expect(later.transitions.map(\.kind) == [.expired])
         #expect(await ledger.grant(id: expiring.id)?.state == .expired)
 
-        let edited = await ledger.usableGrants(for: reference, definition: definition(generation: 1), recordExists: recordAlwaysExists)
+        let edited = await ledger.usableGrants(for: reference, definition: definition(generation: 1), decisionStands: alwaysStands)
         #expect(edited.usable.isEmpty)
         #expect(edited.transitions.map(\.grant.invalidation) == [.definitionChanged])
         // Restoring the old definition doesn't bring an invalidated grant back.
-        #expect(await ledger.usableGrants(for: reference, definition: definition(), recordExists: recordAlwaysExists).usable.isEmpty)
+        #expect(await ledger.usableGrants(for: reference, definition: definition(), decisionStands: alwaysStands).usable.isEmpty)
     }
 
-    @Test("Deleting the automation or its minting record invalidates its grants")
+    @Test("Deleting the automation or withdrawing the minting decision invalidates its grants")
     func invalidation() async {
         let ledger = StandingGrantLedger()
         let reference = definition().reference
         let deletedCase = await ledger.mint(definition: definition(), binding: bashBinding("ls"), operation: "ls",
-                                            mintingRecord: record(), mintedBy: nil, expiresAt: nil)
-        let gone = await ledger.usableGrants(for: reference, definition: nil, recordExists: recordAlwaysExists)
+                                            decision: decision(), expiresAt: nil)
+        let gone = await ledger.usableGrants(for: reference, definition: nil, decisionStands: alwaysStands)
         #expect(gone.transitions.map(\.grant.invalidation) == [.automationDeleted])
         #expect(await ledger.grant(id: deletedCase.id)?.state == .invalidated)
 
         let orphan = await ledger.mint(definition: definition(), binding: bashBinding("pwd"), operation: "pwd",
-                                       mintingRecord: record(), mintedBy: nil, expiresAt: nil)
-        let result = await ledger.usableGrants(for: reference, definition: definition(), recordExists: { _ in false })
+                                       decision: decision(), expiresAt: nil)
+        let result = await ledger.usableGrants(for: reference, definition: definition(), decisionStands: { _, _ in false })
         #expect(result.usable.isEmpty)
         #expect(result.transitions.map(\.grant.id) == [orphan.id])
-        #expect(result.transitions.map(\.grant.invalidation) == [.mintingRecordGone])
+        #expect(result.transitions.map(\.grant.invalidation) == [.decisionWithdrawn])
     }
 
     @Test("Grants for other automations are untouched")
     func scoping() async {
         let ledger = StandingGrantLedger()
         let other = await ledger.mint(definition: definition("other"), binding: bashBinding("ls"), operation: "ls",
-                                      mintingRecord: record(), mintedBy: nil, expiresAt: nil)
-        let result = await ledger.usableGrants(for: definition().reference, definition: nil, recordExists: recordAlwaysExists)
+                                      decision: decision(), expiresAt: nil)
+        let result = await ledger.usableGrants(for: definition().reference, definition: nil, decisionStands: alwaysStands)
         #expect(result.usable.isEmpty)
         #expect(result.transitions.isEmpty)
         #expect(await ledger.grant(id: other.id)?.state == .active)
@@ -161,19 +191,19 @@ struct StandingGrantLedgerTests {
     func usesAndRevoke() async {
         let ledger = StandingGrantLedger()
         let grant = await ledger.mint(definition: definition(), binding: bashBinding("ls"), operation: "ls",
-                                      mintingRecord: record(), mintedBy: nil, expiresAt: nil)
+                                      decision: decision(), expiresAt: nil)
         #expect(await ledger.recordUse(grant.id)?.useCount == 1)
         #expect(await ledger.recordUse(grant.id)?.useCount == 2)
-        let revoked = await ledger.revoke(grant.id, by: "alex")
+        let revoked = await ledger.revoke(grant.id, by: alex)
         #expect(revoked?.changed == true)
         #expect(revoked?.grant.state == .revoked)
-        #expect(revoked?.grant.revokedBy == "alex")
-        let twice = await ledger.revoke(grant.id, by: "sam")
+        #expect(revoked?.grant.revokedBy == alex)
+        let twice = await ledger.revoke(grant.id, by: sam)
         #expect(twice?.changed == false)
-        #expect(twice?.grant.revokedBy == "alex")
+        #expect(twice?.grant.revokedBy == alex)
         #expect(await ledger.recordUse(grant.id) == nil)
         #expect(await ledger.revoke("g-missing") == nil)
-        #expect(await ledger.usableGrants(for: definition().reference, definition: definition(), recordExists: recordAlwaysExists).usable.isEmpty)
+        #expect(await ledger.usableGrants(for: definition().reference, definition: definition(), decisionStands: alwaysStands).usable.isEmpty)
     }
 
     @Test("The list reads expired grants as expired and can filter by owner")
@@ -184,9 +214,9 @@ struct StandingGrantLedgerTests {
         let ledger = StandingGrantLedger()
         let now = Date()
         _ = await ledger.mint(definition: owned, binding: bashBinding("ls"), operation: "ls",
-                              mintingRecord: record(), mintedBy: nil, expiresAt: now.addingTimeInterval(-1), now: now.addingTimeInterval(-10))
+                              decision: decision(), expiresAt: now.addingTimeInterval(-1), now: now.addingTimeInterval(-10))
         _ = await ledger.mint(definition: definition(), binding: bashBinding("pwd"), operation: "pwd",
-                              mintingRecord: record(), mintedBy: nil, expiresAt: nil, now: now)
+                              decision: decision(), expiresAt: nil, now: now)
         let all = await ledger.list(now: now)
         #expect(all.map(\.operation) == ["pwd", "ls"])
         #expect(all.last?.state == .expired)
@@ -199,13 +229,92 @@ struct StandingGrantLedgerTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let first = StandingGrantLedger(store: FileStandingGrantStore(fileURL: url))
         let grant = await first.mint(definition: definition(), binding: bashBinding("ls"), operation: "ls",
-                                     mintingRecord: record(), mintedBy: "alex", expiresAt: nil)
+                                     decision: decision(alex), expiresAt: nil)
         _ = await first.recordUse(grant.id)
         let second = StandingGrantLedger(store: FileStandingGrantStore(fileURL: url))
         let reloaded = await second.grant(id: grant.id)
         #expect(reloaded?.useCount == 1)
         #expect(reloaded?.binding == grant.binding)
         #expect(reloaded?.automation == grant.automation)
+    }
+}
+
+@Suite("Denied operations in the grants ledger")
+struct DeniedAutomationOperationTests {
+    private func deny(
+        _ ledger: StandingGrantLedger, _ command: String, _ definition: AutomationDefinition, at now: Date = Date()
+    ) async -> DeniedAutomationOperation {
+        await ledger.recordDenied(
+            definition: definition, binding: bashBinding(command), operation: command, scopeLine: "line",
+            grantable: true, conversationID: UUID(), toolCallID: "c1", now: now
+        )
+    }
+
+    @Test("Denying the same operation again updates its row")
+    func deduplicates() async {
+        let ledger = StandingGrantLedger()
+        let start = Date()
+        let first = await deny(ledger, "git status", definition(), at: start)
+        let again = await deny(ledger, "git status", definition(), at: start.addingTimeInterval(60))
+        #expect(first.id.hasPrefix("d-"))
+        #expect(again.id == first.id)
+        #expect(again.denialCount == 2)
+        #expect(again.firstDeniedAt == start)
+        #expect(await ledger.deniedOperations(now: start.addingTimeInterval(60)) == [again])
+        let edited = await deny(ledger, "git status", definition(generation: 1), at: start)
+        #expect(edited.id != first.id)
+    }
+
+    @Test("Rows are bounded per automation and drop off when they stop being recent")
+    func bounded() async {
+        let ledger = StandingGrantLedger()
+        let start = Date()
+        _ = await deny(ledger, "pwd", definition("other"), at: start)
+        for index in 0..<(StandingGrantLedger.deniedOperationLimit + 5) {
+            _ = await deny(ledger, "git show \(index)", definition(), at: start.addingTimeInterval(Double(index)))
+        }
+        let mine = await ledger.deniedOperations(automation: definition().reference, now: start)
+        #expect(mine.count == StandingGrantLedger.deniedOperationLimit)
+        #expect(mine.first?.operation == "git show \(StandingGrantLedger.deniedOperationLimit + 4)")
+        #expect(await ledger.deniedOperations(automation: definition("other").reference, now: start).count == 1)
+        let later = start.addingTimeInterval(StandingGrantLedger.deniedOperationLifetime + 3600)
+        #expect(await ledger.deniedOperations(now: later).isEmpty)
+    }
+
+    @Test("The file store keeps denied operations beside the grants")
+    func fileStore() async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("grants-\(UUID().uuidString).json")
+        let denied = url.deletingPathExtension().path + "-denied.json"
+        defer { try? FileManager.default.removeItem(atPath: denied) }
+        let row = await deny(StandingGrantLedger(store: FileStandingGrantStore(fileURL: url)), "git status", definition())
+        let reloaded = await StandingGrantLedger(store: FileStandingGrantStore(fileURL: url)).deniedOperations()
+        #expect(reloaded.map(\.id) == [row.id])
+        #expect(reloaded.first?.binding == row.binding)
+    }
+}
+
+@Suite("Who decided an approval")
+struct ApprovalDeciderIdentityTests {
+    @Test("A client's name is a cleaned label that never changes the principal")
+    func label() {
+        let identity = ApprovalDeciderIdentity(principal: .host, unverifiedLabel: " al\nex ")
+        #expect(identity.unverifiedLabel == "al ex")
+        #expect(identity.principal == .host)
+        #expect(ApprovalDeciderIdentity(principal: .host, unverifiedLabel: "  ").unverifiedLabel == nil)
+        #expect(ApprovalDeciderIdentity(principal: .host, unverifiedLabel: String(repeating: "x", count: 500)).unverifiedLabel?.count == 80)
+        #expect(!identity.principal.displayName.contains("al"))
+    }
+
+    @Test("Ownership decides authority: an account over its own automations, or those nobody owns")
+    func ownership() async {
+        let owner = UUID()
+        var owned = definition()
+        owned.ownerAccountID = owner
+        let authority = OwnershipAutomationApprovalAuthority()
+        #expect(await authority.holdsApprovalAuthority(.account(owner), over: owned))
+        #expect(await !authority.holdsApprovalAuthority(.account(UUID()), over: owned))
+        #expect(await authority.holdsApprovalAuthority(.account(UUID()), over: definition()))
+        #expect(await authority.holdsApprovalAuthority(.host, over: owned))
     }
 }
 

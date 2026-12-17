@@ -20,14 +20,16 @@ struct ApprovalParkTests {
         model: ApprovalScriptedLLM,
         authority: (any RequesterAuthorityChecking)? = nil,
         createConversation: Bool = false,
-        parkPolicy: ParkPolicy? = nil
+        parkPolicy: ParkPolicy? = nil,
+        automations: (any AutomationDefinitionLookup)? = nil
     ) async throws -> RestartHost {
         try await store.boot(
             authority: authority,
             createConversation: createConversation,
             toolPolicy: policy(),
             model: model,
-            parkPolicy: parkPolicy
+            parkPolicy: parkPolicy,
+            automations: automations
         )
     }
 
@@ -59,11 +61,13 @@ struct ApprovalParkTests {
     /// Parks an approval in a host that is then abandoned without a shutdown, as a crashed process is.
     private static func parkThenCrash(
         _ store: RestartRecoveryStore,
-        model: ApprovalScriptedLLM
+        model: ApprovalScriptedLLM,
+        from submitter: InputSubmitter = InputAdmissionHost.submitter("account-alice"),
+        automations: (any AutomationDefinitionLookup)? = nil
     ) async throws -> (conversationID: UUID, runID: UUID) {
-        let first = try await boot(store, model: model, createConversation: true)
+        let first = try await boot(store, model: model, createConversation: true, automations: automations)
         let conversationID = try await first.conversationID()
-        let outcome = try await first.append("look it up", conversationID: conversationID)
+        let outcome = try await first.append("look it up", conversationID: conversationID, from: submitter)
         let runID = try #require(outcome.response.runId)
         await waitUntil(timeoutMS: 10_000) { !(await first.admissionRecord(conversationID)?.parks ?? []).isEmpty }
         return (conversationID, runID)
@@ -132,6 +136,35 @@ struct ApprovalParkTests {
         #expect(runs.count == 1)
         #expect(runs.first?.id == runID)
         #expect(!(await second.lifecycleEvents(conversationID, .runWoken)).isEmpty)
+    }
+
+    @Test("an automation's approval asked again after a restart keeps its scope line and mints a grant, not a rule")
+    func automationApprovalSurvivesRestart() async throws {
+        let nightly = AutomationReference(kind: .schedule, id: "nightly")
+        let automations = StaticAutomationLookup(AutomationDefinition(
+            reference: nightly, name: "nightly digest", generation: 0, prompt: "Run the digest", senderVerdict: "system"
+        ))
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM()
+        let (conversationID, runID) = try await Self.parkThenCrash(
+            store, model: model, from: AutomationRunTestSupport.submitter(automation: nightly), automations: automations
+        )
+
+        let second = try await Self.boot(store, model: model, automations: automations)
+        let prompt = try #require(await Self.approvalPrompts(second, conversationID).first)
+        let context = (prompt.approvalPresentation?.blocks ?? []).compactMap { block -> String? in
+            if case .context(let line) = block { line } else { nil }
+        }
+        #expect(context.contains { $0.contains("nightly digest") }, "\(context)")
+
+        try await second.host.toolApprovalRuntimeService.resolveToolApprovalForAPI(
+            conversationID: conversationID, runID: runID, toolName: Self.toolName, route: .user,
+            status: .approved, source: "test", reason: nil, durable: true
+        )
+        await second.awaitIdle(conversationID)
+        let grant = try #require(await second.host.standingGrants().first)
+        #expect(grant.automation == nightly)
+        #expect(grant.mintingDecision.conversationID == conversationID)
     }
 
     @Test("a denial after a restart wakes the call with a denied result, and the run goes on")

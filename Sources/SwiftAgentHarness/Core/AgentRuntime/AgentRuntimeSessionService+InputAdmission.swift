@@ -677,6 +677,22 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         )
     }
 
+    /// The automation a sub-agent's run works for: the one whose delegated fire created the conversation, or the one
+    /// whose run spawned it. `nil` for any other conversation, and for a sub-agent of an interactive run.
+    func automationDelegating(to conversation: ModelConversation) async -> AutomationReference? {
+        guard let parentID = Self.delegatingParent(of: conversation) else { return nil }
+        if conversation.modeProfileID == TriggerDelegatePrompts.modeProfileID,
+           let parent = await modelConversation(id: parentID),
+           TriggerHostConversationMetadata.isFullyConfiguredTriggerHost(
+               metadata: parent.metadata, lineageKind: parent.lineageKind, origin: parent.origin
+           ),
+           let sessionKey = TriggerHostConversationMetadata.sessionKey(from: parent.metadata),
+           let automation = AutomationReference.delegating(sessionKey: sessionKey) {
+            return automation
+        }
+        return await deps.inputAdmission.inFlightRecord(conversationID: parentID)?.requester?.automation
+    }
+
     /// The parent conversation a sub-agent conversation was spawned by; `nil` for any other conversation.
     static func delegatingParent(of conversation: ModelConversation) -> UUID? {
         guard let parentID = conversation.parentConversationID,

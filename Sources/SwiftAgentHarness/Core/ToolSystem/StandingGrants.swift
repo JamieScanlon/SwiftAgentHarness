@@ -20,6 +20,31 @@ public struct AutomationReference: Sendable, Codable, Hashable {
     /// The rule scope a standing grant for this automation lives in.
     public var scope: String { "automation:\(id)" }
 
+    /// The grant handle a run opened by this automation arrives under.
+    public var authSource: InputAuthSource {
+        InputAuthSource(kind: .trigger, ref: "\(kind.rawValue):\(id)")
+    }
+
+    /// The automation that fired `trigger`; `nil` for a source whose events belong to no definition (a channel
+    /// message, a file event, an API call).
+    public static func from(trigger: HarnessTrigger) -> AutomationReference? {
+        let named: (AutomationKind, String?)? = switch trigger.source {
+        case .cron: (.schedule, trigger.sourceMetadata["cronJobId"])
+        case .webhook: (.webhook, trigger.sourceMetadata["routeName"])
+        case .channel, .fileEvent, .api, .delegate: nil
+        }
+        guard let (kind, id) = named, let id, !id.isEmpty else { return nil }
+        return AutomationReference(kind: kind, id: id)
+    }
+
+    /// The automation whose delegated runs a trigger host conversation parents, from its session key:
+    /// `cron:delegated:<taskId>` or `webhook:delegated:<route>`.
+    static func delegating(sessionKey: String) -> AutomationReference? {
+        let parts = sessionKey.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, parts[1] == TriggerRoutingMode.delegated.rawValue else { return nil }
+        return from(sessionKey: sessionKey)
+    }
+
     /// Reads the automation from a trigger host conversation's session key: `cron:<mode>:<taskId>`,
     /// `webhook:<route>` or `webhook:delegated:<route>`.
     public static func from(sessionKey: String) -> AutomationReference? {
@@ -91,20 +116,34 @@ public enum StandingGrantState: String, Sendable, Codable, Equatable {
 public enum StandingGrantInvalidation: String, Sendable, Codable, Equatable {
     case definitionChanged = "definition-changed"
     case automationDeleted = "automation-deleted"
-    case mintingRecordGone = "minting-record-gone"
+    /// The person who minted it lost approval authority over the automation, or the conversation the approval was
+    /// raised in was deleted.
+    case decisionWithdrawn = "decision-withdrawn"
 }
 
-/// The approval a person answered that minted a grant. It stays the authorization owner: the grant dies with it.
-public struct StandingGrantMintingRecord: Sendable, Codable, Equatable {
-    /// The automation's host conversation where the approval was raised.
+/// The decision a person made that minted a grant, copied in at mint time so pruning approval logs never kills the
+/// grant. The grant dies when the decision is withdrawn.
+public struct StandingGrantMintingDecision: Sendable, Codable, Equatable {
+    public var decidedBy: ApprovalDeciderIdentity
+    public var decidedAt: Date
+    /// The approval that was answered, or the ledger's denied operation that was allowed.
+    public var approvalID: String
+    /// The conversation the approval was raised in.
     public var conversationID: UUID
     public var toolCallID: String?
-    public var decidedAt: Date
 
-    public init(conversationID: UUID, toolCallID: String?, decidedAt: Date) {
+    public init(
+        decidedBy: ApprovalDeciderIdentity,
+        decidedAt: Date,
+        approvalID: String,
+        conversationID: UUID,
+        toolCallID: String?
+    ) {
+        self.decidedBy = decidedBy
+        self.decidedAt = decidedAt
+        self.approvalID = approvalID
         self.conversationID = conversationID
         self.toolCallID = toolCallID
-        self.decidedAt = decidedAt
     }
 }
 
@@ -122,8 +161,7 @@ public struct StandingGrant: Sendable, Codable, Equatable, Identifiable {
     public var agent: String?
     public var senderVerdict: String
     public var ownerAccountID: UUID?
-    public var mintingRecord: StandingGrantMintingRecord
-    public var mintedBy: String?
+    public var mintingDecision: StandingGrantMintingDecision
     public var mintedAt: Date
     /// Frozen at mint time; `nil` lasts until revoked.
     public var expiresAt: Date?
@@ -132,7 +170,7 @@ public struct StandingGrant: Sendable, Codable, Equatable, Identifiable {
     public var state: StandingGrantState
     public var invalidation: StandingGrantInvalidation?
     public var revokedAt: Date?
-    public var revokedBy: String?
+    public var revokedBy: ApprovalDeciderIdentity?
 
     public var scope: String { automation.scope }
 
@@ -142,17 +180,50 @@ public struct StandingGrant: Sendable, Codable, Equatable, Identifiable {
     }
 }
 
-/// Where standing grants are kept.
+/// An operation an automation's run was denied because nobody could be asked. A person can allow it from the ledger,
+/// which mints the grant answering the card would have.
+public struct DeniedAutomationOperation: Sendable, Codable, Equatable, Identifiable {
+    public var id: String
+    public var automation: AutomationReference
+    public var automationName: String
+    /// The definition that was denied. After an edit the row no longer stands for what the automation does.
+    public var generation: Int
+    public var binding: ToolCallApprovalBinding
+    /// A display line for the operation. The binding, never this, is what a grant would match.
+    public var operation: String
+    public var ownerAccountID: UUID?
+    /// What allowing it would do, in the words its card would have used.
+    public var scopeLine: String
+    /// `false` when no standing grant may cover the operation; such a row only informs.
+    public var grantable: Bool
+    /// The conversation the approval would have been raised in.
+    public var conversationID: UUID
+    public var toolCallID: String?
+    public var firstDeniedAt: Date
+    public var lastDeniedAt: Date
+    public var denialCount: Int
+}
+
+/// Where standing grants, and the denied operations listed beside them, are kept.
 public protocol StandingGrantStoring: Sendable {
     func all() async -> [StandingGrant]
     func save(_ grants: [StandingGrant]) async
+    func deniedOperations() async -> [DeniedAutomationOperation]
+    func saveDeniedOperations(_ operations: [DeniedAutomationOperation]) async
 }
 
 public actor InMemoryStandingGrantStore: StandingGrantStoring {
     private var grants: [StandingGrant] = []
+    private var denied: [DeniedAutomationOperation] = []
 
     public init(_ grants: [StandingGrant] = []) {
         self.grants = grants
+    }
+
+    public func deniedOperations() -> [DeniedAutomationOperation] { denied }
+
+    public func saveDeniedOperations(_ operations: [DeniedAutomationOperation]) {
+        denied = operations
     }
 
     public func all() -> [StandingGrant] { grants }
@@ -162,37 +233,61 @@ public actor InMemoryStandingGrantStore: StandingGrantStoring {
     }
 }
 
-/// Keeps standing grants in one JSON file. Defaults to `~/.swiftAgentHarness/approvals/standing-grants.json`.
+/// Keeps standing grants in one JSON file, with the denied operations in `<name>-denied.json` beside it. Defaults to
+/// `~/.swiftAgentHarness/approvals/standing-grants.json`.
 public actor FileStandingGrantStore: StandingGrantStoring {
     private let fileURL: URL
+    private let deniedFileURL: URL
     private var cache: [StandingGrant]?
+    private var deniedCache: [DeniedAutomationOperation]?
 
     public init(fileURL: URL? = nil) {
-        self.fileURL = fileURL ?? FileManager.default.sahHomeDirectory
+        let url = fileURL ?? FileManager.default.sahHomeDirectory
             .appendingPathComponent(".swiftAgentHarness", isDirectory: true)
             .appendingPathComponent("approvals", isDirectory: true)
             .appendingPathComponent("standing-grants.json", isDirectory: false)
+        self.fileURL = url
+        self.deniedFileURL = url.deletingLastPathComponent()
+            .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-denied.json", isDirectory: false)
     }
 
     public func all() -> [StandingGrant] {
         if let cache { return cache }
-        let loaded = (try? Data(contentsOf: fileURL))
-            .flatMap { try? JSONDecoder.sahISO8601.decode([StandingGrant].self, from: $0) } ?? []
+        let loaded: [StandingGrant] = Self.load(fileURL)
         cache = loaded
         return loaded
     }
 
     public func save(_ grants: [StandingGrant]) {
         cache = grants
+        Self.write(grants, to: fileURL)
+    }
+
+    public func deniedOperations() -> [DeniedAutomationOperation] {
+        if let deniedCache { return deniedCache }
+        let loaded: [DeniedAutomationOperation] = Self.load(deniedFileURL)
+        deniedCache = loaded
+        return loaded
+    }
+
+    public func saveDeniedOperations(_ operations: [DeniedAutomationOperation]) {
+        deniedCache = operations
+        Self.write(operations, to: deniedFileURL)
+    }
+
+    private static func load<T: Decodable>(_ url: URL) -> [T] {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder.sahISO8601.decode([T].self, from: $0) } ?? []
+    }
+
+    /// On failure the cached copy keeps serving this process.
+    private static func write<T: Encodable>(_ rows: [T], to url: URL) {
         do {
             try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
+                at: url.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try JSONEncoder.sahISO8601.encode(grants).write(to: fileURL, options: .atomic)
-        } catch {
-            // The cached copy keeps serving this process.
-        }
+            try JSONEncoder.sahISO8601.encode(rows).write(to: url, options: .atomic)
+        } catch {}
     }
 }
 
@@ -277,8 +372,7 @@ public actor StandingGrantLedger {
         definition: AutomationDefinition,
         binding: ToolCallApprovalBinding,
         operation: String,
-        mintingRecord: StandingGrantMintingRecord,
-        mintedBy: String?,
+        decision: StandingGrantMintingDecision,
         expiresAt: Date?,
         now: Date = Date()
     ) async -> StandingGrant {
@@ -299,8 +393,7 @@ public actor StandingGrantLedger {
             agent: definition.agent,
             senderVerdict: definition.senderVerdict,
             ownerAccountID: definition.ownerAccountID,
-            mintingRecord: mintingRecord,
-            mintedBy: mintedBy,
+            mintingDecision: decision,
             mintedAt: now,
             expiresAt: expiresAt,
             useCount: 0,
@@ -316,41 +409,48 @@ public actor StandingGrantLedger {
     }
 
     /// The grants for `reference` that may authorize a start now, after expiring and invalidating the ones that
-    /// can't. `definition` is `nil` when the automation no longer exists; `recordExists` says whether a grant's
-    /// minting approval record still exists.
+    /// can't. `definition` is `nil` when the automation no longer exists; `decisionStands` says whether the decision
+    /// that minted a grant still stands.
     public func usableGrants(
         for reference: AutomationReference,
         definition: AutomationDefinition?,
-        recordExists: @Sendable (StandingGrantMintingRecord) async -> Bool,
+        decisionStands: @Sendable (StandingGrantMintingDecision, AutomationDefinition) async -> Bool,
         now: Date = Date()
     ) async -> (usable: [StandingGrant], transitions: [StandingGrantTransition]) {
-        var grants = await store.all()
         var usable: [StandingGrant] = []
         var transitions: [StandingGrantTransition] = []
-        for index in grants.indices where grants[index].automation == reference && grants[index].state == .active {
-            var grant = grants[index]
+        for var grant in await store.all() where grant.automation == reference && grant.state == .active {
             if grant.isExpired(at: now) {
                 grant.state = .expired
                 transitions.append(StandingGrantTransition(kind: .expired, grant: grant))
-            } else if definition == nil {
+            } else if let invalidation = await invalidation(of: grant, definition: definition, decisionStands: decisionStands) {
                 grant.state = .invalidated
-                grant.invalidation = .automationDeleted
-                transitions.append(StandingGrantTransition(kind: .invalidated, grant: grant))
-            } else if definition?.generation != grant.generation {
-                grant.state = .invalidated
-                grant.invalidation = .definitionChanged
-                transitions.append(StandingGrantTransition(kind: .invalidated, grant: grant))
-            } else if !(await recordExists(grant.mintingRecord)) {
-                grant.state = .invalidated
-                grant.invalidation = .mintingRecordGone
+                grant.invalidation = invalidation
                 transitions.append(StandingGrantTransition(kind: .invalidated, grant: grant))
             } else {
                 usable.append(grant)
             }
-            grants[index] = grant
         }
-        if !transitions.isEmpty { await store.save(grants) }
+        guard !transitions.isEmpty else { return (usable, []) }
+        // The checks above may have suspended, so the new states go onto the ledger as it is now.
+        var current = await store.all()
+        for transition in transitions {
+            guard let index = current.firstIndex(where: { $0.id == transition.grant.id && $0.state == .active }) else { continue }
+            current[index].state = transition.grant.state
+            current[index].invalidation = transition.grant.invalidation
+        }
+        await store.save(current)
         return (usable, transitions)
+    }
+
+    private func invalidation(
+        of grant: StandingGrant,
+        definition: AutomationDefinition?,
+        decisionStands: @Sendable (StandingGrantMintingDecision, AutomationDefinition) async -> Bool
+    ) async -> StandingGrantInvalidation? {
+        guard let definition else { return .automationDeleted }
+        if definition.generation != grant.generation { return .definitionChanged }
+        return await decisionStands(grant.mintingDecision, definition) ? nil : .decisionWithdrawn
     }
 
     /// Counts one start. Returns `nil` when the grant is no longer active: a revocation lands at the next start.
@@ -366,7 +466,7 @@ public actor StandingGrantLedger {
     }
 
     /// Revokes an active grant. Revoking twice is a no-op that returns the grant unchanged.
-    public func revoke(_ grantID: String, by actor: String? = nil, now: Date = Date()) async -> (grant: StandingGrant, changed: Bool)? {
+    public func revoke(_ grantID: String, by actor: ApprovalDeciderIdentity? = nil, now: Date = Date()) async -> (grant: StandingGrant, changed: Bool)? {
         var grants = await store.all()
         guard let index = grants.firstIndex(where: { $0.id == grantID }) else { return nil }
         guard grants[index].state == .active else { return (grants[index], false) }
@@ -396,5 +496,75 @@ public actor StandingGrantLedger {
 
     public func grant(id: String) async -> StandingGrant? {
         await store.all().first { $0.id == id }
+    }
+
+    // MARK: - Denied operations
+
+    /// Denied rows kept per automation, and how long one stays "recent".
+    static let deniedOperationLimit = 50
+    static let deniedOperationLifetime: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Lists a call that was denied because nobody could be asked. The same operation again updates its row.
+    @discardableResult
+    public func recordDenied(
+        definition: AutomationDefinition,
+        binding: ToolCallApprovalBinding,
+        operation: String,
+        scopeLine: String,
+        grantable: Bool,
+        conversationID: UUID,
+        toolCallID: String?,
+        now: Date = Date()
+    ) async -> DeniedAutomationOperation {
+        var rows = await store.deniedOperations()
+        let earlier = rows.first {
+            $0.automation == definition.reference && $0.generation == definition.generation && $0.binding == binding
+        }
+        let row = DeniedAutomationOperation(
+            id: earlier?.id ?? "d-" + idGenerator().drop { $0 != "-" }.dropFirst(),
+            automation: definition.reference,
+            automationName: definition.name,
+            generation: definition.generation,
+            binding: binding,
+            operation: operation,
+            ownerAccountID: definition.ownerAccountID,
+            scopeLine: scopeLine,
+            grantable: grantable,
+            conversationID: conversationID,
+            toolCallID: toolCallID,
+            firstDeniedAt: earlier?.firstDeniedAt ?? now,
+            lastDeniedAt: now,
+            denialCount: (earlier?.denialCount ?? 0) + 1
+        )
+        rows.removeAll { $0.id == row.id || now.timeIntervalSince($0.lastDeniedAt) > Self.deniedOperationLifetime }
+        rows.append(row)
+        let mine = rows.filter { $0.automation == definition.reference }
+        if mine.count > Self.deniedOperationLimit {
+            let dropped = Set(mine.prefix(mine.count - Self.deniedOperationLimit).map(\.id))
+            rows.removeAll { dropped.contains($0.id) }
+        }
+        await store.saveDeniedOperations(rows)
+        return row
+    }
+
+    /// The recent denied operations, latest first, optionally for one automation or one owner.
+    public func deniedOperations(
+        automation: AutomationReference? = nil,
+        ownerAccountID: UUID? = nil,
+        now: Date = Date()
+    ) async -> [DeniedAutomationOperation] {
+        await store.deniedOperations()
+            .filter { automation == nil || $0.automation == automation }
+            .filter { ownerAccountID == nil || $0.ownerAccountID == ownerAccountID }
+            .filter { now.timeIntervalSince($0.lastDeniedAt) <= Self.deniedOperationLifetime }
+            .sorted { $0.lastDeniedAt > $1.lastDeniedAt }
+    }
+
+    /// Takes a row off the list once a grant covers it.
+    func removeDenied(automation: AutomationReference, binding: ToolCallApprovalBinding) async {
+        var rows = await store.deniedOperations()
+        let count = rows.count
+        rows.removeAll { $0.automation == automation && $0.binding == binding }
+        if rows.count != count { await store.saveDeniedOperations(rows) }
     }
 }

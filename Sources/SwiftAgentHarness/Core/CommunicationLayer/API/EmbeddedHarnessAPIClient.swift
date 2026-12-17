@@ -27,7 +27,8 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
         path: String,
         session: EmbeddedHarnessAPISession,
         headers additionalHeaders: HTTPHeaders = [:],
-        body: ByteBuffer? = nil
+        body: ByteBuffer? = nil,
+        automation: AutomationReference? = nil
     ) async throws -> EmbeddedLoopbackHTTPResponse {
         let normalizedPath = Self.normalizeAPIPath(path)
         var headers = additionalHeaders
@@ -42,7 +43,8 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             method: method,
             path: normalizedPath,
             headers: headers,
-            body: body ?? ByteBufferAllocator().buffer(capacity: 0)
+            body: body ?? ByteBufferAllocator().buffer(capacity: 0),
+            automation: automation
         )
     }
 
@@ -123,7 +125,8 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             path: "/api/conversations/\(conversationID.uuidString)/messages",
             session: session,
             headers: headers,
-            body: ByteBuffer(data: data)
+            body: ByteBuffer(data: data),
+            automation: request.automation
         )
         guard response.status == .created || response.status == .ok || response.status == .accepted else {
             throw HarnessMutationTransportError.unexpectedStatus(response.status)
