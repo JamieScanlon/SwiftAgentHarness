@@ -60,7 +60,7 @@ have been removed.
 ## B. MCP client
 
 The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27
-(`b171615`). `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
+(`ab0b9bb`). `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
 orchestrator no longer dispatches MCP tools itself. `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md` says how each requested
 change was verified and what is still open there.
 
@@ -73,12 +73,10 @@ change was verified and what is still open there.
   or for a method the client doesn't know, fails the call with a fixed text. A link that is neither `https` nor
   `http` on this machine is answered as cancelled.
 - **Elicitation is offered to modern servers only.** A modern server's call ends while a person answers, so the wait
-  can be parked and survive a restart. A legacy server asks inside an open call, which can't be parked. The capability
-  isn't declared to a server known or expected to be legacy. If a server turns out to be legacy after it was declared,
-  its question is refused and counted.
-- **A stdio server that turns out to be modern is connected a second time.** What a client may be asked is fixed when it connects,
-  and an unknown stdio server is expected to be legacy. When it turns out to be modern, it is connected again with
-  elicitation declared. Its era is remembered, so this doesn't repeat.
+  can be parked and survive a restart. A legacy server asks inside an open call, which can't be parked, so the
+  capability isn't declared to it. One that asks anyway is refused, and its call goes on.
+- **A reopened subscription reads the tool list again.** A change announced while the subscription was down never
+  arrives, so the harness doesn't wait for the next `ttlMs` to find it.
 - **A read-only claim needs trust.** Being read-only can skip an approval, so a tool's own `readOnlyHint` counts only
   on a server whose annotations the operator trusts (`MCPCallResendPolicy.trustsAnnotations`).
 - **Tool names are always prefixed.** Every MCP tool is registered as `mcp__<server>__<tool>`, at most 64 characters.
@@ -97,16 +95,14 @@ change was verified and what is still open there.
 
 ### Gaps
 
-- **A failed reconnect loses the server.** `MCPManager.reconnectClient(named:)` forgets a server whose reconnect
-  failed, so only connecting everything again brings it back. Its tools stay declared, and a call says that it wasn't
-  made. A test records this as a known issue.
-- **No reconnect on its own.** A server that closes its connection stays unreachable until something reconnects it.
-  The harness does that only after a tool timeout, with `mcpReconnectOnToolTimeout`.
+- **No reconnect on its own.** A server that closes its connection, or was down at startup, stays unreachable until
+  something reconnects it. Its known tools stay declared, and a call says that it wasn't made. The harness tries once,
+  after a tool timeout, with `mcpReconnectOnToolTimeout`. A host can call `MCPManager.reconnectClient(named:)` as
+  often as it takes.
 - **Resources can't be read by the model.** No harness tool reads MCP resources, so a resource link in a result names
   no tool that could open it.
 - **A host's own manager can't ask people** unless the host declared elicitation on its clients before connecting
   them. `MCPServerConnections.connect(configFileURL:)` does that by itself.
-- **Stream reopenings aren't counted.** SwiftAgentKit reopens `subscriptions/listen` without saying so.
 - **Counters aren't published.** `MCPServerCounters` keeps per-server snapshots and logs era verdicts and demotions.
   It isn't wired to the lifecycle event stream or a REST route.
 
