@@ -7,6 +7,13 @@ import Synchronization
 import Testing
 @testable import SwiftAgentHarness
 
+private struct GrantedSignIn: OAuthCallbackReceiver {
+    var state: String
+    func waitForCallback(timeout: TimeInterval) async throws -> OAuthCallbackServer.CallbackResult {
+        .init(authorizationCode: "code", state: state, error: nil, errorDescription: nil)
+    }
+}
+
 /// The MCP client against real servers: a process over stdio and a socket over HTTP, in both protocol eras.
 @Suite("MCP over live connections")
 struct MCPLiveConnectionTests {
@@ -262,7 +269,7 @@ struct MCPLiveConnectionTests {
         await connections.shutdown()
     }
 
-    @Test("A stdio server that quits during a call: outcome unknown, then unreachable, and back after a reconnect")
+    @Test("A stdio server that quits during a call: outcome unknown, and the next call starts it again")
     func quitDuringCall() async throws {
         let setup = try LiveMCPSetup()
         let process = try LiveMCPStdioServer()
@@ -273,17 +280,20 @@ struct MCPLiveConnectionTests {
         let lost = try await provider.executeTool(Self.call("mcp__local__quit"))
         #expect(lost.content == MCPCallResendPolicy.outcomeUnknownText)
         #expect(process.methods.filter { $0 == "tools/call" }.count == 1)
-        let unreachable = try await provider.executeTool(Self.call("mcp__local__echo"))
-        #expect(unreachable.content.contains("the call wasn't made"))
-        // Its tools stay declared, so the model's tool block doesn't change with the connection.
+        // Its tools stay declared, and reading the list doesn't start it: nothing needs it yet.
         #expect(await provider.availableTools().count == 4)
-        #expect(await connections.manager.reconnectClient(named: "local"))
-        #expect(await provider.availableTools().count == 4)
-        #expect(try await provider.executeTool(Self.call("mcp__local__echo")).content == "done")
+        #expect(process.methods.filter { $0 == "start" }.count == 1)
+        let contents = try await withThrowingTaskGroup(of: String.self) { group in
+            for _ in 0..<5 { group.addTask { try await provider.executeTool(Self.call("mcp__local__echo")).content } }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(contents == Array(repeating: "done", count: 5))
+        #expect(process.methods.filter { $0 == "start" }.count == 2)
+        #expect(process.methods.filter { $0 == "tools/call" }.count == 6)
         await connections.shutdown()
     }
 
-    @Test("A call past its server's limit times out, and isn't sent again by the reconnect")
+    @Test("A call past its server's limit times out and isn't sent again; the next one connects again")
     func timeout() async throws {
         let setup = try LiveMCPSetup()
         defer { setup.remove() }
@@ -293,10 +303,151 @@ struct MCPLiveConnectionTests {
         await #expect(throws: ToolCallTimeoutError.self) {
             try await provider.executeTool(Self.call("mcp__web__echo", .object(["hang": .boolean(true)])))
         }
-        #expect(await connections.manager.reconnectClient(named: "web"))
+        #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
+        #expect(server.count("tools/call") == 2)
+        #expect(server.count("server/discover") == 2)
+        await connections.shutdown()
+    }
+
+    @Test("Calls to a server that stays down are spaced out, not sent, and go through once it is up again")
+    func spacedReconnects() async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let server = try await LiveMCPHTTPServer(.modern)
+        let connections = try await setup.connect(
+            http: ["web": server.entry()], backoff: MCPRetryBackoff(initial: .milliseconds(700))
+        )
+        let provider = await connections.toolProvider()
+        _ = await provider.availableTools()
+        server.handle { _ in .status(503) }
+        #expect(!(await connections.manager.reconnectClient(named: "web")))
+        server.forgetRequests()
+        for _ in 0..<5 {
+            #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content.contains("the call wasn't made"))
+        }
+        #expect(server.methods == ["server/discover"])
+        server.handle { _ in nil }
+        #expect(await eventually { (try? await provider.executeTool(Self.call("mcp__web__echo")).content) == "done" })
         #expect(server.count("tools/call") == 1)
+        await connections.shutdown()
+    }
+
+    @Test("A legacy server that forgot the session, as by a restart, is connected again, and the model decides about the call", arguments: [true, false])
+    func forgottenSession(explains: Bool) async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let session = Mutex("one")
+        let server = try await LiveMCPHTTPServer(.legacy) { request in
+            let current = session.withLock { $0 }
+            switch request.method {
+            case "server/discover": return nil
+            case "initialize":
+                return .json(request.result([
+                    "protocolVersion": "2025-11-25", "capabilities": ["tools": [:]], "serverInfo": ["name": "s", "version": "1"],
+                ]), headers: ["Mcp-Session-Id": current])
+            default:
+                if request.headers["mcp-session-id"] == current { return nil }
+                return explains ? .json(request.error(-32001, "Session not found"), status: 404) : .status(404)
+            }
+        }
+        let connections = try await setup.connect(http: ["web": server.entry()])
+        let provider = await connections.toolProvider()
+        #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
+        session.withLock { $0 = "two" }
+        let refused = try await provider.executeTool(Self.call("mcp__web__echo"))
+        #expect(!refused.success)
+        #expect(refused.content.contains("call it again"))
+        #expect(server.count("tools/call") == 2)
+        #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
+        #expect(server.count("initialize") == 2)
+        await connections.shutdown()
+    }
+
+    @Test("An error a legacy server answers a call with is no reason to connect again")
+    func ordinaryError() async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let server = try await LiveMCPHTTPServer(.legacy) { $0.method == "tools/call" ? .json($0.error(-32602, "No such thing")) : nil }
+        let connections = try await setup.connect(http: ["web": server.entry()])
+        let result = try await connections.toolProvider().executeTool(Self.call("mcp__web__echo"))
+        #expect(result.content.contains("No such thing"))
+        #expect(server.count("initialize") == 1)
+        await connections.shutdown()
+    }
+
+    @Test("A legacy server that is down reads as unreachable, and its connection isn't replaced for that")
+    func serverDown() async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let server = try await LiveMCPHTTPServer(.legacy)
+        let connections = try await setup.connect(http: ["web": server.entry()])
+        let provider = await connections.toolProvider()
+        _ = await provider.availableTools()
+        let client = try #require(await connections.manager.clients.first)
+        server.stop()
+        for _ in 0..<2 {
+            #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content.contains("the call wasn't made"))
+        }
+        #expect(await connections.manager.clients.first === client)
+        await connections.shutdown()
+    }
+
+    @Test("A reconnect nobody asked for never opens a browser, and a server that needs a sign-in is then left alone")
+    func signInNeeded() async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let server = try await LiveMCPHTTPServer(.modern)
+        // The default recorder fails the test when a page is opened.
+        let connections = try await setup.connect(http: ["web": server.entry()], backoff: MCPRetryBackoff(initial: .zero))
+        let provider = await connections.toolProvider()
+        _ = await provider.availableTools()
+        server.handle { _ in .status(503) }
+        #expect(!(await connections.manager.reconnectClient(named: "web")))
+        server.requireSignIn()
+        let result = try await provider.executeTool(Self.call("mcp__web__echo"))
+        #expect(result.content.contains("needs a person to sign in"))
+        // It got as far as the sign-in, so this isn't just a failure to find one.
+        #expect(server.requests.contains { $0.path == "/register" })
+        server.forgetRequests()
+        for _ in 0..<3 {
+            #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content.contains("needs a person to sign in"))
+            _ = await provider.availableTools()
+        }
+        #expect(server.requests.isEmpty)
+        // Once somebody has seen to it, calls go through again.
+        server.handle { _ in nil }
+        #expect(await connections.manager.reconnectClient(named: "web"))
         #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
         await connections.shutdown()
+    }
+
+    @Test("A sign-in somebody asked for opens the page, takes the callback and gets its token")
+    func interactiveSignIn() async throws {
+        let server = try await LiveMCPHTTPServer(.modern) { request in
+            request.path == "/token" ? .json(["access_token": "good", "token_type": "Bearer"]) : nil
+        }
+        let base = "http://127.0.0.1:\(server.port)"
+        let redirect = try #require(URL(string: "http://127.0.0.1:4321/done"))
+        let state = Mutex("")
+        let signIn = MCPInteractiveSignIn(
+            openPage: { page in
+                let items = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems
+                state.withLock { $0 = items?.first { $0.name == "state" }?.value ?? "" }
+            },
+            makeReceiver: { port, path in
+                #expect(port == 4321)
+                #expect(path == "/done")
+                return GrantedSignIn(state: state.withLock { $0 })
+            }
+        )
+        let token = try await signIn.makeAuthenticator().completeManualOAuthFlow(
+            oauthFlowError: OAuthManualFlowRequired(
+                authorizationURL: try #require(URL(string: base + "/authorize")), redirectURI: redirect, clientId: "c",
+                additionalMetadata: ["authorization_endpoint": base + "/authorize", "token_endpoint": base + "/token"]
+            ),
+            clientId: "c", clientSecret: nil
+        )
+        #expect(token.accessToken == "good")
     }
 
     @Test("A server whose reconnect failed keeps its tools, makes no calls, and comes back when it is up again")
@@ -320,7 +471,7 @@ struct MCPLiveConnectionTests {
         await connections.shutdown()
     }
 
-    @Test("A server that was down at startup offers its tools, and may ask people, once it is reconnected")
+    @Test("A server that was down at startup offers its tools, and may ask people, once it is up")
     func lateServer() async throws {
         let setup = try LiveMCPSetup()
         defer { setup.remove() }
@@ -329,12 +480,27 @@ struct MCPLiveConnectionTests {
         let provider = await connections.toolProvider()
         #expect(await provider.availableTools().isEmpty)
         server.handle { _ in nil }
-        #expect(await connections.manager.reconnectClient(named: "web"))
-        #expect(await provider.availableTools().map(\.name) == ["mcp__web__echo"])
+        #expect(await eventually { await provider.availableTools().map(\.name) == ["mcp__web__echo"] })
         #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
         let meta = server.last("tools/call")?.params["_meta"]
         #expect(meta?["io.modelcontextprotocol/clientCapabilities"]?["elicitation"] != nil)
         #expect(await connections.counters.snapshot(server: "web").era == .modern)
+        await connections.shutdown()
+    }
+
+    @Test("A server that hangs while it is tried again in the background doesn't hold up the tool list")
+    func hangingBackgroundReconnect() async throws {
+        let setup = try LiveMCPSetup()
+        defer { setup.remove() }
+        let up = try await LiveMCPHTTPServer(.modern)
+        let down = try await LiveMCPHTTPServer(.modern) { _ in .status(503) }
+        let connections = try await setup.connect(http: ["down": down.entry(), "up": up.entry()])
+        down.forgetRequests()
+        down.handle { _ in .never }
+        let started = ContinuousClock.now
+        #expect(await connections.toolProvider().availableTools().map(\.name) == ["mcp__up__echo"])
+        #expect(started.duration(to: .now) < .seconds(5))
+        #expect(await eventually { down.count("server/discover") == 1 })
         await connections.shutdown()
     }
 
@@ -377,22 +543,22 @@ struct MCPLiveConnectionTests {
         let setup = try LiveMCPSetup()
         defer { setup.remove() }
         let server = try await LiveMCPHTTPServer(.modern)
-        server.handle { [weak server] request in
-            // The change happens while nothing is subscribed, so it is never announced.
-            guard let server else { return nil }
-            let isReopened = server.count("subscriptions/listen") > 1
+        // Every subscription ends at once, so none ever announces the change.
+        let hasChanged = Mutex(false)
+        server.handle { request in
             switch request.method {
-            case "subscriptions/listen": return isReopened ? nil : .stream([], end: end)
-            case "tools/list": return .json(request.tools(isReopened ? ["echo", "late"] : ["echo"]))
+            case "subscriptions/listen": return .stream([], end: end)
+            case "tools/list": return .json(request.tools(hasChanged.withLock { $0 } ? ["echo", "late"] : ["echo"]))
             default: return nil
             }
         }
         let connections = try await setup.connect(http: ["web": server.entry()])
         let provider = await connections.toolProvider()
         #expect(await provider.availableTools().map(\.name) == ["mcp__web__echo"])
+        hasChanged.withLock { $0 = true }
         #expect(await eventually { await provider.availableTools().map(\.name).contains("mcp__web__late") })
-        #expect(await connections.counters.snapshot(server: "web").subscriptionReopenings == 1)
-        #expect(server.count("subscriptions/listen") == 2)
+        #expect(await connections.counters.snapshot(server: "web").subscriptionReopenings >= 1)
+        #expect(await eventually { server.count("subscriptions/listen") >= 2 })
         await connections.shutdown()
     }
 
@@ -401,10 +567,10 @@ struct MCPLiveConnectionTests {
         let setup = try LiveMCPSetup()
         defer { setup.remove() }
         let server = try await LiveMCPHTTPServer(.modern)
-        let connections = try await setup.connect(http: ["web": server.entry(["connectionTimeout": 0.5])])
+        let connections = try await setup.connect(http: ["web": server.entry(["connectionTimeout": 3])])
         server.handle { $0.method == "tools/list" ? .never : nil }
         let session = SwiftAgentKitMCPServerSession(serverName: "web", manager: await connections.manager)
-        await #expect(throws: MCPRequestTimeoutError(method: "tools/list", timeout: 0.5)) {
+        await #expect(throws: MCPRequestTimeoutError(method: "tools/list", timeout: 3)) {
             try await session.listTools(cursor: nil)
         }
         let outcome = try await session.callToolRaw(name: "echo", arguments: [:], inputResponses: nil, requestState: nil)
@@ -428,7 +594,7 @@ struct MCPLiveConnectionTests {
         }
         let stuck = try await LiveMCPHTTPServer(.modern)
         let connections = try await setup.connect(
-            http: ["paged": paged.entry(), "stuck": stuck.entry(["connectionTimeout": 0.5])]
+            http: ["paged": paged.entry(), "stuck": stuck.entry(["connectionTimeout": 3])]
         )
         stuck.handle { $0.method == "tools/list" ? .never : nil }
         let provider = await connections.toolProvider()

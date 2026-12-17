@@ -4,18 +4,32 @@ import Logging
 import SwiftAgentKit
 import SwiftAgentKitMCP
 
+/// The server refused a call because it no longer knew the connection, which has been replaced since.
+struct MCPConnectionReplacedError: Error {
+    var refusal: any Error
+}
+
 /// One MCP server as SwiftAgentKit's manager connects it. The client is looked up by name for every request, so a
 /// reconnect, which replaces it, needs nothing here.
 public struct SwiftAgentKitMCPServerSession: MCPServerSession {
+    /// Connects the server again in place of `client`, or of none, and throws when it can't be reached.
+    typealias Reconnect = @Sendable (_ client: MCPClient?) async throws -> Void
+
     public let serverName: String
     private let manager: MCPManager
     private let defaultTimeout: TimeInterval
+    private let reconnect: Reconnect?
 
     /// `defaultTimeout` is for a server whose configuration sets no limit for calls.
     public init(serverName: String, manager: MCPManager, defaultTimeout: TimeInterval = 300) {
+        self.init(serverName: serverName, manager: manager, defaultTimeout: defaultTimeout, reconnect: nil)
+    }
+
+    init(serverName: String, manager: MCPManager, defaultTimeout: TimeInterval, reconnect: Reconnect?) {
         self.serverName = serverName
         self.manager = manager
         self.defaultTimeout = defaultTimeout
+        self.reconnect = reconnect
     }
 
     public func listTools(cursor: String?) async throws -> MCPListPage<MCPToolDescriptor> {
@@ -28,18 +42,54 @@ public struct SwiftAgentKitMCPServerSession: MCPServerSession {
         inputResponses: [String: JSONValue]?,
         requestState: String?
     ) async throws -> MCPCallToolOutcome {
+        // Nothing has been sent yet, so a lost connection can be replaced without repeating anything.
+        if let reconnect {
+            let current = try? await client()
+            if await current?.state != .connected { try await reconnect(current) }
+        }
         let client = try await client()
         let limits = [await client.toolCallTimeout, await manager.toolCallTimeout]
         let timeout = limits.compactMap { $0 }.first { $0 > 0 } ?? defaultTimeout
-        return try await client.callToolRaw(
-            name: name, arguments: arguments, inputResponses: inputResponses, requestState: requestState,
-            timeout: .seconds(timeout)
-        )
+        do {
+            return try await client.callToolRaw(
+                name: name, arguments: arguments, inputResponses: inputResponses, requestState: requestState,
+                timeout: .seconds(timeout)
+            )
+        } catch let refusal {
+            guard let reconnect, await isForgotten(client, after: refusal) else { throw refusal }
+            do { try await reconnect(client) } catch { throw refusal }
+            throw MCPConnectionReplacedError(refusal: refusal)
+        }
     }
 
     private func client() async throws -> MCPClient {
         for client in await manager.clients where await client.name == serverName { return client }
         throw MCPClient.MCPClientError.notConnected
+    }
+
+    /// Whether the server lost a legacy connection's session, as by a restart, which the client doesn't notice: after
+    /// a call, such a server refuses a plain read as well.
+    private func isForgotten(_ client: MCPClient, after refusal: any Error) async -> Bool {
+        guard Self.isRefusal(refusal), await client.connectionInfo?.era == .legacy else { return false }
+        do {
+            _ = try await client.listTools(timeout: .seconds(5))
+            return false
+        } catch {
+            return Self.isRefusal(error)
+        }
+    }
+
+    /// Whether the server answered and said no, as opposed to being slow, down or overloaded: then the connection may
+    /// still be good, and replacing it would cut off other calls.
+    private static func isRefusal(_ error: any Error) -> Bool {
+        switch error {
+        case is MCPCallError, is MCPClient.MCPClientError, is ToolCallTimeoutError, is MCPRequestTimeoutError, is CancellationError:
+            return false
+        case RemoteTransport.RemoteTransportError.serverError(let status, _):
+            return (400..<500).contains(status) && ![401, 403, 429].contains(status)
+        default:
+            return !(error is RemoteTransport.RemoteTransportError)
+        }
     }
 }
 
@@ -70,10 +120,18 @@ public struct MCPServerOptions: Sendable {
 /// and the operator's options. Every conversation shares the connections; ``toolProvider(principal:spiller:)`` offers
 /// their tools.
 ///
+/// A server whose connection is gone is connected again when one of its tools is called, before the call is sent. One
+/// that couldn't be reached at startup is tried again in the background while its tools are asked for. Failed attempts
+/// are spaced out, and a server that needs a person to sign in is left alone until somebody connects it.
+///
 /// ``connect(configFileURL:)`` starts the servers of an MCP configuration file. A host that makes its own `MCPManager`
 /// passes it to ``init(manager:options:eraVerdicts:counters:logger:)`` instead. Its servers can then ask people for
 /// input only if the host declared that on its clients before connecting them.
 public actor MCPServerConnections {
+    /// Whether the running task belongs to a reconnect that nobody asked for. A host's `MCPOAuthHandler` can check it
+    /// before it opens a browser; without one, no browser opens then.
+    @TaskLocal public static var isReconnectingOnItsOwn = false
+
     public private(set) var manager: MCPManager
     public nonisolated let counters: MCPServerCounters
 
@@ -82,12 +140,21 @@ public actor MCPServerConnections {
     private let logger: Logger?
     private let connectionTimeout: TimeInterval
     private let oauthHandler: MCPOAuthHandler?
+    private let makeDefaultOAuthHandler: @Sendable () -> MCPOAuthHandler
+    private let backoff: MCPRetryBackoff
+    private var failedReconnects: [String: FailedReconnects] = [:]
+    private var backgroundReconnects: Set<String> = []
     private var defaultCallTimeout: TimeInterval = 300
     private var configured: [String: ConfiguredServer] = [:]
     /// The client last seen for each server. A server stays here when its connection is lost, so its tools don't come
     /// and go with it.
     private var clients: [String: MCPClient] = [:]
     private var providers: [String: MCPHarnessToolProvider] = [:]
+
+    private struct FailedReconnects {
+        var count: Int
+        var last: ContinuousClock.Instant
+    }
 
     private struct ConfiguredServer {
         var verdictKey: String
@@ -117,10 +184,14 @@ public actor MCPServerConnections {
         )
     }
 
-    private init(
+    init(
         manager: MCPManager, connectionTimeout: TimeInterval, options: [String: MCPServerOptions],
-        eraVerdicts: (any MCPEraVerdictStoring)?, oauthHandler: MCPOAuthHandler?, logger: Logger?
+        eraVerdicts: (any MCPEraVerdictStoring)?, oauthHandler: MCPOAuthHandler?, logger: Logger?,
+        backoff: MCPRetryBackoff = MCPRetryBackoff(),
+        makeDefaultOAuthHandler: @escaping @Sendable () -> MCPOAuthHandler = { MCPInteractiveSignIn().makeHandler() }
     ) {
+        self.backoff = backoff
+        self.makeDefaultOAuthHandler = makeDefaultOAuthHandler
         self.manager = manager
         self.connectionTimeout = connectionTimeout
         self.options = options
@@ -137,11 +208,12 @@ public actor MCPServerConnections {
         let config = try MCPConfigHelper.parseMCPConfig(fileURL: configFileURL)
         await manager.shutdown()
         clients = [:]
+        failedReconnects = [:]
         configured = Self.servers(in: config)
         let manager = MCPManager(
             connectionTimeout: connectionTimeout,
             logger: logger,
-            oauthHandler: oauthHandler,
+            oauthHandler: oauthHandler ?? makeDefaultOAuthHandler(),
             configureClient: { [weak self] in await self?.prepare($0) },
             rememberedEra: { [weak self] in await self?.rememberedEra(of: $0) }
         )
@@ -181,11 +253,17 @@ public actor MCPServerConnections {
 
     private func bindings() async -> [MCPServerBinding] {
         await takeUpClients()
+        if await manager.state == .initialized {
+            for server in configured.keys where clients[server] == nil { reconnectInBackground(server) }
+        }
         // By name, since the manager's order depends on which server answered first.
         return clients.keys.sorted().map { server in
             let options = options[server] ?? MCPServerOptions()
             return MCPServerBinding(
-                session: SwiftAgentKitMCPServerSession(serverName: server, manager: manager, defaultTimeout: defaultCallTimeout),
+                session: SwiftAgentKitMCPServerSession(
+                    serverName: server, manager: manager, defaultTimeout: defaultCallTimeout,
+                    reconnect: { [weak self] in try await self?.reconnect(server, replacing: $0) }
+                ),
                 resendPolicy: options.resendPolicy,
                 roots: options.roots,
                 negotiatedResultTypes: options.negotiatedResultTypes
@@ -231,6 +309,56 @@ public actor MCPServerConnections {
     private func subscriptionReopened(_ server: String) async {
         await counters.recordSubscriptionReopened(server: server)
         await listChanged(server)
+    }
+
+    // MARK: - Reconnecting
+
+    /// Connects a lost server again in place of `client`, unless that has been done already or it is too soon after an
+    /// attempt that failed. Attempts at the same time share one connection.
+    private func reconnect(_ server: String, replacing client: MCPClient?) async throws {
+        let manager = manager
+        guard await manager.state == .initialized else { throw MCPClient.MCPClientError.notConnected }
+        for current in await manager.clients where await current.name == server {
+            if current !== client, await current.state == .connected { return }
+        }
+        if let failure = await manager.connectionFailures[server], Self.needsSignIn(failure) {
+            throw Self.signInNeeded
+        }
+        let failures = failedReconnects[server]
+        if let failures, failures.last.duration(to: .now) < backoff.delay(afterFailures: failures.count) {
+            throw MCPClient.MCPClientError.notConnected
+        }
+        let isConnected = await Self.$isReconnectingOnItsOwn.withValue(true) { await manager.reconnectClient(named: server) }
+        try Task.checkCancellation()
+        guard manager === self.manager else { throw MCPClient.MCPClientError.notConnected }
+        guard isConnected else {
+            // Calls that shared the attempt count it once.
+            failedReconnects[server] = FailedReconnects(count: (failures?.count ?? 0) + 1, last: .now)
+            let needsSignIn = await manager.connectionFailures[server].map(Self.needsSignIn) ?? false
+            throw needsSignIn ? Self.signInNeeded : MCPClient.MCPClientError.notConnected
+        }
+        failedReconnects[server] = nil
+        await takeUpClients()
+    }
+
+    /// For a server that never connected: it has no tools to call, so nothing else would ask for it, and the tool list
+    /// doesn't wait for it.
+    private func reconnectInBackground(_ server: String) {
+        guard backgroundReconnects.insert(server).inserted else { return }
+        Task {
+            try? await reconnect(server, replacing: nil)
+            backgroundReconnects.remove(server)
+        }
+    }
+
+    private static var signInNeeded: MCPClient.MCPClientError {
+        .connectionFailed(MCPSignInNeededError().localizedDescription)
+    }
+
+    private static func needsSignIn(_ failure: MCPManager.ConnectionFailure) -> Bool {
+        if [401, 403].contains(failure.httpStatus) { return true }
+        if case .authenticationFailed? = failure.error as? RemoteTransport.RemoteTransportError { return true }
+        return failure.error is MCPSignInNeededError || failure.error is OAuthError || failure.error is OAuthManualFlowRequired
     }
 
     // MARK: - Connecting

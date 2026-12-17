@@ -119,6 +119,8 @@ struct PauseResumeTests {
         let parked = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_parked" })
         #expect(parked.wake?.signals == [ParkRecord.resumeSignalKey])
         #expect((await host.runtime.modelConversation(id: conversationID))?.resourceRunStatus == .parked)
+        // The event goes out after the park is stored.
+        await waitUntil(timeoutMS: 10_000) { await !host.lifecycleEvents(conversationID, .runParked).isEmpty }
         let parkedEvent = try #require(await host.lifecycleEvents(conversationID, .runParked).last)
         // The catalog stores dates to the second; the event carries the exact deadline.
         #expect(abs((parkedEvent.park?.deadline ?? .distantPast).timeIntervalSince(park.deadline)) < 1)

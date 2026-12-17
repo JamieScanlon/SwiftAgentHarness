@@ -11,6 +11,7 @@ import Testing
 struct LiveMCPRequest: Sendable {
     /// Names in lowercase; empty over stdio.
     var headers: [String: String] = [:]
+    var path = ""
     var body: JSONValue
 
     var method: String { body["method"]?.stringValue ?? "" }
@@ -47,8 +48,8 @@ struct LiveMCPRequest: Sendable {
 /// An MCP server on localhost over HTTP, answering with what `handler` returns, or as a plain server of its era would.
 final class LiveMCPHTTPServer: Sendable {
     enum Reply: Sendable {
-        case json(JSONValue, status: Int = 200)
-        case status(Int)
+        case json(JSONValue, status: Int = 200, headers: [String: String] = [:])
+        case status(Int, headers: [String: String] = [:])
         /// Events on a stream, which then ends properly, is cut off, or stays open.
         case stream([JSONValue], end: End = .clean)
         /// A request to the client on the call's stream, and the call's result once the client has answered it.
@@ -162,13 +163,15 @@ final class LiveMCPHTTPServer: Sendable {
     private static func parse(_ data: Data) -> LiveMCPRequest? {
         guard let end = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         var headers: [String: String] = [:]
-        for line in String(decoding: data[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n").dropFirst() {
+        let lines = String(decoding: data[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        let target = lines[0].split(separator: " ").dropFirst().first.map(String.init) ?? ""
+        for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
         let body = Data(data[end.upperBound...])
         guard body.count >= headers["content-length"].flatMap(Int.init) ?? 0 else { return nil }
-        return LiveMCPRequest(headers: headers, body: (try? JSONDecoder().decode(JSONValue.self, from: body)) ?? .null)
+        return LiveMCPRequest(headers: headers, path: target, body: (try? JSONDecoder().decode(JSONValue.self, from: body)) ?? .null)
     }
 
     private func write(_ reply: Reply, to connection: NWConnection) {
@@ -179,12 +182,13 @@ final class LiveMCPHTTPServer: Sendable {
         switch reply {
         case .never:
             return
-        case .status(let status):
-            text = "HTTP/1.1 \(status) Status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        case .json(let body, let status):
+        case .status(let status, let headers):
+            text = "HTTP/1.1 \(status) Status\r\nContent-Length: 0\r\n"
+                + headers.map { "\($0): \($1)\r\n" }.joined() + "Connection: close\r\n\r\n"
+        case .json(let body, let status, let headers):
             let json = body.jsonString
             text = "HTTP/1.1 \(status) Status\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\n"
-                + "Connection: close\r\n\r\n" + json
+                + headers.map { "\($0): \($1)\r\n" }.joined() + "Connection: close\r\n\r\n" + json
         case .asking(let question, let result):
             text = streamHead + chunk("data: \(question.jsonString)\n\n")
             staysOpen = true
@@ -201,6 +205,31 @@ final class LiveMCPHTTPServer: Sendable {
         connection.send(content: Data(text.utf8), completion: .contentProcessed { [staysOpen] _ in
             if !staysOpen { connection.cancel() }
         })
+    }
+}
+
+extension LiveMCPHTTPServer {
+    /// Refuses everything without a sign-in from now on, and plays its own authorization server.
+    func requireSignIn() {
+        let base = "http://127.0.0.1:\(port)"
+        handle { request in
+            if request.path.contains("oauth-protected-resource") {
+                return .json(["resource": .string(base + "/mcp"), "authorization_servers": [.string(base)]])
+            }
+            if request.path.contains("oauth-authorization-server") {
+                return .json([
+                    "issuer": .string(base), "authorization_endpoint": .string(base + "/authorize"),
+                    "token_endpoint": .string(base + "/token"), "registration_endpoint": .string(base + "/register"),
+                    "code_challenge_methods_supported": ["S256"], "response_types_supported": ["code"],
+                    "grant_types_supported": ["authorization_code"],
+                ])
+            }
+            if request.path == "/register" {
+                return .json(["client_id": "c", "redirect_uris": ["http://localhost:8080/oauth/callback"]], status: 201)
+            }
+            let challenge = "Bearer resource_metadata=\"\(base)/.well-known/oauth-protected-resource\""
+            return .status(401, headers: ["WWW-Authenticate": challenge])
+        }
     }
 }
 
@@ -305,11 +334,15 @@ struct LiveMCPSetup {
 
     func connect(
         stdio: [String: JSONValue] = [:], http: [String: JSONValue] = [:], options: [String: MCPServerOptions] = [:],
-        timeout: TimeInterval = 10
+        timeout: TimeInterval = 10, backoff: MCPRetryBackoff = MCPRetryBackoff(), signIn: MCPInteractiveSignIn? = nil
     ) async throws -> MCPServerConnections {
         let file = directory.appendingPathComponent("\(UUID().uuidString).json")
         try JSONEncoder().encode(JSONValue.object(["mcpServers": .object(stdio), "remoteServers": .object(http)])).write(to: file)
-        let connections = MCPServerConnections(connectionTimeout: timeout, options: options, eraVerdicts: verdicts)
+        let signIn = signIn ?? MCPInteractiveSignIn(openPage: { Issue.record("A browser was opened at \($0)") })
+        let connections = MCPServerConnections(
+            manager: MCPManager(), connectionTimeout: timeout, options: options, eraVerdicts: verdicts, oauthHandler: nil,
+            logger: nil, backoff: backoff, makeDefaultOAuthHandler: { signIn.makeHandler(tokenStorage: InMemoryTokenStorage()) }
+        )
         try await connections.connect(configFileURL: file)
         return connections
     }

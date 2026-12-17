@@ -184,11 +184,22 @@ public actor MCPHarnessToolProvider: ToolProvider {
             return failure(call, MCPCallResendPolicy.outcomeUnknownText)
         } catch MCPCallError.authenticationRefreshed {
             return failure(call, Self.signInRenewedText)
-        } catch let error as MCPClient.MCPClientError {
+        } catch let error as MCPConnectionReplacedError {
+            return failure(
+                call, "The MCP server \(call.serverName) no longer knew the connection and refused the call "
+                    + "(\(error.refusal.localizedDescription)). It has been connected again, so call it again if it's still needed."
+            )
+        } catch let error where Self.wasNotSent(error) {
             return failure(call, "The MCP server \(call.serverName) can't be reached, so the call wasn't made. \(error.localizedDescription)")
         } catch {
             return failure(call, "The MCP server \(call.serverName) returned an error for the call: \(error.localizedDescription)")
         }
+    }
+
+    /// The client reports a network error for a call only when it happened before the call went out.
+    private static func wasNotSent(_ error: any Error) -> Bool {
+        if case .networkError? = error as? RemoteTransport.RemoteTransportError { return true }
+        return error is MCPClient.MCPClientError
     }
 
     static let signInRenewedText =

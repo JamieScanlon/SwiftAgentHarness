@@ -55,7 +55,7 @@ public actor MCPCatalogFreshness {
     /// How many times the server said its list changed, and how many of those the stored list is newer than.
     public private(set) var changes = 0
     private var changesSeen = 0
-    private let backoff: MCPRefetchBackoff
+    private let backoff: MCPRetryBackoff
     /// A list is read at most this often, however short the server's `ttlMs`: one turn asks for it several times.
     private let minimumInterval: TimeInterval
     private var failures = 0
@@ -64,7 +64,7 @@ public actor MCPCatalogFreshness {
     /// `offered` is the policy filter: whether a tool would be declared to the model.
     public init(
         minimumInterval: Duration = .seconds(1),
-        backoff: MCPRefetchBackoff = MCPRefetchBackoff(),
+        backoff: MCPRetryBackoff = MCPRetryBackoff(),
         offered: @escaping @Sendable (MCPToolDescriptor) -> Bool = { _ in true }
     ) {
         self.minimumInterval = minimumInterval / .seconds(1)
@@ -129,8 +129,9 @@ public actor MCPCatalogFreshness {
     }
 }
 
-/// Backoff for reading a server's tool list again after it failed: doubling from `initial`, capped at `maximum`.
-public struct MCPRefetchBackoff: Sendable, Equatable {
+/// Backoff for connecting a server again, or reading its tool list again, after that failed: doubling from `initial`,
+/// capped at `maximum`.
+public struct MCPRetryBackoff: Sendable, Equatable {
     public var initial: Duration
     public var maximum: Duration
 

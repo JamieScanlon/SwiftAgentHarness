@@ -575,6 +575,10 @@ func awaitStreamingRunSettled(
         runID: response.runID,
         timeoutMS: timeoutMS
     )
+    // Admission lets go of the run just after streaming ends, and refuses another message until then.
+    await waitUntil(timeoutMS: 2_000) {
+        await manager.agentRuntimeSessionService.inFlightRunID(conversationID: response.conversationID) != response.runID
+    }
 }
 
 func drainChatStreamUnchecked(

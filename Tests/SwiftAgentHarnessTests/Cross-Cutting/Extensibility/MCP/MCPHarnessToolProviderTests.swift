@@ -465,7 +465,7 @@ struct MCPCatalogFreshnessTests {
 
     @Test("A change announced while the list was read is not lost, and a failed read waits before the next")
     func changesAndFailures() async {
-        let freshness = MCPCatalogFreshness(backoff: MCPRefetchBackoff(initial: .seconds(2), maximum: .seconds(8)))
+        let freshness = MCPCatalogFreshness(backoff: MCPRetryBackoff(initial: .seconds(2), maximum: .seconds(8)))
         let now = Date()
         let seen = await freshness.changes
         await freshness.markListChanged()
@@ -480,7 +480,7 @@ struct MCPCatalogFreshnessTests {
 
     @Test("Reading a list again backs off, doubling to a cap")
     func backoff() {
-        let backoff = MCPRefetchBackoff(initial: .seconds(1), maximum: .seconds(5))
+        let backoff = MCPRetryBackoff(initial: .seconds(1), maximum: .seconds(5))
         #expect(backoff.delay(afterFailures: 0) == .zero)
         #expect(backoff.delay(afterFailures: 1) == .seconds(1))
         #expect(backoff.delay(afterFailures: 3) == .seconds(4))
