@@ -300,17 +300,21 @@ public actor AgentRuntimeSessionService {
                     transcriptMetadata: inputMetadata.additionalByMessageID[additional.id]
                 )
             }
-            if let carrier = TurnContextCarrier.message(at: Date(), configuration: deps.configurationSet.promptAssembly) {
-                _ = try await saveMessageToCache(
-                    carrier,
-                    for: conversation.id,
-                    expectedPreviousTailHarnessMessageID: nil,
-                    transcriptRunID: runID,
-                    transcriptMetadata: nil
-                )
-            }
+            try await appendTurnCarrier(conversationID: conversation.id, runID: runID)
             return RunOpening(anchorUserMessageID: newMessage.id, messageID: newMessage.id)
         }
+    }
+
+    /// Stores the run's turn carrier (today's date) after its opening entries.
+    func appendTurnCarrier(conversationID: UUID, runID: UUID) async throws {
+        guard let carrier = TurnContextCarrier.message(at: Date(), configuration: deps.configurationSet.promptAssembly) else { return }
+        _ = try await saveMessageToCache(
+            carrier,
+            for: conversationID,
+            expectedPreviousTailHarnessMessageID: nil,
+            transcriptRunID: runID,
+            transcriptMetadata: nil
+        )
     }
 
     /// Transcript metadata for the input messages a run opens with: the head message, and the rest by message id.

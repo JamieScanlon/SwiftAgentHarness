@@ -67,6 +67,23 @@ struct CacheSharingSummaryTests {
         #expect(sent.sideRequest)
     }
 
+    @Test("Tool calls are turned off only where tool choice is known to sit outside the cache key")
+    func toolChoice() {
+        let tool = ToolDefinition(name: "read", description: "", parameters: [], type: .function)
+        func policy(tools: [ToolDefinition], inKey: Bool) -> ToolInvocationPolicy {
+            let request = CacheWarmCapturedRequest(
+                messages: [], config: LLMRequestConfig(maxTokens: 7, availableTools: tools, toolInvocationPolicy: .automatic),
+                llm: SharedRequestLLM(reply: "", toolCall: false), model: model()
+            )
+            let config = CacheSharedSummaryRequest.config(for: request, capabilities: ProviderCacheCapabilities(ttlEligibility: .short, toolChoiceInCacheKey: inKey))
+            #expect(config.maxTokens == 7 && config.availableTools.count == tools.count)
+            return config.toolInvocationPolicy
+        }
+        #expect(policy(tools: [tool], inKey: true) == .automatic)
+        #expect(policy(tools: [tool], inKey: false) == .none)
+        #expect(policy(tools: [], inKey: false) == .automatic)
+    }
+
     @Test("A cold cache, an unknown slice, an overflowing prompt or an unusable reply falls back to the aux summarizer")
     func fallsBack() async throws {
         let cold = await fixture(touchAge: 400)

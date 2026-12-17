@@ -40,6 +40,8 @@ public struct ProviderModelCompat: Sendable, Equatable, Hashable, Codable {
     public var sessionAffinity: ProviderSessionAffinity?
     /// Server-side continuation this endpoint is known to support.
     public var continuation: ProviderContinuationKind?
+    /// Whether changing `tool_choice` invalidates this endpoint's cached messages; nil until measured.
+    public var toolChoiceInCacheKey: Bool?
 
     public init(
         supportsEagerToolInputStreaming: Bool? = nil,
@@ -48,7 +50,8 @@ public struct ProviderModelCompat: Sendable, Equatable, Hashable, Codable {
         cacheLifetimes: ProviderCacheLifetimes? = nil,
         inHistoryUpdates: ProviderInHistoryUpdates? = nil,
         sessionAffinity: ProviderSessionAffinity? = nil,
-        continuation: ProviderContinuationKind? = nil
+        continuation: ProviderContinuationKind? = nil,
+        toolChoiceInCacheKey: Bool? = nil
     ) {
         self.supportsEagerToolInputStreaming = supportsEagerToolInputStreaming
         self.thinkingFormat = thinkingFormat
@@ -57,6 +60,7 @@ public struct ProviderModelCompat: Sendable, Equatable, Hashable, Codable {
         self.inHistoryUpdates = inHistoryUpdates
         self.sessionAffinity = sessionAffinity
         self.continuation = continuation
+        self.toolChoiceInCacheKey = toolChoiceInCacheKey
     }
 }
 

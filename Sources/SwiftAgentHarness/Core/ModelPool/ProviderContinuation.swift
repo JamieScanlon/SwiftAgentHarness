@@ -129,6 +129,10 @@ enum ContinuationFailure: Error, Equatable {
 /// An adapter that can send only the tail of a request against a stored reply.
 protocol ContinuationEncodingAdapter: LLMProtocol {
     func sendContinuing(_ tail: [Message], previousReplyID: String, config: LLMRequestConfig) async throws -> LLMResponse
+    /// The same as a stream. A thread error must arrive as a ``ContinuationFailure`` before the first event.
+    func streamContinuing(
+        _ tail: [Message], previousReplyID: String, config: LLMRequestConfig
+    ) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error>
     /// The stored reply's id, or nil when the server didn't store it (a server-side fallback model, say).
     func continuationReplyID(of response: LLMResponse) -> String?
 }
@@ -154,59 +158,112 @@ struct ContinuationEncodingLLM: LLMProtocol, AdapterAuthProbing {
         return await probe.validateAuth()
     }
 
-    func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+    /// The adapter and session when this request may use a thread.
+    private func eligible(_ config: LLMRequestConfig) -> (adapter: any ContinuationEncodingAdapter, sessionID: UUID)? {
         guard let adapter = base as? any ContinuationEncodingAdapter,
               !ModelInvocationTaskContext.isCacheWarm,
               !ModelInvocationTaskContext.isCacheSharedSideRequest,
-              let sessionID = ProviderSessionAffinityWire.sessionID(from: config.additionalParameters) else {
-            return try await base.send(messages, config: config)
-        }
-        let key = ContinuationStateStore.key(sessionID: sessionID, credentialKey: credentialKey)
-        guard !(await store.isDisabled(key)) else { return try await base.send(messages, config: config) }
+              let sessionID = ProviderSessionAffinityWire.sessionID(from: config.additionalParameters) else { return nil }
+        return (adapter, sessionID)
+    }
+
+    private func plan(_ messages: [Message], config: LLMRequestConfig, key: String) async -> ContinuationPlan {
         let state = await store.take(key)
-        let plan = ContinuationPlanner.plan(
+        return ContinuationPlanner.plan(
             messages: messages,
             hashOfRecordedPrefix: { ContinuationPlanner.prefixHash(endpoint: endpoint, model: model, config: config, messages: messages.prefix($0)) },
             state: state
         )
+    }
+
+    private func noteFallback(_ failure: ContinuationFailure, key: String, sessionID: UUID) async {
+        let reason: String
+        switch failure {
+        case .threadUnavailable(let detail): reason = detail
+        case .unsupported(let detail):
+            reason = detail
+            await store.disable(key)
+        }
+        await monitor.recordContinuationFallback(sessionKey: sessionID.uuidString, reason: reason)
+        logger?.info("[Continuation] resending in full session=\(sessionID): \(reason)")
+    }
+
+    private func record(
+        _ response: LLMResponse, to messages: [Message], config: LLMRequestConfig, adapter: any ContinuationEncodingAdapter, key: String
+    ) async {
+        guard let replyID = adapter.continuationReplyID(of: response) else { return }
+        let withReply = messages + [Message(id: UUID(), role: .assistant, content: response.content, timestamp: Date(), toolCalls: response.toolCalls)]
+        await store.record(
+            ContinuationState(
+                replyID: replyID,
+                messageCount: withReply.count,
+                prefixHash: ContinuationPlanner.prefixHash(endpoint: endpoint, model: model, config: config, messages: withReply[...])
+            ),
+            for: key
+        )
+    }
+
+    func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+        guard let (adapter, sessionID) = eligible(config) else { return try await base.send(messages, config: config) }
+        let key = ContinuationStateStore.key(sessionID: sessionID, credentialKey: credentialKey)
+        guard !(await store.isDisabled(key)) else { return try await base.send(messages, config: config) }
         var response: LLMResponse
-        switch plan {
+        switch await plan(messages, config: config, key: key) {
         case .full:
             response = try await adapter.send(messages, config: config)
         case .continuing(let previousReplyID, let tailStart):
             do {
                 response = try await adapter.sendContinuing(Array(messages[tailStart...]), previousReplyID: previousReplyID, config: config)
             } catch let failure as ContinuationFailure {
-                let reason: String
-                switch failure {
-                case .threadUnavailable(let detail): reason = detail
-                case .unsupported(let detail):
-                    reason = detail
-                    await store.disable(key)
-                }
-                await monitor.recordContinuationFallback(sessionKey: sessionID.uuidString, reason: reason)
-                logger?.info("[Continuation] resending in full session=\(sessionID): \(reason)")
+                await noteFallback(failure, key: key, sessionID: sessionID)
                 response = try await adapter.send(messages, config: config)
             }
         }
-        if let replyID = adapter.continuationReplyID(of: response) {
-            let withReply = messages + [Message(id: UUID(), role: .assistant, content: response.content, timestamp: Date(), toolCalls: response.toolCalls)]
-            await store.record(
-                ContinuationState(
-                    replyID: replyID,
-                    messageCount: withReply.count,
-                    prefixHash: ContinuationPlanner.prefixHash(endpoint: endpoint, model: model, config: config, messages: withReply[...])
-                ),
-                for: key
-            )
-        }
+        await record(response, to: messages, config: config, adapter: adapter, key: key)
         return response
     }
 
-    /// Streams go out in full: a stream that has started is never resent, so a mid-stream thread error couldn't
-    /// fall back.
+    /// A thread error arrives before the first event, so the full resend happens before anything has streamed. Any
+    /// error after that is the stream's own and passes through.
     func stream(_ messages: [Message], config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
-        base.stream(messages, config: config)
+        guard let (adapter, sessionID) = eligible(config) else { return base.stream(messages, config: config) }
+        let key = ContinuationStateStore.key(sessionID: sessionID, credentialKey: credentialKey)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                var started = false
+                func relay(_ stream: AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error>) async throws {
+                    for try await event in stream {
+                        started = true
+                        // Recorded before the consumer sees the end, so its next request finds the thread.
+                        if case .complete(let response) = event {
+                            await record(response, to: messages, config: config, adapter: adapter, key: key)
+                        }
+                        continuation.yield(event)
+                    }
+                }
+                do {
+                    if await store.isDisabled(key) {
+                        try await relay(base.stream(messages, config: config))
+                    } else {
+                        switch await plan(messages, config: config, key: key) {
+                        case .full:
+                            try await relay(adapter.stream(messages, config: config))
+                        case .continuing(let previousReplyID, let tailStart):
+                            do {
+                                try await relay(adapter.streamContinuing(Array(messages[tailStart...]), previousReplyID: previousReplyID, config: config))
+                            } catch let failure as ContinuationFailure where !started {
+                                await noteFallback(failure, key: key, sessionID: sessionID)
+                                try await relay(adapter.stream(messages, config: config))
+                            }
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     func generateImage(_ config: ImageGenerationRequestConfig) async throws -> ImageGenerationResponse {

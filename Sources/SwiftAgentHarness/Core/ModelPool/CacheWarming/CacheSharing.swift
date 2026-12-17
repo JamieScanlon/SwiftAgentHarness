@@ -46,6 +46,9 @@ struct CacheSharingCompactionSummarizer: ContextCompactionSummarizing {
     let book: CacheSharingRequestBook
     let logger: Logger?
     var now: @Sendable () -> Date = { Date() }
+    var capabilities: @Sendable (Model) -> ProviderCacheCapabilities = {
+        ProviderRuntimeHooks.cacheCapabilities(binding: OrchestratorRuntimeService.cacheBinding(for: $0))
+    }
 
     func summarizeMiddle(messages: [Message], maxMessages: Int, debugOutputPath: String?) async throws -> [Message] {
         try await fallback.summarizeMiddle(messages: messages, maxMessages: maxMessages, debugOutputPath: debugOutputPath)
@@ -122,7 +125,10 @@ struct CacheSharingCompactionSummarizer: ContextCompactionSummarizing {
         )
         do {
             let response = try await ModelInvocationTaskContext.$isCacheSharedSideRequest.withValue(true) {
-                try await entry.request.llm.send(entry.request.messages + [instruction], config: entry.request.config)
+                try await entry.request.llm.send(
+                    entry.request.messages + [instruction],
+                    config: CacheSharedSummaryRequest.config(for: entry.request, capabilities: capabilities(entry.request.model))
+                )
             }
             let summary = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard response.toolCalls.isEmpty, !summary.isEmpty else {
@@ -151,6 +157,27 @@ enum CacheSharedSummaryRequest {
     static func wouldOverflow(entry: CacheSharingRequestBook.Entry, maxOutputTokens: Int) -> Bool {
         guard let limit = entry.request.model.maxContextLength, entry.promptTokens > 0 else { return false }
         return entry.promptTokens + maxOutputTokens + 1024 > limit
+    }
+
+    /// The conversation's own settings. Tool calls are turned off only where that is known to keep the cached prefix;
+    /// elsewhere the instruction asks for none, and a reply that calls one is discarded.
+    static func config(for request: CacheWarmCapturedRequest, capabilities: ProviderCacheCapabilities) -> LLMRequestConfig {
+        let config = request.config
+        guard !capabilities.toolChoiceInCacheKey, !config.availableTools.isEmpty else { return config }
+        return LLMRequestConfig(
+            maxTokens: config.maxTokens,
+            temperature: config.temperature,
+            topP: config.topP,
+            stream: config.stream,
+            availableTools: config.availableTools,
+            toolParameterSchemasByName: config.toolParameterSchemasByName,
+            toolSchemaStrictByName: config.toolSchemaStrictByName,
+            additionalParameters: config.additionalParameters,
+            toolInvocationPolicy: .none,
+            responseFormat: config.responseFormat,
+            parallelToolCalls: config.parallelToolCalls,
+            reasoningEffort: config.reasoningEffort
+        )
     }
 
     static func instruction(

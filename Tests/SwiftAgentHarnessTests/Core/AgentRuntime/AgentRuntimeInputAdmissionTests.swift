@@ -534,6 +534,8 @@ struct AgentRuntimeContinueTests {
         #expect(await fixture.llm.answeredUserTexts == ["hold flaky", "queued behind the error"])
         let userTexts: [String] = await fixture.messages().filter { $0.role == .user }.map { $0.content }
         #expect(userTexts == ["hold flaky", "queued behind the error"])
+        // Every run brings its own date, the continued one included.
+        #expect(await fixture.messages().count(where: { $0.content.hasPrefix("\(TurnContextCarrier.openingTag)\nToday is ") }) == 3)
 
         let runs = await fixture.runtime.listRunsForAPI(conversationID: fixture.conversationID, filter: ConversationRunListFilter()).runs
         let continued = try #require(runs.first { $0.id == continuedRunID })

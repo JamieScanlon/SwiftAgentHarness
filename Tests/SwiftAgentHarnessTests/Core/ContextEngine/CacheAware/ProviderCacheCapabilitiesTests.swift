@@ -15,7 +15,8 @@ struct ProviderCacheCapabilitiesTests {
         let short = ProviderCacheCapabilities.resolve(eligibility: .short, compat: nil)
         #expect(short.lifetimes == ProviderCacheLifetimes(short: 300, slidingOnRead: true))
         #expect(short.inHistoryUpdates == .conservative)
-        #expect(short.inHistoryUpdates == ProviderInHistoryUpdates(prompt: .collapse, tools: .pin, effort: .breaksCache))
+        #expect(short.inHistoryUpdates == ProviderInHistoryUpdates(prompt: .note, tools: .pin, effort: .breaksCache))
+        #expect(short.toolChoiceInCacheKey)
         let long = ProviderCacheCapabilities.resolve(eligibility: .long, compat: nil)
         #expect(long.lifetimes?.seconds(forTier: .long) == 3600)
         #expect(long.lifetimes?.seconds(forTier: nil) == 300)
@@ -27,22 +28,40 @@ struct ProviderCacheCapabilitiesTests {
             cacheLifetimes: ProviderCacheLifetimes(short: 600, slidingOnRead: false),
             inHistoryUpdates: ProviderInHistoryUpdates(prompt: .native, tools: .inline, effort: .marker),
             sessionAffinity: ProviderSessionAffinity(kind: .header, name: "x-session-affinity"),
-            continuation: .thread
+            continuation: .thread,
+            toolChoiceInCacheKey: false
         )
         let capabilities = ProviderCacheCapabilities.resolve(eligibility: .short, compat: compat)
         #expect(capabilities.lifetimes?.short == 600)
         #expect(capabilities.inHistoryUpdates.tools == .inline)
         #expect(capabilities.sessionAffinity?.kind == .header)
         #expect(capabilities.continuation == .thread)
+        #expect(!capabilities.toolChoiceInCacheKey)
     }
 
     @Test("Compat cache fields round-trip through catalog JSON")
     func compatCodable() throws {
-        let json = #"{"sessionAffinity":{"kind":"cache-key","name":"prompt_cache_key","maxLength":64},"inHistoryUpdates":{"prompt":"note","tools":"search","effort":"config-item"},"continuation":"response-chain"}"#
+        let json = #"{"sessionAffinity":{"kind":"cache-key","name":"prompt_cache_key","maxLength":64},"inHistoryUpdates":{"prompt":"note","tools":"search","effort":"config-item"},"continuation":"response-chain","toolChoiceInCacheKey":false}"#
         let compat = try JSONDecoder().decode(ProviderModelCompat.self, from: Data(json.utf8))
         #expect(compat.sessionAffinity == .openAIPromptCacheKey)
         #expect(compat.inHistoryUpdates?.effort == .configItem)
         #expect(compat.continuation == .responseChain)
+        #expect(compat.toolChoiceInCacheKey == false)
+    }
+
+    @Test("Every bundled model starts with the conservative encodings and a tool choice inside the cache key")
+    func catalogRowsAreConservative() {
+        ProviderTestManifestSupport.prepareRegistry()
+        for (provider, model) in [("anthropic", "claude-sonnet-4-6"), ("openAIAPI", "gpt-4o")] {
+            let isAnthropic = provider == "anthropic"
+            let binding = ProviderBinding(
+                providerId: provider, modelProtocol: isAnthropic ? .anthropic : .openAIAPI, endpointModelId: model,
+                serverURL: URL(string: isAnthropic ? "https://api.anthropic.com" : "https://api.openai.com/v1")!
+            )
+            let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: binding)
+            #expect(capabilities.inHistoryUpdates == .conservative, "\(model)")
+            #expect(capabilities.toolChoiceInCacheKey, "\(model)")
+        }
     }
 
     @Test("Only a short, sliding lifetime and a replayable request can be warmed")

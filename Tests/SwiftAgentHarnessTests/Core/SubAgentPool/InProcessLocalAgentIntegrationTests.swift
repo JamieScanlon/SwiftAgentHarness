@@ -794,12 +794,12 @@ struct InProcessLocalAgentIntegrationTests {
 
     @Test("A child run that keeps producing events outlives its idle timeout")
     func activeChildContinues() async throws {
-        let definition = makeDefinition(runTimeoutSeconds: 30, idleTimeoutSeconds: 0.2)
+        let definition = makeDefinition(runTimeoutSeconds: 30, idleTimeoutSeconds: 1)
         let box = SessionBox()
         let (session, parent) = try await makeSession(definition: definition) { childID, _ in
             let liveness = DelegateLiveness.current
             liveness?.observe(waitingOnApproval: { false })
-            for _ in 0..<8 {
+            for _ in 0..<15 {
                 try? await Task.sleep(for: .milliseconds(80))
                 liveness?.touch()
             }

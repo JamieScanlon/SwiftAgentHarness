@@ -134,7 +134,7 @@ struct PromptSeriesTests {
         #expect(PromptSeriesPolicy.refreshGeneration(from: conversation.metadata) == 1)
         #expect(PromptSeriesPolicy.refreshGeneration(from: PromptSeriesPolicy.bumpingRefreshGeneration(in: conversation.metadata)) == 2)
         let openAI = Model(protocol: .openAIAPI, modelName: "gpt-4o", serverURL: URL(string: "https://api.openai.com/v1")!, capabilities: [.completion], modelProtocol: .openAIAPI)
-        #expect(ProviderRuntimeHooks.cacheCapabilities(binding: OrchestratorRuntimeService.cacheBinding(for: openAI)).inHistoryUpdates.prompt == .native)
+        #expect(ProviderRuntimeHooks.cacheCapabilities(binding: OrchestratorRuntimeService.cacheBinding(for: openAI)).inHistoryUpdates == .conservative)
     }
 
     @Test("Across runs the system prompt stays pinned and a changed instruction arrives as an update after the run's carrier")

@@ -143,6 +143,7 @@ extension AgentRuntimeSessionService {
                         transcriptMetadata: steer.metadata
                     )
                 }
+                try await appendTurnCarrier(conversationID: conversationID, runID: runID)
                 return RunOpening(anchorUserMessageID: nil, messageID: markerID)
             }
         } catch {

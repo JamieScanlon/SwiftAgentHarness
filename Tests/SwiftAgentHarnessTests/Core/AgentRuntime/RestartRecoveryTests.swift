@@ -100,6 +100,11 @@ struct RestartRecoveryTests {
         let sent = try #require(await second.llm.requests.first)
         #expect(sent.contains { $0.role == .system && $0.content == RestartNotice.text })
         #expect(!sent.contains { $0.role == .user && $0.content == RestartNotice.text })
+        // The continuation brings its own date, after the notice at its marker.
+        let notice = try #require(sent.firstIndex { $0.content == RestartNotice.text })
+        let dated = sent.indices.filter { sent[$0].content.hasPrefix("\(TurnContextCarrier.openingTag)\nToday is ") }
+        #expect(dated.count == 2)
+        #expect(dated.last == notice + 1)
 
         let recovered = await second.lifecycleEvents(conversationID, .runRecovered)
         #expect(recovered.count == 1)

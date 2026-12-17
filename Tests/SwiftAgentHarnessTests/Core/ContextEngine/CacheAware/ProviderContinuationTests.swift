@@ -76,6 +76,51 @@ struct ProviderContinuationTests {
         #expect(await store.isDisabled(ContinuationStateStore.key(sessionID: session2, credentialKey: "cred-a")))
     }
 
+    private func drain(_ stream: AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error>) async throws -> (events: Int, reply: LLMResponse?) {
+        var events = 0, reply: LLMResponse?
+        for try await event in stream {
+            events += 1
+            if case .complete(let response) = event { reply = response }
+        }
+        return (events, reply)
+    }
+
+    @Test("Streams continue the thread, and a thread error before the first event resends in full once")
+    func streaming() async throws {
+        let adapter = FakeContinuationAdapter()
+        let llm = wrapper(adapter, store: ContinuationStateStore())
+        let session = UUID()
+        let base = [message(.system, "S"), message(.user, "one")]
+        let reply = try #require(try await drain(llm.stream(base, config: config(sessionID: session))).reply)
+        let next = base + [message(.assistant, reply.content), message(.user, "two")]
+        let second = try #require(try await drain(llm.stream(next, config: config(sessionID: session))).reply)
+        _ = try await drain(llm.stream(next + [message(.assistant, second.content), message(.user, "three")], config: config(sessionID: session)))
+        #expect(adapter.calls == [.full(count: 2), .continuing(tail: 1, previous: "r1"), .continuing(tail: 1, previous: "r2")])
+
+        let monitor = CacheStabilityMonitor()
+        let store = ContinuationStateStore()
+        let failing = FakeContinuationAdapter(failure: .unsupported("no threads"))
+        let llm2 = wrapper(failing, store: store, monitor: monitor)
+        let first = try #require(try await drain(llm2.stream(base, config: config(sessionID: session))).reply)
+        let resent = try await drain(llm2.stream(base + [message(.assistant, first.content), message(.user, "two")], config: config(sessionID: session)))
+        #expect(resent.events == 2)
+        #expect(failing.calls == [.full(count: 2), .continuing(tail: 1, previous: "r1"), .full(count: 4)])
+        #expect(await store.isDisabled(ContinuationStateStore.key(sessionID: session, credentialKey: "cred-a")))
+        #expect(await monitor.continuationFallbacks(sessionKey: session.uuidString).total == 1)
+    }
+
+    @Test("A stream that has started is never resent, whatever the error")
+    func startedStreamIsNotResent() async throws {
+        let adapter = FakeContinuationAdapter(failure: .threadUnavailable("expired"), failsAfterFirstEvent: true)
+        let llm = wrapper(adapter, store: ContinuationStateStore())
+        let session = UUID()
+        let base = [message(.user, "one")]
+        let reply = try #require(try await drain(llm.stream(base, config: config(sessionID: session))).reply)
+        let next = base + [message(.assistant, reply.content), message(.user, "two")]
+        await #expect(throws: ContinuationFailure.self) { try await drain(llm.stream(next, config: config(sessionID: session))) }
+        #expect(adapter.calls == [.full(count: 1), .continuing(tail: 1, previous: "r1")])
+    }
+
     @Test("Other errors pass through unchanged")
     func otherErrors() async throws {
         let adapter = FakeContinuationAdapter(failsFull: true)
@@ -154,7 +199,9 @@ final class FakeContinuationAdapter: ContinuationEncodingAdapter, Sendable {
     let failure: ContinuationFailure?
     let failsFull: Bool
     let storesReplies: Bool
-    init(failure: ContinuationFailure? = nil, failsFull: Bool = false, storesReplies: Bool = true) {
+    let failsAfterFirstEvent: Bool
+    init(failure: ContinuationFailure? = nil, failsFull: Bool = false, storesReplies: Bool = true, failsAfterFirstEvent: Bool = false) {
+        self.failsAfterFirstEvent = failsAfterFirstEvent
         self.failure = failure; self.failsFull = failsFull; self.storesReplies = storesReplies
     }
     var calls: [Call] { state.withLock { $0.calls } }
@@ -185,6 +232,25 @@ final class FakeContinuationAdapter: ContinuationEncodingAdapter, Sendable {
         return id
     }
     func stream(_ messages: [Message], config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
-        AsyncThrowingStream { $0.finish() }
+        streaming { try await self.send(messages, config: config) }
+    }
+    func streamContinuing(_ tail: [Message], previousReplyID: String, config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        streaming { try await self.sendContinuing(tail, previousReplyID: previousReplyID, config: config) }
+    }
+    private func streaming(_ reply: @escaping @Sendable () async throws -> LLMResponse) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        let early = failsAfterFirstEvent
+        return AsyncThrowingStream { continuation in
+            Task {
+                do {
+                    if early { continuation.yield(.stream(LLMResponse(content: "re", toolCalls: []))) }
+                    let response = try await reply()
+                    if !early { continuation.yield(.stream(response)) }
+                    continuation.yield(.complete(response))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
     }
 }

@@ -62,13 +62,13 @@ public struct ProviderInHistoryUpdates: Sendable, Equatable, Hashable, Codable {
     public var tools: ProviderToolUpdateEncoding
     public var effort: ProviderEffortUpdateEncoding
 
-    public init(prompt: ProviderPromptUpdateEncoding = .collapse, tools: ProviderToolUpdateEncoding = .pin, effort: ProviderEffortUpdateEncoding = .breaksCache) {
+    public init(prompt: ProviderPromptUpdateEncoding = .note, tools: ProviderToolUpdateEncoding = .pin, effort: ProviderEffortUpdateEncoding = .breaksCache) {
         self.prompt = prompt
         self.tools = tools
         self.effort = effort
     }
 
-    /// What a model is assumed to support until its catalog entry says otherwise.
+    /// What a model is assumed to support until measured cache reads on its endpoint show the change kept the prefix.
     public static let conservative = ProviderInHistoryUpdates()
 }
 
@@ -107,19 +107,23 @@ public struct ProviderCacheCapabilities: Sendable, Equatable {
     public var inHistoryUpdates: ProviderInHistoryUpdates
     public var sessionAffinity: ProviderSessionAffinity?
     public var continuation: ProviderContinuationKind?
+    /// Whether changing `tool_choice` invalidates the cached messages. Assumed so until measured.
+    public var toolChoiceInCacheKey: Bool
 
     public init(
         ttlEligibility: ProviderCacheTTLEligibility,
         lifetimes: ProviderCacheLifetimes? = nil,
         inHistoryUpdates: ProviderInHistoryUpdates = .conservative,
         sessionAffinity: ProviderSessionAffinity? = nil,
-        continuation: ProviderContinuationKind? = nil
+        continuation: ProviderContinuationKind? = nil,
+        toolChoiceInCacheKey: Bool = true
     ) {
         self.ttlEligibility = ttlEligibility
         self.lifetimes = lifetimes
         self.inHistoryUpdates = inHistoryUpdates
         self.sessionAffinity = sessionAffinity
         self.continuation = continuation
+        self.toolChoiceInCacheKey = toolChoiceInCacheKey
     }
 
     public static let none = ProviderCacheCapabilities(ttlEligibility: .none)
@@ -136,7 +140,8 @@ public struct ProviderCacheCapabilities: Sendable, Equatable {
             lifetimes: eligibility == .none ? nil : (compat?.cacheLifetimes ?? defaultLifetimes),
             inHistoryUpdates: compat?.inHistoryUpdates ?? .conservative,
             sessionAffinity: eligibility == .none ? nil : compat?.sessionAffinity,
-            continuation: compat?.continuation
+            continuation: compat?.continuation,
+            toolChoiceInCacheKey: compat?.toolChoiceInCacheKey ?? true
         )
     }
 
