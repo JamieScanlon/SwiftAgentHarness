@@ -1,5 +1,9 @@
 # PromptConfig.json Reference
 
+**Date Created:** 2026-07-15
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 `PromptConfig.json` is the host-supplied configuration document for SwiftAgentHarness. **The entire file is optional**, and so is every key in it: the library ships a compiled-in locked-down baseline (`HarnessConfigurationSet.lockedDownBaseline`), and any key you omit falls back to the default listed below. Unknown top-level keys are not an error — they are collected and logged as a warning at parse time.
 
 ## How the harness receives configuration
@@ -636,13 +640,15 @@ unresolvable-model / empty-instructions / no-reply / timeout failure modes.
 
 ## Interaction with host-registered tools (MCP)
 
+MCP tools are named `mcp__<server>__<tool>`, with at most 64 characters. A name that would be longer, or holds characters a tool name can't, is cleaned up and ends in a short hash. Allow lists, deny lists and permission rules match these names.
+
 Mode `tools.allow` lists are closed-world: a profile that enumerates tools will not see newly registered ones unless the author opens the family. Preferred, config-authored openness:
 
 - **Glob entries** in `allow`/`allow+`, e.g. `"mcp__github__*"` or `"group:mcp"`.
 
 Registration-time visibility grants are an optional convenience for the **same** outcome (widening mode-allow membership), not a parallel permission channel:
 
-- `setMCPManager(_:visibilityGrant:)` and `installAdditionalToolProviders(_:visibilityGrant:)` both default to `.inheritModeLists` — mode allow lists govern; closed worlds stay closed.
+- `setMCPServerConnections(_:visibilityGrant:)`, `setMCPManager(_:visibilityGrant:)` and `installAdditionalToolProviders(_:visibilityGrant:)` all default to `.inheritModeLists` — mode allow lists govern; closed worlds stay closed.
 - Dual opt-in — profile `allowsHostGrants: true` **plus** host `.grant(modes: .allOptedIn)` (or `.explicit([...])`) — means **the host may co-author that mode's allow list**: matching tool names are unioned into `tools.allow` before availability/gating run. It does **not** mean “grants are another intersecting scope” that can rescue a tool after mode-allow fails. After co-authorship, the usual cross-scope intersection still applies (`deny`, routing, …). `.allOptedIn` means every profile that opted into host grants — not every user-facing profile (default `allowsHostGrants` is `false`). Machine profiles never receive grants.
 
 ```json

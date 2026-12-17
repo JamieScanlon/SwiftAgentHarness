@@ -59,23 +59,32 @@ have been removed.
 
 ## B. MCP client
 
-The harness code is written against `MCPServerSession` and the other seam types in
-`Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/`. Nothing there talks to a server yet: it waits on the
-SwiftAgentKit changes in `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md`. Until they ship, MCP tools still reach the model
-through `MCPManager` and the orchestrator, as before.
+The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27
+(`b171615`). `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
+orchestrator no longer dispatches MCP tools itself. `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md` says how each requested
+change was verified and what is still open there.
 
 ### Departures
 
-- **`MCPValue` instead of EasyJSON at the seam.** MCP schemas, arguments and `structuredContent` can hold `null`,
-  which `JSON` can't represent (R10). The seam uses its own value type and converts at the Tool System boundary,
-  where a null member is left out.
-- **The era detector decides, the transport only answers.** `MCPEraDetector` holds the decision table over an
-  `MCPEraProbe` that offers `server/discover`, `initialize` and a process restart. If SwiftAgentKit ships R2 as one
-  `connect(rememberedEra:)` call, the adapter can report its trace directly and skip the detector.
+- **SwiftAgentKit's types at the seam.** The harness uses the Kit's `JSONValue`, era, catalog and content types, and
+  its era detection. EasyJSON can't represent `null`, so values are converted at the Tool System boundary, where a
+  null member is left out.
+- **Refusing a request ends the call.** A modern server's `inputRequests` have no refusal, so a request for sampling,
+  or for a method the client doesn't know, fails the call with a fixed text. A link that is neither `https` nor
+  `http` on this machine is answered as cancelled.
+- **Elicitation is offered to modern servers only.** A modern server's call ends while a person answers, so the wait
+  can be parked and survive a restart. A legacy server asks inside an open call, which can't be parked. The capability
+  isn't declared to a server known or expected to be legacy. If a server turns out to be legacy after it was declared,
+  its question is refused and counted.
+- **A stdio server that turns out to be modern is connected a second time.** What a client may be asked is fixed when it connects,
+  and an unknown stdio server is expected to be legacy. When it turns out to be modern, it is connected again with
+  elicitation declared. Its era is remembered, so this doesn't repeat.
+- **A read-only claim needs trust.** Being read-only can skip an approval, so a tool's own `readOnlyHint` counts only
+  on a server whose annotations the operator trusts (`MCPCallResendPolicy.trustsAnnotations`).
 - **Tool names are always prefixed.** Every MCP tool is registered as `mcp__<server>__<tool>`, at most 64 characters.
   A pair whose names don't fit that shape gets a sanitized name ending in a short hash of the originals, so nothing
-  is dropped and no two tools share a name. Once the provider is mounted, permission rules and mode tool lists that
-  name MCP tools must use the prefixed names.
+  is dropped and no two tools share a name. Permission rules and mode tool lists that name MCP tools must use the
+  prefixed names.
 - **Credentials are never asked for through elicitation.** The harness refuses the elicitation and points the model at
   the masked credential request. It doesn't offer the optional `secret-input` rendering. Whether a field asks for a
   credential is judged from its name, title, description and format and the message around it, so an unusual wording
@@ -84,24 +93,31 @@ through `MCPManager` and the orchestrator, as before.
   from the keychain, or a `0600` file where there is none. Without a usable key the call fails instead of waiting. If
   the key is lost while a call waits, the call ends with a text saying the wait was lost.
 - **Audio is marked by default.** Spilling audio to the results directory is an option (`spillAudio`), off by
-  default. Binary resources always spill when a results directory is configured.
+  default. Binary resources are saved to the conversation's results directory.
 
 ### Gaps
 
-- **Not mounted yet.** `ConversationStartupService.setMCPManager` still registers tools through the manager.
-  Switching it to mount `MCPHarnessToolProvider` waits on the `SwiftAgentKitMCPServerSession` adapter.
-- **Subscription stream.** `MCPReconnectBackoff` and `MCPCatalogFreshness.markListChanged()` are ready.
-  `subscriptions/listen` itself is SwiftAgentKit's (R7).
-- **Logging on request and authorization hardening** (R8, R11) are entirely in SwiftAgentKit. The harness has no
-  per-server logging switch yet.
+- **A failed reconnect loses the server.** `MCPManager.reconnectClient(named:)` forgets a server whose reconnect
+  failed, so only connecting everything again brings it back. Its tools stay declared, and a call says that it wasn't
+  made. A test records this as a known issue.
+- **No reconnect on its own.** A server that closes its connection stays unreachable until something reconnects it.
+  The harness does that only after a tool timeout, with `mcpReconnectOnToolTimeout`.
+- **Resources can't be read by the model.** No harness tool reads MCP resources, so a resource link in a result names
+  no tool that could open it.
+- **A host's own manager can't ask people** unless the host declared elicitation on its clients before connecting
+  them. `MCPServerConnections.connect(configFileURL:)` does that by itself.
+- **Stream reopenings aren't counted.** SwiftAgentKit reopens `subscriptions/listen` without saying so.
 - **Counters aren't published.** `MCPServerCounters` keeps per-server snapshots and logs era verdicts and demotions.
   It isn't wired to the lifecycle event stream or a REST route.
 
 ### Spec questions
 
-- **What does a `200` with a JSON-RPC error mean during era detection?** Only a `400` without a modern error leads to
-  `initialize`. Some legacy HTTP servers answer an unknown method with status `200` and "method not found" in the
-  body. The strict table gives them no verdict, so they fail to connect unless the operator pins `protocol: legacy`.
+- **What does a `200` with a JSON-RPC error mean during era detection?** The spec's table sends only a `400` without a
+  modern error on to `initialize`. Some legacy HTTP servers answer an unknown method with status `200` and "method not
+  found" in the body. SwiftAgentKit treats that as a refusal and tries `initialize`, so such servers connect. The
+  table should say so, or say that they need `protocol: legacy`.
+- **How does a client refuse an input request on the modern era?** The spec asks for sampling to be refused, and the
+  protocol has no such answer. The harness ends the call.
 
 ## C. Cache-aware operations
 

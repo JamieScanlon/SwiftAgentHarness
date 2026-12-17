@@ -2,11 +2,48 @@
 
 **Date Created:** 2026-12-12
 **Date Updated:** 2026-12-17
-**Classification:** Temporary (change request, until the release ships)
+**Classification:** Temporary (change request, until the follow-ups below are closed)
 
 **From:** SwiftAgentHarness
 **For:** the SwiftAgentKit maintainers (`SwiftAgentKitMCP`, `SwiftAgentKitOrchestrator`)
 **Against:** SwiftAgentKit 0.26.0 (`6a5c5b6`), swift-sdk (`MCP`) 0.12.1
+
+## Status
+
+Delivered in SwiftAgentKit 0.27.0 at commit `b1716152afc2e1bfd1c85972ad040fb9b6ad1317` (no tag yet), and in use here.
+All twelve items are there. "Live" means tests in this repository ran it against a stdio process or a localhost HTTP
+server (`MCPLiveConnectionTests`). "Kit" means SwiftAgentKit's own tests cover it, which we ran at that commit: 278
+passed. Nothing was run against a third-party MCP server.
+
+| Item | Verified | Notes |
+|---|---|---|
+| R1 connection record | Live | era, version, source and the `protocol` setting |
+| R2 era detection | Live | both transports, pins, remembered and outdated eras, `404`, `503` and `-32022`. `401`: Kit only |
+| R3 modern wire | Live | headers, `_meta`, `subscriptions/listen` over stdio. Reopening and `-32021`: Kit only. `-32020`: read only |
+| R4 raw calls | Live | unknown and broken blocks, nulls, the error flag, `requestState` byte for byte over a new connection |
+| R5 no re-send | Live | dropped streams in both eras, `502`, a process that quits, a timeout and reconnect. Sign-in renewal: Kit only |
+| R6 input requests | Live | modern rounds across a restart, a legacy question refused. Cancelling a handler: Kit only |
+| R7 catalog freshness | Live | pages, `ttlMs`, scope, list changes in both eras over stdio. Resources: Kit only. Prompts: read only |
+| R8 logging | Live | asked for only when wanted, never in results. Delivery to the handler: Kit only |
+| R9 tool definitions | Live | raw schema with `$ref` and `$defs`, annotations. `outputSchema`: Kit only |
+| R10 null | Live | in arguments, schemas and `structuredContent` |
+| R11 authorization | Kit | no sign-in was run from this repository |
+| R12 dispatch | Live | `mcpToolDispatch: .host`, through the whole runtime |
+
+### Follow-ups for SwiftAgentKit
+
+1. **A failed reconnect loses the server.** `MCPManager.reconnectClient(named:)` removes the client before it
+   reconnects and doesn't put it back on failure. The next call finds no client with that name and returns `false`, so a
+   server that was down for a moment can't be recovered without a new manager. The removal is older than this release.
+   Looking the server up in `serverBootCalls` and `remoteServers` when no client matches would fix it.
+   `reconnectAfterFailedReconnect` in `MCPLiveConnectionTests` shows it, and will fail once it is fixed.
+2. **`listTools(cursor:)` has no time limit.** A server that never answers holds the caller until it cancels. The
+   harness sets its own limit.
+3. **Declaring by era.** `configureClient` runs before the era is known, so a client that wants elicitation on the
+   modern era only has to guess, and connect again when it guessed wrong. Kinds per era on `MCPInputRequestHandler`
+   would settle it.
+4. **Reopened subscriptions.** A callback or counter for a reopened `subscriptions/listen` would let operators see an
+   unstable server.
 
 ## Why
 
@@ -212,19 +249,15 @@ The harness plans to use the first: `MCPHarnessToolProvider` calls `callToolRaw`
 
 ## Harness seam
 
-The harness code that consumes these changes is already in this repository, behind protocols with fakes in tests:
+The harness code that consumes these changes is in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/`:
 
 | Harness type | Consumes |
 |---|---|
-| `MCPServerSession` | R1, R4, R6, R7 |
-| `MCPEraDetector`, `MCPEraVerdictStore` | R1, R2 |
+| `MCPServerConnections` | R1, R2, R6, R7, R8 |
+| `SwiftAgentKitMCPServerSession` | R4, R5, R7 |
 | `MCPResultProjector` | R4 |
 | `MCPInputRequestLoop` | R4, R6 |
 | `MCPCallResendPolicy` | R5 |
 | `MCPCatalogFreshness` | R7 |
 | `MCPToolSchemaGuard` | R9, R10 |
 | `MCPHarnessToolProvider` | R12 |
-
-Once the release is out, the remaining harness work is one adapter type, `SwiftAgentKitMCPServerSession`, that wraps
-`MCPClient` and conforms to `MCPServerSession`, plus switching `ConversationStartupService.setMCPManager` to mount
-`MCPHarnessToolProvider`.

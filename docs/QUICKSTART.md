@@ -1,5 +1,9 @@
 # Quickstart
 
+**Date Created:** 2026-07-06
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 Embed SwiftAgentHarness in a Swift app, stand up the gateway, and run a first conversation. For what each piece is, see [OVERVIEW.md](./OVERVIEW.md); for adding the package to your project, see the [README](../README.md#installation).
 
 ## 1. Add the dependencies
@@ -139,6 +143,7 @@ await session.shutdown()
 ## Next steps
 
 - **Tools and approvals** — tool policy is loaded from config (`ToolPolicyConfiguration`); exec approvals surface over `/exec-approvals` and `/approvals` routes.
-- **MCP / A2A / ACP** — attach managers from SwiftAgentKit via `api.setMCPManager(...)` / `session.setA2AManager(...)` / `setACPManager(...)`.
+- **MCP** — connect the servers of an MCP configuration file and attach them: `let servers = MCPServerConnections()`, `try await servers.connect(configFileURL: url)`, `await api.setMCPServerConnections(servers)`. Tools are named `mcp__<server>__<tool>`; permission rules and mode tool lists use those names. A host that makes its own `MCPManager` passes it to `api.setMCPManager(...)`; its servers can ask people for input only if the host declares that on its clients before connecting them.
+- **A2A / ACP** — attach managers from SwiftAgentKit via `session.setA2AManager(...)` / `setACPManager(...)`.
 - **Triggers** — cron, webhook, and channel activation via `TriggersRuntimeWiring`.
 - **Design rationale** — every layer used above maps to a topic page in the [Agent Harness Best-Practice Template](../harness-template/README.md) included in this repo.

@@ -1,5 +1,9 @@
 # Tool System
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 This folder implements the harness **Tool System** spec. Model-driven tool visibility, policy, and dispatch shaping route through canonical `RegisteredToolDescriptor` → `ToolRegistryEntry` projection seams, while execution remains in **SwiftAgentKit** (`ToolManager`). The harness consumes canonical registered descriptors (`allRegisteredTools`) and supplies policy + result shaping overlays. In-process tool providers live in this folder (`ConversationsToolProvider`, `AgentPlanToolProvider`, `TerminationToolProvider`, and others).
 
 ## Gateway contracts
@@ -46,9 +50,9 @@ Process: [docs/process/tool-description-change-control.md](../../../../docs/proc
 
 | Concern | SwiftAgentKit | Harness / host |
 |--------|----------------|----------------|
-| Tool dispatch / execution | `ToolManager` from `[ToolProvider]`; MCP and A2A inside `SwiftAgentKitOrchestrator` | [`OrchestratorRuntimeService.setupOrchestrator`](../ConversationManager/OrchestratorRuntimeService.swift) builds providers; MCP/A2A from [`ConversationStartupService`](../ConversationManager/ConversationStartupService.swift) |
+| Tool dispatch / execution | `ToolManager` from `[ToolProvider]`, MCP included (`MCPHarnessToolProvider`); A2A inside `SwiftAgentKitOrchestrator` | [`OrchestratorRuntimeService.setupOrchestrator`](../ConversationManager/OrchestratorRuntimeService.swift) builds providers; MCP/A2A from [`ConversationStartupService`](../ConversationManager/ConversationStartupService.swift) |
 | In-process tools | `ToolProvider` protocol | This folder: `ConversationsToolProvider`, `AgentPlanToolProvider`, `TerminationToolProvider` (`finish`, structured `ask_user`, non-halting `think(snapshot)`), `ModeTransitionToolProvider` (`enter_plan_mode`, `exit_plan_mode`), skills wrappers, optional `ContextCompactionToolProvider`, optional `SkillWorkshopToolProvider` ([`../SkillWorkshop/README.md`](../SkillWorkshop/README.md)) |
-| Host-supplied tools | `ToolProvider` protocol | Non-harness providers are injected by the host via `OrchestratorRuntimeService.installAdditionalToolProviders(_:visibilityGrant:)` ([`HarnessToolProviderSeam`](HarnessToolProviderSeam.swift)); default grant is `.inheritModeLists`. MCP registration via `setMCPManager(_:visibilityGrant:)` also defaults to `.inheritModeLists`. Dual opt-in (`.grant(modes: .allOptedIn)` or `.explicit([...])` **plus** profile `allowsHostGrants: true`) means the host may **co-author that mode's allow list** — not that grants are another intersecting scope. Deny/routing still intersect afterward. `.allOptedIn` = profiles that opted into host grants, not every user-facing profile. Example: `PersonalMessagingToolProvider` is registered by the app, not the harness |
+| Host-supplied tools | `ToolProvider` protocol | Non-harness providers are injected by the host via `OrchestratorRuntimeService.installAdditionalToolProviders(_:visibilityGrant:)` ([`HarnessToolProviderSeam`](HarnessToolProviderSeam.swift)); default grant is `.inheritModeLists`. MCP registration via `setMCPServerConnections(_:visibilityGrant:)` or `setMCPManager(_:visibilityGrant:)` also defaults to `.inheritModeLists`. Dual opt-in (`.grant(modes: .allOptedIn)` or `.explicit([...])` **plus** profile `allowsHostGrants: true`) means the host may **co-author that mode's allow list** — not that grants are another intersecting scope. Deny/routing still intersect afterward. `.allOptedIn` = profiles that opted into host grants, not every user-facing profile. Example: `PersonalMessagingToolProvider` is registered by the app, not the harness |
 | Gateway allow / deny (hard enforcement) | N/A | `ToolPolicyConfiguration` (host `PromptConfig.json`) + per-conversation `ModelConversation.disabledToolNames` + send flags via [`DefaultToolSystemGateway`](ToolSystemGateway.swift) |
 | Skill gates | N/A | [`ModeProfileSkillsSlice`](../ConversationManager/InteractionModes/ResolvedModeProfile.swift) + `SkillPolicySkillsToolProvider` |
 | Runtime result shaping (middleware seam) | Raw `ToolResult` from provider | [`TransformingToolProvider`](TransformingToolProvider.swift) wrapping each provider; host-supplied deterministic middleware mounted via `OrchestratorRuntimeService.registerAgentToolResultMiddleware(_:)` (no LLM call on this seam) |

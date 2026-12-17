@@ -12,13 +12,12 @@ areas. Each lands as its own series of tested commits. Departures, gaps and spec
 | Area | Spec pages | Status |
 |---|---|---|
 | A. Automated approvals | `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/interface/approval-ux.md`, `surfaces/triggers/scheduling.md`, `backends/providers/decision-models.md`, `core/model-pool/model-classes.md` | done |
-| B. MCP client | `cross-cutting/extensibility/mcp-client.md`, `README.md`, `core/tool-system/result-formatting.md`, `schema-and-registration.md` | harness side done; Kit adapter waits on the change request |
+| B. MCP client | `cross-cutting/extensibility/mcp-client.md`, `README.md`, `core/tool-system/result-formatting.md`, `schema-and-registration.md` | done |
 | C. Cache-aware operations | `core/context-engine/cache-aware-operations.md`, `system-prompt-composition.md`, `compaction.md`, `core/conversation-manager/README.md`, `modes.md`, `core/model-pool/README.md`, `backends/providers/README.md` | done |
 | D. Secrets | `backends/secrets/README.md`, `egress-proxy.md`, `permissions.md § Secrets and fills`, `code-mode.md`, `execution-environments/README.md`, `computer-use/README.md`, `cross-cutting/observability/README.md` | done |
 
-The MCP client depends on SwiftAgentKit changes described in `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md`. The harness
-side is built against harness-owned protocols with fakes in tests; the Kit adapter is written when the Kit release
-lands.
+The MCP client runs on the SwiftAgentKit changes described in `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md`, and is tested
+against live servers in both protocol eras.
 
 ## A. Automated approvals
 
@@ -80,8 +79,8 @@ lands.
    is built; logged once per conversation.
 3. **Schema guard** (`MCPToolSchemaGuard`): local `$ref` only, depth and size bounds, property-name pattern check
    with demotion to `callers: ["tools"]`, logged once.
-4. **Connection record and era detection** (`MCPServerConnectionRecord`, `MCPEraDetector`, `MCPEraVerdictStore`):
-   per-transport rules, pins, remembered verdicts keyed by a configuration hash, re-probe on failure.
+4. **Connections and eras** (`MCPServerConnections`, `MCPEraVerdictStoring`): SwiftAgentKit detects the era; the
+   harness remembers verdicts, keyed by a configuration hash, and forgets the ones a server disproves.
 5. **No re-send** (`MCPCallResendPolicy`): *outcome unknown* text unless the operator declared the tool safe to
    repeat.
 6. **Input request loop** (`MCPInputRequestLoop`): bounded rounds, roots from configuration, elicitation to a
