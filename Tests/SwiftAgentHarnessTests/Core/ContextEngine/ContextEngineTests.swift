@@ -757,8 +757,7 @@ struct ContextEngineTests {
                 fullOverrideText: String?
             ) async throws -> String {
                 let tier1 = assemblyContext.tier1MemoryContent ?? ""
-                let iso = ISO8601DateFormatter().string(from: referenceDate)
-                return "ASSEMBLED:\(userSystemPrompt ?? ""):\(tier1):\(iso)"
+                return "ASSEMBLED:\(userSystemPrompt ?? ""):\(tier1)"
             }
         }
         let root = FileManager.default.temporaryDirectory

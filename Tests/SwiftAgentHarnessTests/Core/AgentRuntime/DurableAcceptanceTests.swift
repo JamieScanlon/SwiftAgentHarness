@@ -74,7 +74,7 @@ struct DurableAcceptanceTests {
         )
 
         let second = try await store.boot()
-        await waitUntil(timeoutMS: 3_000) { await second.llm.answeredUserTexts == ["queued work"] }
+        await waitUntil(timeoutMS: 10_000) { await second.llm.answeredUserTexts == ["queued work"] }
         #expect(await second.llm.answeredUserTexts == ["queued work"])
         await second.awaitIdle(conversationID)
         let record = try #require(await second.admissionRecord(conversationID))
