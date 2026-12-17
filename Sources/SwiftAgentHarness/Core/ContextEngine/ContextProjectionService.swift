@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import SwiftAgentKit
+import Synchronization
 
 actor ContextProjectionService {
     struct ProjectionHardeningMetrics: Sendable {
@@ -431,6 +432,44 @@ actor ContextProjectionService {
                 lastProjectedMemorySelectionKeysByConversationID[conversation.id] = []
             }
             return result.messages
+        }
+    }
+
+    /// The slice a compaction of the conversation would summarize right now, without compacting. It runs the same
+    /// assembly a request does and stops where the summarizer would be called.
+    func plannedCompaction(conversationID: UUID) async -> PlannedCompaction? {
+        guard let conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return nil }
+        let projectionContext = await makeProjectionContext(conversation: conversation, configuration: nil)
+        guard projectionContext.enableContextTransform else { return nil }
+        let touchContext = await cacheTouchContext(for: conversation)
+        let planned = Mutex<ContextTransformInput?>(nil)
+        _ = await ContextAssemblyPipeline.ingestAndOrchestratorAssemblePreview(
+            contextEngine: deps.contextEngine,
+            persistenceDomain: deps.persistenceDomain,
+            runtimeFacade: deps.contextAssemblyRuntime,
+            conversationID: conversation.id,
+            messages: conversation.messages,
+            conversation: touchContext.conversation,
+            phase: .initial,
+            gatingOverride: .forcedReactiveRetry,
+            allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
+            projectionPolicy: projectionContext.projectionPolicy,
+            lastContextLimitTokens: projectionContext.lastContextLimitTokens,
+            lastPromptTokens: projectionContext.lastPromptTokens,
+            lastModelRequestAtByConversationID: touchContext.lastRequestAt,
+            lastContextCompactionLLMDateByConversationID: lastContextCompactionLLMDateByConversationID,
+            workspacePolicy: deps.workspacePolicy,
+            performTransform: { input in
+                planned.withLock { $0 = input }
+                throw CancellationError()
+            }
+        )
+        return planned.withLock { $0 }.flatMap {
+            PlannedCompaction(
+                input: $0,
+                config: deps.conversationTransformConfiguration.contextCompaction,
+                modelKey: PromptSeries.modelKey(for: conversation.model)
+            )
         }
     }
 

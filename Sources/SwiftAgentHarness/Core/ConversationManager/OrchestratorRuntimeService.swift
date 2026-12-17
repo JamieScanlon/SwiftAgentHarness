@@ -439,6 +439,7 @@ public actor OrchestratorRuntimeService {
         let book = deps.cacheSharingBook
         let precomputer = deps.compactionPrecomputer
         let held = deps.precomputedSummaries
+        let contextProjection = self.contextProjection
         return CacheWarmRequestObserver(
             started: {
                 await warmer.noteRealRequestStarted(conversationID: conversationID)
@@ -468,7 +469,8 @@ public actor OrchestratorRuntimeService {
                         conversationID: conversationID,
                         entry: entry,
                         compaction: compaction,
-                        interactive: interactive
+                        interactive: interactive,
+                        plan: { await contextProjection.plannedCompaction(conversationID: conversationID) }
                     ))
                 }
                 guard warming else { return }

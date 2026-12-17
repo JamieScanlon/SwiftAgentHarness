@@ -44,7 +44,6 @@ actor CacheSharingRequestBook {
 struct CacheSharingCompactionSummarizer: ContextCompactionSummarizing {
     let fallback: any ContextCompactionSummarizing
     let book: CacheSharingRequestBook
-    var precomputed: PrecomputedSummaryStore? = nil
     let logger: Logger?
     var now: @Sendable () -> Date = { Date() }
 
@@ -81,10 +80,6 @@ struct CacheSharingCompactionSummarizer: ContextCompactionSummarizing {
             )
         }
         guard let conversationID else { return try await aux() }
-        if let precomputed, let held = await precomputed.take(conversationID: conversationID, middleIDs: messages.map(\.id)) {
-            logger?.info("[CacheSharing] committed the compaction summary computed while warm conversation=\(conversationID)")
-            return held
-        }
         guard let entry = await book.warmRequest(conversationID: conversationID, now: now()),
               let summary = await sharedSummary(
                   of: messages,
@@ -191,31 +186,71 @@ enum CacheSharedSummaryRequest {
     }
 }
 
+/// The slice a compaction would summarize, with everything that must still hold for a summary of it to be usable.
+struct CompactionSlicePlan: Sendable, Equatable {
+    /// The last message of the history the plan covers.
+    var plannedThrough: UUID
+    /// The checkpoint the slice starts from: its kind and messages. Empty when it starts from the raw history.
+    var startingCheckpoint: [String]
+    var sliceIDs: [UUID]
+    var tailIDs: [UUID]
+    var modelKey: String
+}
+
+/// What the compaction planner decided for one history, read from the input it built.
+struct PlannedCompaction: Sendable {
+    var plan: CompactionSlicePlan
+    var segments: ContextCompactionMessageSegments
+    /// The messages to summarize; an earlier summary they follow is in `previousSummary`.
+    var slice: [Message]
+    var previousSummary: String?
+
+    init?(input: ContextTransformInput, config: ContextCompactionConfiguration, modelKey: String) {
+        let transcript = input.compactionSplitBaseMessages ?? input.messages
+        let limit = input.compactionModelContextLimitTokens ?? config.fallbackContextLimitTokens
+        let segments = input.segments(config: config, modelContextLimitTokens: limit, splitBase: transcript)
+        let effective = input.compactionEffectiveMiddle ?? segments.middle
+        let covered = input.compactionCheckpointKind == .summarized
+            ? min(max(0, input.compactionCheckpointPrefixCount ?? 0), effective.count)
+            : 0
+        let slice = Array(effective.dropFirst(covered))
+        guard let last = transcript.last, !slice.isEmpty else { return nil }
+        let start = input.compactionCheckpointKind.map { kind in
+            [kind.rawValue] + effective.prefix(input.compactionCheckpointPrefixCount ?? 0).map(\.id.uuidString)
+        }
+        self.segments = segments
+        self.slice = slice
+        previousSummary = input.compactionPreviousSummaryText
+        plan = CompactionSlicePlan(
+            plannedThrough: last.id,
+            startingCheckpoint: start ?? [],
+            sliceIDs: slice.map(\.id),
+            tailIDs: segments.tail.map(\.id),
+            modelKey: modelKey
+        )
+    }
+}
+
 /// Summaries computed while a conversation's cache was warm, held in memory until its next request.
-///
-/// On that request the held summary is committed as a compaction if the cache has expired by then, and discarded if
-/// it is still warm. Any newer real request discards it too: the conversation has moved since it was generated.
 actor PrecomputedSummaryStore {
     static let shared = PrecomputedSummaryStore()
 
     struct Held: Sendable {
-        var middleIDs: [UUID]
+        var plan: CompactionSlicePlan
         var summary: [Message]
         var heldAt: Date
     }
 
     private var held: [UUID: Held] = [:]
 
-    func hold(conversationID: UUID, middleIDs: [UUID], summary: [Message], at date: Date = Date()) {
-        held[conversationID] = Held(middleIDs: middleIDs, summary: summary, heldAt: date)
+    func hold(conversationID: UUID, plan: CompactionSlicePlan, summary: [Message], at date: Date = Date()) {
+        held[conversationID] = Held(plan: plan, summary: summary, heldAt: date)
     }
 
     func hasHeld(conversationID: UUID) -> Bool { held[conversationID] != nil }
 
-    /// Takes the held summary when it covers exactly this slice; a different slice means the projection moved.
-    func take(conversationID: UUID, middleIDs: [UUID]) -> [Message]? {
-        guard let entry = held.removeValue(forKey: conversationID), entry.middleIDs == middleIDs else { return nil }
-        return entry.summary
+    func take(conversationID: UUID) -> Held? {
+        held.removeValue(forKey: conversationID)
     }
 
     func discard(conversationID: UUID) {
@@ -231,6 +266,8 @@ actor CompactionPrecomputer {
         var entry: CacheSharingRequestBook.Entry
         var compaction: ContextCompactionConfiguration
         var interactive: Bool
+        /// Runs the compaction planner over the conversation as it stands when the summary is sent.
+        var plan: @Sendable () async -> PlannedCompaction?
     }
 
     private let summarizer: CacheSharingCompactionSummarizer
@@ -299,27 +336,23 @@ actor CompactionPrecomputer {
         }
         guard generation[candidate.conversationID] == token, !Task.isCancelled else { return }
         let id = candidate.conversationID
-        let messages = candidate.entry.request.messages
-        let (_, transcript) = ContextCompactionCheckpointSupport.partitionForCompaction(messages)
-        let limit = candidate.entry.request.model.maxContextLength ?? candidate.compaction.fallbackContextLimitTokens
-        let middle = ContextCompactionCheckpointSupport.rawMiddle(from: transcript, config: candidate.compaction, modelContextLimitTokens: limit)
-        guard !middle.isEmpty else { return }
+        guard let planned = await candidate.plan(), generation[id] == token else { return }
         let summary = await summarizer.sharedSummary(
-            of: middle,
+            of: planned.slice,
             entry: candidate.entry,
             budgetTokens: ContextCompactionPolicy.resolvedSummaryBudgetTokens(
-                tokensCompressed: ContextCompactionPolicy.estimatedTotalPromptTokens(messages: middle, charactersPerToken: candidate.compaction.charactersPerToken),
+                tokensCompressed: ContextCompactionPolicy.estimatedTotalPromptTokens(messages: planned.slice, charactersPerToken: candidate.compaction.charactersPerToken),
                 config: candidate.compaction
             ),
             maxOutputTokens: candidate.compaction.resolvedSummarizerMaxOutputTokens,
             customInstructions: nil,
-            previousSummary: nil,
+            previousSummary: planned.previousSummary,
             preCompressNotes: nil,
             conversationID: id
         )
         guard generation[id] == token, let summary else { return }
-        await store.hold(conversationID: id, middleIDs: middle.map(\.id), summary: summary, at: now())
+        await store.hold(conversationID: id, plan: planned.plan, summary: summary, at: now())
         tasks[id] = nil
-        logger?.info("[CacheSharing] held a compaction summary computed while warm conversation=\(id) middle=\(middle.count)")
+        logger?.info("[CacheSharing] held a compaction summary computed while warm conversation=\(id) messages=\(planned.slice.count)")
     }
 }

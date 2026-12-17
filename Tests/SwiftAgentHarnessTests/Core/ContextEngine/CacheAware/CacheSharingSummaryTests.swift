@@ -182,7 +182,11 @@ struct PrecomputeWhileWarmTests {
                 promptTokens: promptTokens
             ),
             compaction: compaction(),
-            interactive: interactive
+            interactive: interactive,
+            plan: { [compaction = compaction(), key = PromptSeries.modelKey(for: model())] in
+                let input = ContextTransformInput(messages: messages, conversation: ConversationTransformMetadata(conversationID: id, modelID: "m", modelName: "m", interactionMode: .chat, routingPolicyTools: [], routingPolicySkills: [], metadata: nil), phase: .initial, compactionModelContextLimitTokens: 200_000)
+                return PlannedCompaction(input: input, config: compaction, modelKey: key)
+            }
         )
     }
 
@@ -235,38 +239,80 @@ struct PrecomputeWhileWarmTests {
         #expect(llm.requests.isEmpty)
     }
 
-    @Test("A held summary is committed only for exactly the slice it covers")
-    func commitsMatchingSlice() async throws {
-        let store = PrecomputedSummaryStore()
-        let aux = CountingSummarizer()
-        let summarizer = CacheSharingCompactionSummarizer(fallback: aux, book: CacheSharingRequestBook(), precomputed: store, logger: nil)
-        let middle = [message(.user, "a"), message(.assistant, "b")]
-        let id = UUID()
-        await store.hold(conversationID: id, middleIDs: middle.map(\.id), summary: [message(.assistant, "HELD")])
-        let result = try await summarizer.summarizeMiddle(messages: middle, maxMessages: 1, debugOutputPath: nil, customInstructionsOverride: nil, identifierPreservationPolicy: nil, previousSummaryText: nil, providerPreCompressNotes: nil, summaryBudgetTokens: 100, maxOutputTokens: 100, ownerAccountID: nil, conversationID: id)
-        #expect(result.map(\.content) == ["HELD"])
-        #expect(aux.count == 0)
-
-        await store.hold(conversationID: id, middleIDs: middle.map(\.id), summary: [message(.assistant, "HELD")])
-        let other = try await summarizer.summarizeMiddle(messages: [middle[0]], maxMessages: 1, debugOutputPath: nil, customInstructionsOverride: nil, identifierPreservationPolicy: nil, previousSummaryText: nil, providerPreCompressNotes: nil, summaryBudgetTokens: 100, maxOutputTokens: 100, ownerAccountID: nil, conversationID: id)
-        #expect(other.map(\.content) == ["AUX"])
-        #expect(!(await store.hasHeld(conversationID: id)))
+    private func build(_ transcript: [Message], conversation: ModelConversation) -> ContextCompactionInitialPhaseBuildResult {
+        ContextCompactionInputBuilder.buildInitialPhaseInput(
+            messages: transcript, conversation: conversation,
+            transformMetadata: ContextAssemblyService.conversationTransformMetadata(for: conversation),
+            compactionConfig: compaction(), enableContextTransform: true, lastContextLimitTokens: nil, lastPromptTokens: nil,
+            events: [], eventLogFrontier: 0, lastCompactionLLMDateByConversationID: [:], gating: .forcedReactiveRetry
+        )
     }
 
-    @Test("On the next request an expired cache forces the compaction; a warm cache discards the held summary")
-    func nextRequestDecision() async throws {
-        let store = PrecomputedSummaryStore()
+    private func held(_ store: PrecomputedSummaryStore, _ conversation: ModelConversation, transcript: [Message]) async -> ContextTransformInput? {
+        await DefaultContextEngine.heldCompactionInput(
+            conversation: conversation, transcript: transcript, injectedPrefix: [], config: compaction(), store: store,
+            build: { build($0, conversation: conversation) }
+        )
+    }
+
+    private func expiredConversation() -> ModelConversation {
         var conversation = ModelConversation(id: UUID(), model: model(), messages: [], systemPrompt: "s")
         conversation.lastCacheTouch = CacheTouch(startedAt: Date().addingTimeInterval(-600), ttlSeconds: 300, kind: .warm)
-        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .production)
+        return conversation
+    }
 
-        await store.hold(conversationID: conversation.id, middleIDs: [], summary: [])
-        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .forcedReactiveRetry)
-        #expect(await store.hasHeld(conversationID: conversation.id))
+    private func plan(_ transcript: [Message], conversation: ModelConversation) throws -> PlannedCompaction {
+        guard case .transform(let input) = build(transcript, conversation: conversation) else { throw CancellationError() }
+        return try #require(PlannedCompaction(input: input, config: compaction(), modelKey: PromptSeries.modelKey(for: conversation.model)))
+    }
 
-        conversation.lastCacheTouch = CacheTouch(startedAt: Date(), ttlSeconds: 300, kind: .warm)
-        #expect(await DefaultContextEngine.precomputedSummaryGating(base: .production, conversation: conversation, store: store) == .production)
+    @Test("Once the cache has expired, the held summary is committed as planned, with the new message in the tail")
+    func commitsHeldSummary() async throws {
+        let store = PrecomputedSummaryStore()
+        let conversation = expiredConversation()
+        let past = history(turns: 40)
+        let planned = try plan(past, conversation: conversation)
+        await store.hold(conversationID: conversation.id, plan: planned.plan, summary: [message(.assistant, "HELD")])
+        let next = message(.user, "next question")
+        let input = try #require(await held(store, conversation, transcript: past + [next]))
+        #expect(input.compactionPlannedSegments?.middle.map(\.id) == planned.segments.middle.map(\.id))
+        #expect(input.compactionPlannedSegments?.tail.last?.id == next.id)
+
+        let aux = CountingSummarizer()
+        let output = try await ContextCompactionTransformer(config: compaction(), logger: nil, summarizer: aux).transformContext(input)
+        #expect(aux.count == 0)
+        #expect(output.messages.contains { $0.content.contains("HELD") })
+        #expect(output.messages.last?.id == next.id)
+        #expect(Set(output.messages.map(\.id)).isDisjoint(with: planned.segments.middle.map(\.id)))
         #expect(!(await store.hasHeld(conversationID: conversation.id)))
+    }
+
+    @Test("A warm cache, a newer reply, a missing message, another start or another model discards the held summary")
+    func discardsHeldSummary() async throws {
+        let store = PrecomputedSummaryStore()
+        let conversation = expiredConversation()
+        let past = history(turns: 40)
+        let next = message(.user, "next")
+        let plan = try plan(past, conversation: conversation).plan
+        func attempt(_ plan: CompactionSlicePlan, _ conversation: ModelConversation, _ transcript: [Message]) async -> Bool {
+            await store.hold(conversationID: conversation.id, plan: plan, summary: [message(.assistant, "HELD")])
+            let committed = await held(store, conversation, transcript: transcript) != nil
+            #expect(!(await store.hasHeld(conversationID: conversation.id)))
+            return committed
+        }
+        #expect(await attempt(plan, conversation, past + [next]))
+
+        var warm = conversation
+        warm.lastCacheTouch = CacheTouch(startedAt: Date(), ttlSeconds: 300, kind: .warm)
+        #expect(!(await attempt(plan, warm, past + [next])))
+        #expect(!(await attempt(plan, conversation, past + [next, message(.assistant, "reply")])))
+        #expect(!(await attempt(plan, conversation, Array(past.dropLast()) + [next])))
+        var otherStart = plan
+        otherStart.startingCheckpoint = ["summarized", UUID().uuidString]
+        #expect(!(await attempt(otherStart, conversation, past + [next])))
+        var otherModel = plan
+        otherModel.modelKey = "other"
+        #expect(!(await attempt(otherModel, conversation, past + [next])))
     }
 
     private func waitUntil(_ condition: @Sendable () async -> Bool) async throws {

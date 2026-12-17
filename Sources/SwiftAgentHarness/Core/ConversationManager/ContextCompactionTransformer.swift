@@ -325,7 +325,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
             config: config,
             toolResultFormattingConfiguration: toolResultFormattingConfiguration,
             logger: logger,
-            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, precomputed: .shared, logger: logger) } ?? aux,
+            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, logger: logger) } ?? aux,
             turnSummarizer: provider?.turnSummarizer
         )
     }
@@ -381,11 +381,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
 
         let modelLimitForSplit = input.compactionModelContextLimitTokens ?? config.fallbackContextLimitTokens
         let splitBase = input.compactionSplitBaseMessages ?? input.messages
-        let segments = ContextCompactionCheckpointSupport.splitForCompaction(
-            splitBase,
-            config: config,
-            modelContextLimitTokens: modelLimitForSplit
-        )
+        let segments = input.segments(config: config, modelContextLimitTokens: modelLimitForSplit, splitBase: splitBase)
         let injectedPrefix = input.compactionInjectedPrefixMessages ?? []
         let head = injectedPrefix + segments.head
         let tail = segments.tail
@@ -412,6 +408,26 @@ public struct ContextCompactionTransformer: ConversationTransforming {
 
         let effectiveMiddle = input.compactionEffectiveMiddle ?? originalMiddleMessages
         let middleBudget = max(0, config.maxCompactedMiddleMessages)
+        if let held = input.compactionHeldSummary, middleBudget > 0 {
+            let reinjection = ContextCompactionReinjectionCollector.collectMessages(
+                head: head,
+                middle: effectiveMiddle,
+                tail: tail,
+                skills: input.compactionReinjectableSkills,
+                instructionContext: input.compactionPostCompactionInstructionContext,
+                config: config,
+                conversationID: input.conversation.conversationID
+            )
+            let output = summarizedOutput(
+                head: head,
+                summarizedMiddle: Self.validateCompactedMiddleMessages(held, maxMessages: middleBudget),
+                tail: tail,
+                originalMiddleMessages: originalMiddleMessages,
+                reinjectionMessages: reinjection
+            )
+            logContextOutput(output)
+            return output
+        }
         if middleBudget == 0 {
             var minimal: [Message] = []
             minimal.append(contentsOf: head)

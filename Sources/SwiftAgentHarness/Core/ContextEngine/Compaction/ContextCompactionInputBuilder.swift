@@ -164,8 +164,16 @@ enum ContextCompactionInputBuilder: Sendable {
             summarizerContextLimitTokens: compactionConfig.compactionSummarizerContextLimitTokens
         )
 
+        let sent = CommittedCompactionReplay.view(
+            of: messages,
+            conversation: conversation,
+            config: compactionConfig,
+            events: events,
+            frontierEventID: eventLogFrontier,
+            modelContextLimitTokens: modelContextLimit
+        ) ?? messages
         let exceedsTokenTrigger = ContextCompactionPolicy.proactiveTriggerFires(
-            messages: compactionInjectedPrefix + messages,
+            messages: compactionInjectedPrefix + sent,
             modelContextLimitTokens: modelContextLimit,
             lastActualPromptTokens: lastPromptTokens,
             config: compactionConfig

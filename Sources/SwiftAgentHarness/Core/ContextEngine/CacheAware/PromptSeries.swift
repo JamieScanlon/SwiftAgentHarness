@@ -10,6 +10,8 @@ public enum PromptSeriesRebuildPoint: String, Sendable, Equatable, Codable, Case
     case modelChange = "model-change"
     case toolSurfaceChange = "tool-surface-change"
     case operatorRefresh = "operator-refresh"
+    /// The first request of a conversation from before pinning existed.
+    case migration
 }
 
 /// What a series pins when it starts: the system prompt as rendered, by section, and the facts whose change is a
@@ -130,13 +132,14 @@ enum PromptSeries {
     static func rebuildPoint(
         pin: PromptSeriesPin?,
         history: [Message],
+        compacted: Bool = false,
         modelKey: String,
         toolSurface: String,
         refreshGeneration: Int
     ) -> PromptSeriesRebuildPoint? {
         guard let pin else {
-            // A history with earlier replies but no pin had its pin compacted away.
-            return history.contains(where: { $0.role == .assistant }) ? .compaction : .newConversation
+            if compacted { return .compaction }
+            return history.contains(where: { $0.role == .assistant }) ? .migration : .newConversation
         }
         if pin.modelKey != modelKey { return .modelChange }
         if pin.toolSurface != toolSurface { return .toolSurfaceChange }
@@ -203,8 +206,19 @@ struct PromptSeriesOutcome: Sendable {
     /// An update to store at the end of the history.
     var update: Message?
     var rebuild: PromptSeriesRebuildPoint?
+    /// What a series starting with this request would pin.
+    var fresh: PromptSeriesPin?
     /// The effort moved on a binding that can't express it in history: this request pays a full cache write.
     var effortChangeBreaksCache = false
+
+    /// The outcome once this request turns out to commit a compaction, which starts a new series.
+    func restartingAfterCompaction(now: Date = Date()) -> PromptSeriesOutcome? {
+        guard var pin = fresh else { return nil }
+        pin.reason = .compaction
+        return PromptSeriesOutcome(
+            promptText: pin.text, newPin: PromptSeriesPinMessage.message(pin, at: now), rebuild: .compaction, fresh: pin
+        )
+    }
 }
 
 enum PromptSeriesPlanner {
@@ -212,6 +226,7 @@ enum PromptSeriesPlanner {
     /// describes what changed as an update. Collapsed bindings keep the pinned prompt until the next rebuild point.
     static func plan(
         history: [Message],
+        compacted: Bool = false,
         freshText: String,
         freshSections: [String: String],
         freshOrder: [String],
@@ -224,28 +239,30 @@ enum PromptSeriesPlanner {
         now: Date = Date()
     ) -> PromptSeriesOutcome {
         let latest = PromptSeries.latestPin(in: history)
+        var fresh = PromptSeriesPin(
+            text: freshText,
+            sections: freshSections,
+            order: freshOrder,
+            modelKey: modelKey,
+            toolSurface: toolSurface,
+            refreshGeneration: refreshGeneration,
+            reason: .newConversation,
+            tools: nil,
+            effort: effort
+        )
         if let reason = PromptSeries.rebuildPoint(
             pin: latest?.pin,
             history: history,
+            compacted: compacted,
             modelKey: modelKey,
             toolSurface: toolSurface,
             refreshGeneration: refreshGeneration
         ) {
-            let pin = PromptSeriesPin(
-                text: freshText,
-                sections: freshSections,
-                order: freshOrder,
-                modelKey: modelKey,
-                toolSurface: toolSurface,
-                refreshGeneration: refreshGeneration,
-                reason: reason,
-                tools: nil,
-                effort: effort
-            )
-            return PromptSeriesOutcome(promptText: freshText, newPin: PromptSeriesPinMessage.message(pin, at: now), update: nil, rebuild: reason)
+            fresh.reason = reason
+            return PromptSeriesOutcome(promptText: freshText, newPin: PromptSeriesPinMessage.message(fresh, at: now), rebuild: reason, fresh: fresh)
         }
         guard let latest, let state = PromptSeries.currentState(history) else {
-            return PromptSeriesOutcome(promptText: freshText, newPin: nil, update: nil, rebuild: nil)
+            return PromptSeriesOutcome(promptText: freshText, fresh: fresh)
         }
         var update = encoding == .collapse
             ? ContextUpdate()
@@ -257,6 +274,7 @@ enum PromptSeriesPlanner {
             newPin: nil,
             update: update.isEmpty ? nil : ContextUpdateMessage.message(update, at: now),
             rebuild: nil,
+            fresh: fresh,
             effortChangeBreaksCache: effortChanged && state.effort != nil && effortEncoding == .breaksCache
         )
     }

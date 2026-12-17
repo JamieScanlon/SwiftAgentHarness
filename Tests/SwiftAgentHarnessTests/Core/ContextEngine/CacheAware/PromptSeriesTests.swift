@@ -80,7 +80,8 @@ struct PromptSeriesTests {
     func ledger() throws {
         let p = pin(sections: [:], order: [])
         #expect(PromptSeries.rebuildPoint(pin: nil, history: [user("a")], modelKey: "m", toolSurface: "direct", refreshGeneration: 0) == .newConversation)
-        #expect(PromptSeries.rebuildPoint(pin: nil, history: [user("a"), assistant("b")], modelKey: "m", toolSurface: "direct", refreshGeneration: 0) == .compaction)
+        #expect(PromptSeries.rebuildPoint(pin: nil, history: [user("a"), assistant("b")], modelKey: "m", toolSurface: "direct", refreshGeneration: 0) == .migration)
+        #expect(PromptSeries.rebuildPoint(pin: nil, history: [user("a"), assistant("b")], compacted: true, modelKey: "m", toolSurface: "direct", refreshGeneration: 0) == .compaction)
         #expect(PromptSeries.rebuildPoint(pin: p, history: [], modelKey: "other", toolSurface: "direct", refreshGeneration: 0) == .modelChange)
         #expect(PromptSeries.rebuildPoint(pin: p, history: [], modelKey: "m", toolSurface: "code-mode", refreshGeneration: 0) == .toolSurfaceChange)
         #expect(PromptSeries.rebuildPoint(pin: p, history: [], modelKey: "m", toolSurface: "direct", refreshGeneration: 1) == .operatorRefresh)

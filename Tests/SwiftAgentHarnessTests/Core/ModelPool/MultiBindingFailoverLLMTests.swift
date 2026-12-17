@@ -419,7 +419,6 @@ struct MultiBindingFailoverLLMTests {
     @Test("heterogeneous failover replays anthropic thinking without signature on openAI target")
     func heterogeneousFailoverTransformsForeignThinking() async throws {
         ProviderTestManifestSupport.prepareRegistry()
-        HarnessMessageEnvelopeStore.resetForTesting()
         let assistantID = UUID()
         let assistant = Message(
             id: assistantID,

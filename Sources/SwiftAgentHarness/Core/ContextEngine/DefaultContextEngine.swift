@@ -168,9 +168,14 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                 selectorConfigFingerprint: selectorConfigFingerprint
             )
         }
-        let series = result.projectionArtifact?.systemPromptAssembly?.promptSeries
-        let seriesMessages = [series?.newPin, series?.update].compactMap { $0 }
         var outgoing = tier2Result.messages
+        var series = result.projectionArtifact?.systemPromptAssembly?.promptSeries
+        if result.checkpointPersistence != nil, let restarted = series?.restartingAfterCompaction() {
+            logger?.info("[PromptSeries] rebuild point=\(PromptSeriesRebuildPoint.compaction.rawValue) conversation=\(request.conversation.id)")
+            outgoing = SystemPromptAssemblyApplicator.apply(assembledText: restarted.promptText, to: outgoing)
+            series = restarted
+        }
+        let seriesMessages = [series?.newPin, series?.update].compactMap { $0 }
         if let update = series?.update { outgoing.append(update) }
         if let seriesPolicy = request.projectionPolicy?.systemPromptAssemblyPolicy?.promptSeries,
            seriesPolicy.effortEncoding == .marker, let effort = seriesPolicy.effort {
@@ -378,11 +383,15 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             conversation: request.conversation,
             policy: request.projectionPolicy,
             events: request.events,
-            frontierEventID: request.eventLogFrontier
+            frontierEventID: request.eventLogFrontier,
+            seriesHistory: { committedCompactionView(of: $0, request: request) }
         )
-        let policyAdjustedMessages = projected.messages
-        let (compactionInjectedPrefix, compactionTranscript) =
-            ContextCompactionCheckpointSupport.partitionForCompaction(policyAdjustedMessages)
+        // The whole history, which the compaction planner needs, and the history as it is sent.
+        let fullHistory = projected.messages
+        let policyAdjustedMessages = committedCompactionView(of: fullHistory, request: request) ?? fullHistory
+        let (compactionInjectedPrefix, compactionTranscript) = ContextCompactionCheckpointSupport.partitionForCompaction(
+            fullHistory.filter { !CommittedCompactionReplay.isStoredNote($0) }
+        )
         let projectionArtifact = projected.artifact
         let promptCheckpoint = projectionArtifact.systemPromptAssembly.map {
             let checkpointConfig: (mode: SystemPromptAssemblyCheckpointMode, maxFullTextBytes: Int)
@@ -450,8 +459,9 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             )
         }
 
+        let isInitial = if case .initial = request.phase { true } else { false }
         let input: ContextTransformInput
-        if case .initial = request.phase {
+        if isInitial {
             let activatedSkillNames = ConversationMetadataActivatedSkills.activatedAgentSkillNames(
                 from: request.conversation.metadata
             )
@@ -470,25 +480,42 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             } else {
                 postCompactionInstructionContext = nil
             }
-            let initial = ContextCompactionInputBuilder.buildInitialPhaseInput(
-                messages: compactionTranscript,
-                conversation: request.conversation,
-                transformMetadata: request.transformMetadata,
-                compactionConfig: request.compactionConfig,
-                enableContextTransform: true,
-                lastContextLimitTokens: request.lastContextLimitTokens,
-                lastPromptTokens: request.lastPromptTokens,
-                events: request.events,
-                eventLogFrontier: request.eventLogFrontier,
-                lastCompactionLLMDateByConversationID: request.lastCompactionLLMDateByConversationID,
-                gating: await precomputedSummaryGating(request: request),
-                allowProactiveCompactionTriggers: request.allowProactiveCompactionTriggers,
-                sessionMemoryNoteForCompaction: request.sessionMemoryNoteForCompaction,
-                compactionInjectedPrefix: compactionInjectedPrefix,
-                reinjectableSkills: reinjectableSkills,
-                postCompactionInstructionContext: postCompactionInstructionContext,
-                cacheExpiredHygieneWindow: cacheExpiredHygieneWindow
-            )
+            func build(
+                _ transcript: [Message], gating: ContextCompactionGatingOptions
+            ) -> ContextCompactionInitialPhaseBuildResult {
+                ContextCompactionInputBuilder.buildInitialPhaseInput(
+                    messages: transcript,
+                    conversation: request.conversation,
+                    transformMetadata: request.transformMetadata,
+                    compactionConfig: request.compactionConfig,
+                    enableContextTransform: true,
+                    lastContextLimitTokens: request.lastContextLimitTokens,
+                    lastPromptTokens: request.lastPromptTokens,
+                    events: request.events,
+                    eventLogFrontier: request.eventLogFrontier,
+                    lastCompactionLLMDateByConversationID: request.lastCompactionLLMDateByConversationID,
+                    gating: gating,
+                    allowProactiveCompactionTriggers: request.allowProactiveCompactionTriggers,
+                    sessionMemoryNoteForCompaction: request.sessionMemoryNoteForCompaction,
+                    compactionInjectedPrefix: compactionInjectedPrefix,
+                    reinjectableSkills: reinjectableSkills,
+                    postCompactionInstructionContext: postCompactionInstructionContext,
+                    cacheExpiredHygieneWindow: cacheExpiredHygieneWindow
+                )
+            }
+            let held = request.persistCompactionCheckpoint
+                ? await Self.heldCompactionInput(
+                    conversation: request.conversation,
+                    transcript: compactionTranscript,
+                    injectedPrefix: compactionInjectedPrefix,
+                    config: request.compactionConfig,
+                    store: precomputedSummaries,
+                    logger: logger,
+                    build: { build($0, gating: .forcedReactiveRetry) }
+                )
+                : nil
+            let initial = held.map(ContextCompactionInitialPhaseBuildResult.transform)
+                ?? build(compactionTranscript, gating: request.gatingOverride ?? .production)
             switch initial {
             case .passthrough(let reason):
                 let softFlush = await softFlushOnlyIfEligible(
@@ -613,6 +640,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                 attachmentProjectionCheckpoint: attachmentCheckpoint,
                 attachmentDigestCheckpoints: attachmentDigestCheckpoints,
                 performTransform: performTransform,
+                notesFrom: isInitial ? fullHistory : nil,
                 preCompactionMemoryFlush: preCompactionMemoryFlush,
                 cacheExpiredHygieneWindow: cacheExpiredHygieneWindow
             )
@@ -632,6 +660,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             attachmentProjectionCheckpoint: attachmentCheckpoint,
             attachmentDigestCheckpoints: attachmentDigestCheckpoints,
             performTransform: performTransform,
+                notesFrom: isInitial ? fullHistory : nil,
             preCompactionMemoryFlush: preCompactionMemoryFlush,
             cacheExpiredHygieneWindow: cacheExpiredHygieneWindow
         )
@@ -639,6 +668,21 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
             await memoryService?.clearPreCompactionFlushCycle(conversationID: request.conversation.id)
         }
         return result
+    }
+
+    /// The history with the last committed compaction applied, or `nil` when there is none to apply.
+    private func committedCompactionView(of messages: [Message], request: ContextTurnAssemblyRequest) -> [Message]? {
+        guard request.enableContextTransform else { return nil }
+        return CommittedCompactionReplay.view(
+            of: messages,
+            conversation: request.conversation,
+            config: request.compactionConfig,
+            events: request.events,
+            frontierEventID: request.eventLogFrontier,
+            modelContextLimitTokens: request.lastContextLimitTokens
+                ?? request.conversation.model.maxContextLength
+                ?? request.compactionConfig.fallbackContextLimitTokens
+        )
     }
 
     /// Soft-threshold flush-only path: when under the hard proactive threshold but above soft,
@@ -770,6 +814,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
         attachmentProjectionCheckpoint: ContextAttachmentProjectionCheckpointPersistenceSpec?,
         attachmentDigestCheckpoints: ContextAttachmentDigestCheckpointPersistenceSpec?,
         performTransform: @Sendable @escaping (ContextTransformInput) async throws -> ContextTransformOutput,
+        notesFrom history: [Message]?,
         preCompactionMemoryFlush: ContextPreCompactionMemoryFlushSpec?,
         cacheExpiredHygieneWindow: Bool
     ) async -> ContextTurnAssemblyResult {
@@ -785,10 +830,8 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                     ?? request.compactionConfig.fallbackContextLimitTokens
                 let splitBase = input.compactionSplitBaseMessages
                     ?? ContextCompactionCheckpointSupport.transcriptForCompactionCoverage(input.messages)
-                let before = ContextCompactionCheckpointSupport.splitForCompaction(
-                    splitBase,
-                    config: request.compactionConfig,
-                    modelContextLimitTokens: modelLimit
+                let before = input.segments(
+                    config: request.compactionConfig, modelContextLimitTokens: modelLimit, splitBase: splitBase
                 )
                 let injectedCount = input.compactionInjectedPrefixMessages?.count ?? 0
                 let layoutSlice = ContextCompactionCheckpointSupport.compactedPortionInOutput(
@@ -873,8 +916,16 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                     }
                 }
             }
+            let outgoing: [Message] = if let history {
+                // A pass that changed nothing still sends the last committed compaction.
+                output.messages.map(\.id) == input.messages.map(\.id) && fallbackMessages.count < history.count
+                    ? fallbackMessages
+                    : CommittedCompactionReplay.restoringNotes(from: history, in: output.messages)
+            } else {
+                output.messages
+            }
             return ContextTurnAssemblyResult(
-                messages: output.messages,
+                messages: outgoing,
                 transformOutput: output,
                 checkpointPersistence: persistence,
                 memoryInjectionSnapshot: nil,
@@ -1129,33 +1180,44 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         )
     }
 
-    private func precomputedSummaryGating(request: ContextEngineAssembleRequest) async -> ContextCompactionGatingOptions {
-        guard request.persistCompactionCheckpoint else { return request.gatingOverride ?? .production }
-        return await Self.precomputedSummaryGating(
-            base: request.gatingOverride ?? .production,
-            conversation: request.conversation,
-            store: precomputedSummaries,
-            logger: logger
-        )
-    }
-
-    /// A summary computed while the cache was warm is committed as a compaction when the cache has expired by this
-    /// request, since the full write is coming anyway; while the cache is still warm it is discarded.
-    static func precomputedSummaryGating(
-        base: ContextCompactionGatingOptions,
+    /// The compaction that commits a summary held since the cache was warm, or `nil` to assemble as usual.
+    ///
+    /// While the cache is still warm the summary is discarded. Once it has expired the full write is coming anyway,
+    /// so the summary is committed, provided the planner, run again over the history as it stood, picks the slice
+    /// the summary covers. Only the input that opened this request may follow that history.
+    static func heldCompactionInput(
         conversation: ModelConversation,
+        transcript: [Message],
+        injectedPrefix: [Message],
+        config: ContextCompactionConfiguration,
         store: PrecomputedSummaryStore,
         now: Date = Date(),
-        logger: Logger? = nil
-    ) async -> ContextCompactionGatingOptions {
-        guard await store.hasHeld(conversationID: conversation.id) else { return base }
-        if let expiry = conversation.lastCacheTouch?.expiresAt, now >= expiry {
-            logger?.info("[ContextEngine] cache expired with a precomputed summary held; compacting before sending conversation=\(conversation.id)")
-            return .forcedReactiveRetry
+        logger: Logger? = nil,
+        build: ([Message]) -> ContextCompactionInitialPhaseBuildResult
+    ) async -> ContextTransformInput? {
+        guard let held = await store.take(conversationID: conversation.id) else { return nil }
+        func discard(_ why: String) -> ContextTransformInput? {
+            logger?.info("[ContextEngine] discarded the precomputed summary: \(why) conversation=\(conversation.id)")
+            return nil
         }
-        await store.discard(conversationID: conversation.id)
-        logger?.info("[ContextEngine] cache still warm; discarded the precomputed summary conversation=\(conversation.id)")
-        return base
+        guard let expiry = conversation.lastCacheTouch?.expiresAt, now >= expiry else { return discard("cache still warm") }
+        guard let end = transcript.firstIndex(where: { $0.id == held.plan.plannedThrough }) else {
+            return discard("the history it was planned over is gone")
+        }
+        let opening = Array(transcript[(end + 1)...])
+        guard opening.allSatisfy({ $0.role == .user || $0.role == .system }) else { return discard("the conversation has moved") }
+        guard case .transform(var input) = build(Array(transcript[...end])),
+              let replanned = PlannedCompaction(input: input, config: config, modelKey: PromptSeries.modelKey(for: conversation.model)),
+              replanned.plan == held.plan
+        else { return discard("the planner picks a different slice now") }
+        logger?.info("[ContextEngine] cache expired; committing the summary computed while warm conversation=\(conversation.id)")
+        var segments = replanned.segments
+        segments.tail += opening
+        input.messages = injectedPrefix + transcript
+        input.compactionSplitBaseMessages = transcript
+        input.compactionPlannedSegments = segments
+        input.compactionHeldSummary = held.summary
+        return input
     }
 
     private func resolveCacheExpiredHygieneWindow(request: ContextEngineAssembleRequest) -> Bool {
@@ -1203,7 +1265,8 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         conversation: ModelConversation,
         policy: ContextEngineProjectionPolicyInput?,
         events: [CachedConversationEvent] = [],
-        frontierEventID: Int? = nil
+        frontierEventID: Int? = nil,
+        seriesHistory: ([Message]) -> [Message]? = { _ in nil }
     ) async -> (messages: [Message], artifact: ContextEngineProjectionArtifact) {
         guard let policy else {
             return (
@@ -1283,6 +1346,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
                 conversation: conversation,
                 policy: assemblyPolicy,
                 projectedMessages: projected,
+                compactedHistory: seriesHistory(projected),
                 modeMemoryInjection: ContextSystemPromptModeSwitches.build(
                     conversation: conversation,
                     strictAgentHarnessPrompts: assemblyPolicy.strictAgentHarnessPrompts,
@@ -1311,6 +1375,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         conversation: ModelConversation,
         policy: ContextEngineSystemPromptAssemblyPolicyInput,
         projectedMessages: [Message],
+        compactedHistory: [Message]?,
         modeMemoryInjection: String,
         resolvedProfile: ResolvedModeProfile?,
         attachmentSectionContent: String? = nil
@@ -1417,7 +1482,8 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         if let seriesPolicy = policy.promptSeries, let audit = renderAudit, let freshText = assembledSystemPromptText {
             let fresh = PromptSeriesPolicy.sections(from: audit.product, providerStablePrefix: audit.providerStablePrefix)
             let outcome = PromptSeriesPlanner.plan(
-                history: projectedMessages,
+                history: compactedHistory ?? projectedMessages,
+                compacted: compactedHistory != nil,
                 freshText: freshText,
                 freshSections: fresh.texts,
                 freshOrder: fresh.order,
