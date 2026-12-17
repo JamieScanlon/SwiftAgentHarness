@@ -12,6 +12,8 @@ public struct MCPServerCounterSnapshot: Sendable, Equatable {
     public var refetches = 0
     public var refetchesThatChangedCatalog = 0
     public var lastHonoredTTLMs: Int?
+    /// How often the subscription to changes had to be asked for again. A rising number is an unstable server.
+    public var subscriptionReopenings = 0
     public var inputRounds = 0
     /// How input loops ended, by `MCPInputLoopEnding` raw value.
     public var inputLoopEndings: [String: Int] = [:]
@@ -69,10 +71,8 @@ public actor MCPServerCounters {
         }
     }
 
-    /// A request a legacy server sent during a call, which the harness refused.
-    public func recordRefusedRequest(server: String, kind: String) {
-        update(server) { $0.refusedInputRequests[kind, default: 0] += 1 }
-        logger?.warning("[MCP] \(server) asked for \(kind) during a call, which is refused on its protocol version")
+    public func recordSubscriptionReopened(server: String) {
+        update(server) { $0.subscriptionReopenings += 1 }
     }
 
     public func recordOutcomeUnknown(server: String, resent: Bool) {

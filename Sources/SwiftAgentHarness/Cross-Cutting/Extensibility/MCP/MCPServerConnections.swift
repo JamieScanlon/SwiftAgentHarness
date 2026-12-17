@@ -19,9 +19,7 @@ public struct SwiftAgentKitMCPServerSession: MCPServerSession {
     }
 
     public func listTools(cursor: String?) async throws -> MCPListPage<MCPToolDescriptor> {
-        let client = try await client()
-        // The client waits for a list without a limit of its own.
-        return try await withToolCallTimeout(client.connectionTimeout) { try await client.listTools(cursor: cursor) }
+        try await client().listTools(cursor: cursor)
     }
 
     public func callToolRaw(
@@ -89,13 +87,10 @@ public actor MCPServerConnections {
     /// The client last seen for each server. A server stays here when its connection is lost, so its tools don't come
     /// and go with it.
     private var clients: [String: MCPClient] = [:]
-    private var declaredElicitation: Set<String> = []
     private var providers: [String: MCPHarnessToolProvider] = [:]
 
     private struct ConfiguredServer {
         var verdictKey: String
-        /// The era to expect when nothing is remembered.
-        var expectedEra: MCPProtocolEra
         var isPinned: Bool
     }
 
@@ -142,7 +137,6 @@ public actor MCPServerConnections {
         let config = try MCPConfigHelper.parseMCPConfig(fileURL: configFileURL)
         await manager.shutdown()
         clients = [:]
-        declaredElicitation = []
         configured = Self.servers(in: config)
         let manager = MCPManager(
             connectionTimeout: connectionTimeout,
@@ -157,13 +151,6 @@ public actor MCPServerConnections {
         for (server, failure) in await manager.connectionFailures where failure.detection?.contradictsRemembered == true {
             await forgetEra(of: server)
         }
-        // What a client may be asked is settled when it connects, so a server that turned out to speak the modern era
-        // is connected once more to learn that it can ask people. Its era is remembered from here on.
-        for (server, client) in clients where !declaredElicitation.contains(server) {
-            guard await client.connectionInfo?.era == .modern else { continue }
-            _ = await manager.reconnectClient(named: server)
-        }
-        await takeUpClients()
     }
 
     /// The limit for a call to a server whose configuration sets none.
@@ -217,6 +204,7 @@ public actor MCPServerConnections {
             guard clients[server] !== client else { continue }
             let isReconnect = clients[server] != nil
             clients[server] = client
+            await client.onSubscriptionReopen { [weak self] _ in await self?.subscriptionReopened(server) }
             await client.onListChanged([.tools]) { [weak self] _ in await self?.listChanged(server) }
             if let info = await client.connectionInfo {
                 await counters.recordConnection(server: server, info: info)
@@ -239,29 +227,27 @@ public actor MCPServerConnections {
         for provider in providers.values { await provider.listChanged(server: server) }
     }
 
+    /// A change announced while the subscription was down never arrived, so the list is read again.
+    private func subscriptionReopened(_ server: String) async {
+        await counters.recordSubscriptionReopened(server: server)
+        await listChanged(server)
+    }
+
     // MARK: - Connecting
 
     /// Declares what a server may ask for, before its client connects. Only a modern server may ask people: its call
     /// ends while they answer, where a legacy server's would have to stay open for as long as that takes.
     private func prepare(_ client: MCPClient) async {
         let server = await client.name
-        var kinds: Set<MCPInputRequest.Kind> = []
         let roots = options[server]?.roots ?? []
-        if !roots.isEmpty { kinds.insert(.roots) }
-        let era = await rememberedEra(of: server) ?? configured[server]?.expectedEra
-        if era == .modern {
-            kinds.formUnion([.formElicitation, .urlElicitation])
-            declaredElicitation.insert(server)
-        } else {
-            declaredElicitation.remove(server)
+        let kinds: Set<MCPInputRequest.Kind> = roots.isEmpty ? [] : [.roots]
+        let handler = MCPInputRequestHandler(
+            legacyKinds: kinds, modernKinds: kinds.union([.formElicitation, .urlElicitation])
+        ) { request in
+            guard case .roots = request else { return .refused(reason: "This client doesn't answer this request.") }
+            return .roots(roots)
         }
-        guard !kinds.isEmpty else { return }
-        let counters = counters
-        await client.setInputRequestHandler(MCPInputRequestHandler(kinds: kinds) { request in
-            if case .roots = request { return .roots(roots) }
-            await counters.recordRefusedRequest(server: server, kind: "elicitation")
-            return .refused(reason: "This client asks people only for servers that speak MCP 2026-07-28 or later.")
-        })
+        await client.setInputRequestHandler(handler)
     }
 
     private func rememberedEra(of server: String) async -> MCPProtocolEra? {
@@ -292,7 +278,6 @@ public actor MCPServerConnections {
                     command: server.command, arguments: server.arguments,
                     environmentNames: fieldNames(server.environment) + fieldNames(config.globalEnvironment)
                 ),
-                expectedEra: server.protocolPin == .modern ? .modern : .legacy,
                 isPinned: server.protocolPin != .auto
             )
         }
@@ -301,7 +286,6 @@ public actor MCPServerConnections {
                 verdictKey: MCPServerConfigKey.remote(
                     url: server.url, headerNames: [server.authType ?? ""] + fieldNames(server.authConfig)
                 ),
-                expectedEra: server.protocolPin == .legacy ? .legacy : .modern,
                 isPinned: server.protocolPin != .auto
             )
         }
