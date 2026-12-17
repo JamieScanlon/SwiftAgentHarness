@@ -207,16 +207,10 @@ struct TurnLoop {
                let note = await skillShortlist(conv, runID) {
                 turnNotes.append("\(HarnessInjectedMessagePrefixes.skillShortlist)\n\(note)")
             }
-            // The run's own notes ride with its turn carrier, stored as rendered, so every later request in the run,
-            // and every later turn, replays them where they first appeared.
-            if let carrier = TurnContextCarrier.message(notes: turnNotes) {
-                do {
-                    try await ports.conversation.append(carrier, conversationID: conversationID, runID: runID)
-                } catch {
-                    ports.logger?.warning("[TurnLoop] could not store the run's turn notes: \(error)")
-                }
-                messages.append(carrier)
-            }
+            // The run's own notes ride with its turn carrier, so every later request in the run, and every later turn,
+            // replays them where they first appeared. It is stored as rendered once the request goes out.
+            let notesCarrier = TurnContextCarrier.message(notes: turnNotes)
+            if let notesCarrier { messages.append(notesCarrier) }
             let handle = try await ports.model.resolve(for: conv, orchestrator: orchestrator)
 
             if toolChoice == .required {
@@ -239,6 +233,8 @@ struct TurnLoop {
                 context: messages + conv.messages
             )
             var linkSanitizer = linkPolicy.map { UntrustedLinkSanitizer(trustedHosts: $0.trustedHosts) }
+            // A pin is bookkeeping in the history, whichever path assembled the request.
+            messages.removeAll(where: PromptSeriesPinMessage.isPin)
             // Final provider-agnostic guard: never dispatch an unrenderable array (orphaned leading
             // tool result / missing system prompt) regardless of how `messages` was assembled.
             messages = RenderableMessageInvariant.sanitizeForDispatch(messages, logger: ports.logger, conversationID: conversationID)
@@ -263,24 +259,25 @@ struct TurnLoop {
                 compat: compat,
                 targetCapabilities: targetCapabilities
             )
-            var advertisedEntries = snapshot.effectiveEntries
-            if let pins = ports.toolSeriesPins {
-                let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: providerBinding, compat: compat)
-                if capabilities.ttlEligibility != .none, capabilities.inHistoryUpdates.tools == .pin {
-                    let canonical = SystemPromptDispatchCodec.canonicalSystemMessageIndex(in: messages).map { messages[$0].content }
-                    advertisedEntries = await pins.advertise(
-                        current: snapshot.effectiveEntries,
-                        conversationID: conversationID,
-                        seriesKey: ToolSeriesPinStore.seriesKey(systemPrompt: canonical, model: conv.model),
-                        logger: ports.logger
-                    )
-                }
-            }
-            let normalizedBatch = ProviderRuntimeHooks.normalizeToolSchemaBatch(
-                entries: advertisedEntries,
+            let turnBatch = ProviderRuntimeHooks.normalizeToolSchemaBatch(
+                entries: snapshot.effectiveEntries,
                 binding: providerBinding,
                 compat: compat
             )
+            let cacheCapabilities = ProviderRuntimeHooks.cacheCapabilities(binding: providerBinding, compat: compat)
+            let normalizedBatch = await ports.context.commitSeries(
+                conversationID: conversationID,
+                runID: runID,
+                tools: turnBatch,
+                pinsTools: cacheCapabilities.ttlEligibility != .none && cacheCapabilities.inHistoryUpdates.tools == .pin
+            )
+            if let notesCarrier {
+                do {
+                    try await ports.conversation.append(notesCarrier, conversationID: conversationID, runID: runID)
+                } catch {
+                    ports.logger?.warning("[TurnLoop] could not store the run's turn notes: \(error)")
+                }
+            }
             ProviderRuntimeHooks.logToolSchemaDiagnostics(
                 normalizedBatch.diagnostics,
                 logger: ports.logger

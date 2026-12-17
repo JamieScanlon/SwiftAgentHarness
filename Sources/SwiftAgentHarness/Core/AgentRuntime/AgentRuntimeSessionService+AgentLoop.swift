@@ -391,6 +391,9 @@ extension AgentRuntimeSessionService {
             projectedMemorySelectionKeysFn: { conversationID in
                 await contextProjection.cachedProjectedMemorySelectionKeys(conversationID: conversationID)
             },
+            commitSeriesFn: { conversationID, runID, tools, pinsTools in
+                await contextProjection.commitSeries(conversationID: conversationID, runID: runID, tools: tools, pinsTools: pinsTools)
+            },
             afterTurnFn: { [self] conversationID, runID, terminal in
                 await self.afterTurnContextEngineLifecycle(
                     conversationID: conversationID,
@@ -747,8 +750,7 @@ extension AgentRuntimeSessionService {
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
             skillShortlist: makeSkillShortlistPort(),
-            steering: InputAdmissionSteeringPort(runtime: self),
-            toolSeriesPins: deps.configurationSet.promptAssembly.pinnedPromptSeries ? deps.toolSeriesPins : nil
+            steering: InputAdmissionSteeringPort(runtime: self)
         )
     }
 

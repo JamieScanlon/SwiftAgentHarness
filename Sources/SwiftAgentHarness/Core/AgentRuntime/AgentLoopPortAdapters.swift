@@ -53,6 +53,9 @@ struct SessionRuntimeContextPort: RuntimeContextPort {
         AgentRuntimeTurnConfiguration
     ) async throws -> [Message]
     let projectedMemorySelectionKeysFn: @Sendable (UUID) async -> Set<String>
+    var commitSeriesFn: @Sendable (UUID, UUID?, ProviderToolSchemaBatchResult, Bool) async -> ProviderToolSchemaBatchResult = {
+        _, _, tools, _ in tools
+    }
     let afterTurnFn: @Sendable (UUID, UUID?, ConversationRunTerminalReason?) async -> Void
 
     func bootstrap(conversationID: UUID, runID: UUID?) async {
@@ -73,6 +76,12 @@ struct SessionRuntimeContextPort: RuntimeContextPort {
 
     func projectedMemorySelectionKeys(conversationID: UUID) async -> Set<String> {
         await projectedMemorySelectionKeysFn(conversationID)
+    }
+
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult {
+        await commitSeriesFn(conversationID, runID, tools, pinsTools)
     }
 
     func afterTurn(conversationID: UUID, runID: UUID?, terminal: ConversationRunTerminalReason?) async {

@@ -54,6 +54,9 @@ actor ContextProjectionService {
     private var lastSystemPromptAssemblyByConversationID: [UUID: ContextEngineSystemPromptAssemblyArtifact] = [:]
     private var lastProjectedMemorySelectionKeysByConversationID: [UUID: [String]] = [:]
     private var lastContextTransformSnapshotByConversationID: [UUID: ContextTransformSnapshot] = [:]
+    /// The pin or update each conversation's last assembled request opens with, stored when that request is sent.
+    private var stagedSeriesMessages: [UUID: [Message]] = [:]
+    private var loggedToolDrift: [UUID: Set<String>] = [:]
     private var pendingToolResultTransformRecordsByConversationID: [UUID: [String: PendingToolResultTransformRecord]] = [:]
     nonisolated let persistOriginalToolResultsDebugModeEnabled: Bool = true
 
@@ -278,6 +281,7 @@ actor ContextProjectionService {
         projectionContext: ContextEngineProjectionContext,
         gatingOverride: ContextCompactionGatingOptions? = nil
     ) async -> [Message] {
+        stagedSeriesMessages[conversation.id] = nil
         guard projectionContext.enableContextTransform else {
             return await deps.persistenceDomain.hydrateBlobImages(
                 in: messages,
@@ -356,6 +360,7 @@ actor ContextProjectionService {
             )
             let result = pipelineOutput.result
             let assembleRequest = pipelineOutput.assembleRequest
+            stagedSeriesMessages[conversation.id] = result.promptSeriesMessages
             if result.transformFailed {
                 consecutiveCompactionFailuresByConversationID[conversation.id, default: 0] += 1
                 deps.logger?.warning(
@@ -432,6 +437,49 @@ actor ContextProjectionService {
                 lastProjectedMemorySelectionKeysByConversationID[conversation.id] = []
             }
             return result.messages
+        }
+    }
+
+    /// Stores what the last assembly staged for the conversation's series, now that its request is being sent, and
+    /// returns the tools to advertise. An assembly whose request never goes out stores nothing.
+    func commitSeries(
+        conversationID: UUID,
+        runID: UUID?,
+        tools current: ProviderToolSchemaBatchResult,
+        pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult {
+        var toStore = stagedSeriesMessages.removeValue(forKey: conversationID) ?? []
+        var advertised = current
+        if pinsTools, deps.configurationSet.promptAssembly.pinnedPromptSeries {
+            if let index = toStore.firstIndex(where: PromptSeriesPinMessage.isPin),
+               var pin = PromptSeriesPinMessage.parse(toStore[index]) {
+                pin.tools = PinnedToolList(starting: current).pinned
+                loggedToolDrift[conversationID] = nil
+                if let message = PromptSeriesPinMessage.message(pin, id: toStore[index].id, at: toStore[index].timestamp) {
+                    toStore[index] = message
+                }
+            } else if let conversation = await deps.persistenceDomain.modelConversation(id: conversationID),
+                      let pin = PromptSeries.latestPin(in: conversation.messages)?.pin,
+                      pin.modelKey == PromptSeries.modelKey(for: conversation.model) {
+                let list = pin.tools.map { PinnedToolList(continuing: $0, current: current) } ?? PinnedToolList(starting: current)
+                advertised = list.batch
+                logToolChanges(list, conversationID: conversationID)
+                if pin.tools == nil || !list.added.isEmpty,
+                   let amended = PromptSeries.amendedPin(tools: list.pinned, history: conversation.messages + toStore) {
+                    toStore.append(amended)
+                }
+            }
+        }
+        await deps.persistenceDomain.storeSeriesMessages(toStore, conversationID: conversationID, runID: runID, logger: deps.logger)
+        return advertised
+    }
+
+    private func logToolChanges(_ list: PinnedToolList, conversationID: UUID) {
+        if !list.added.isEmpty {
+            deps.logger?.info("[ToolSeries] appended \(list.added.joined(separator: ", ")) to the pinned tool list conversation=\(conversationID)")
+        }
+        for name in list.drifted where loggedToolDrift[conversationID, default: []].insert(name).inserted {
+            deps.logger?.info("[ToolSeries] \(name) changed mid-series; keeping its pinned definition until the next rebuild point conversation=\(conversationID)")
         }
     }
 

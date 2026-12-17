@@ -472,7 +472,7 @@ public struct ContextEngineAssembleResult: Sendable {
     let cacheExpiredHygieneWindow: Bool
     /// Tool results TTL pruning cleared in this pass, for the caller to persist so later requests replay them.
     let cacheTTLPruningTrim: ContextCacheTTLPruningTrim?
-    /// A pin and an update the caller appends to the history as raw messages, in that order.
+    /// A pin or an update to append to the history as raw messages once the request that carries them is sent.
     var promptSeriesMessages: [Message] = []
 
     init(

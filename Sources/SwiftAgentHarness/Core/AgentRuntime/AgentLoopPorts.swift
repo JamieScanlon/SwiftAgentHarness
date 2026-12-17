@@ -60,8 +60,6 @@ struct AgentLoopPorts: Sendable {
     let skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)?
     /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
     let steering: (any RuntimeSteeringPort)?
-    /// Pins each series' tool list on bindings that can't change tools mid-series. `nil` advertises each turn's own.
-    let toolSeriesPins: ToolSeriesPinStore?
 
     init(
         model: any RuntimeModelPort,
@@ -76,11 +74,9 @@ struct AgentLoopPorts: Sendable {
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
         skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
-        steering: (any RuntimeSteeringPort)? = nil,
-        toolSeriesPins: ToolSeriesPinStore? = nil
+        steering: (any RuntimeSteeringPort)? = nil
     ) {
         self.steering = steering
-        self.toolSeriesPins = toolSeriesPins
         self.model = model
         self.context = context
         self.tools = tools
@@ -121,6 +117,11 @@ protocol RuntimeContextPort: Sendable {
         configuration: AgentRuntimeTurnConfiguration
     ) async throws -> [Message]
     func projectedMemorySelectionKeys(conversationID: UUID) async -> Set<String>
+    /// Stores the pin or update the assembled request opens with, now that the request is being sent, and returns the
+    /// tools to advertise: the series' pinned list when `pinsTools`, otherwise the turn's own.
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult
     func afterTurn(conversationID: UUID, runID: UUID?, terminal: ConversationRunTerminalReason?) async
 }
 

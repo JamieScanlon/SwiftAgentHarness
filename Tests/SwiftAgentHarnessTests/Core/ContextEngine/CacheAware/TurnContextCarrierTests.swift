@@ -101,17 +101,21 @@ struct TurnContextCarrierTests {
 
 final class MessageRecordingLLM: LLMProtocol, Sendable {
     private let recorded = Mutex<[[Message]]>([])
+    private let recordedConfigs = Mutex<[LLMRequestConfig]>([])
     var requests: [[Message]] { recorded.withLock { $0 } }
+    var configs: [LLMRequestConfig] { recordedConfigs.withLock { $0 } }
     var currentState: LLMRuntimeState { .idle(.ready) }
     var stateUpdates: AsyncStream<LLMRuntimeState> { AsyncStream { $0.finish() } }
     func getModelName() -> String { "recorder" }
-    func getCapabilities() -> [LLMCapability] { [.completion] }
+    func getCapabilities() -> [LLMCapability] { [.completion, .tools] }
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
         recorded.withLock { $0.append(messages) }
+        recordedConfigs.withLock { $0.append(config) }
         return LLMResponse(content: "ok", toolCalls: [])
     }
     func stream(_ messages: [Message], config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
         recorded.withLock { $0.append(messages) }
+        recordedConfigs.withLock { $0.append(config) }
         return scriptedCompleteStream { LLMResponse(content: "ok", toolCalls: []) }
     }
 }

@@ -82,7 +82,7 @@ enum ContinuationPlanner {
         func feed(_ string: String) { hasher.update(data: Data(string.utf8)); hasher.update(data: Data([0])) }
         feed(endpoint.absoluteString)
         feed(model)
-        let tools = config.availableTools.map { ToolSeriesPinStore.fingerprint($0) }.joined(separator: "\u{1}")
+        let tools = config.availableTools.map { PinnedToolList.fingerprint($0) }.joined(separator: "\u{1}")
         feed(tools)
         feed(String(describing: config.toolInvocationPolicy))
         feed(String(describing: config.responseFormat))

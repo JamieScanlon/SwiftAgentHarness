@@ -151,6 +151,15 @@ protocol ContextProjectionTransformServicing: Sendable {
         gatingOverride: ContextCompactionGatingOptions?
     ) async -> [Message]
     func cachedProjectedMemorySelectionKeys(conversationID: UUID) async -> Set<String>
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult
+}
+
+extension ContextProjectionTransformServicing {
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult { tools }
 }
 
 protocol SlashCommandRuntimeDispatching: Sendable {

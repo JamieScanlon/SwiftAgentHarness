@@ -81,6 +81,17 @@ enum PromptSeries {
         return state
     }
 
+    /// The current pin again with a new tool list, for the point in the history where the list grew.
+    static func amendedPin(tools: [PinnedToolDefinition], history: [Message], at date: Date = Date()) -> Message? {
+        guard var pin = latestPin(in: history)?.pin, let state = currentState(history) else { return nil }
+        pin.sections = state.sections
+        pin.order = state.order
+        pin.effort = state.effort
+        pin.reason = .toolSurfaceChange
+        pin.tools = tools
+        return PromptSeriesPinMessage.message(pin, at: date)
+    }
+
     static func apply(_ update: ContextUpdate, to state: inout PromptSeriesState) {
         for section in update.sections {
             if let text = section.text {

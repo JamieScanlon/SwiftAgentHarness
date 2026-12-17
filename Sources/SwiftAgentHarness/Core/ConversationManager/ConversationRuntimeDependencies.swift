@@ -21,8 +21,6 @@ struct ConversationRuntimeDependencies {
     let runtimeLaneCoordinator: RuntimeLaneCoordinator
     /// Keeps idle cache entries alive between requests; off unless the operator turns it on.
     let cacheWarmer: CacheWarmer
-    /// Each conversation's pinned tool list for its current prompt series.
-    let toolSeriesPins = ToolSeriesPinStore()
     /// Each conversation's last real request, for cache-sharing internal calls.
     let cacheSharingBook: CacheSharingRequestBook = .shared
     let precomputedSummaries: PrecomputedSummaryStore = .shared

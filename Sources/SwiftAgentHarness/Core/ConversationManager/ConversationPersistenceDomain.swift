@@ -62,6 +62,19 @@ public actor ConversationPersistenceDomain {
         )
     }
 
+    /// Appends a prompt series' pins and updates to the history as rendered.
+    func storeSeriesMessages(_ messages: [Message], conversationID: UUID, runID: UUID?, logger: Logger?) {
+        for message in messages {
+            do {
+                _ = try stack.saveMessage(
+                    message, for: conversationID, resourceManager: nil, logger: logger, transcriptRunID: runID
+                )
+            } catch {
+                logger?.warning("[PromptSeries] could not store \(PromptSeriesPinMessage.isPin(message) ? "pin" : "update"): \(error)")
+            }
+        }
+    }
+
     func persistSystemPromptAssemblyCheckpointIfNeeded(
         conversationID: UUID,
         fingerprint: String,

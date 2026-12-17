@@ -90,13 +90,6 @@ enum ContextAssemblyPersistenceApplicator {
                     logger: logger
                 )
             }
-            for message in result.promptSeriesMessages {
-                do {
-                    _ = try persistence.saveMessage(message, for: assembleRequest.conversation.id, resourceManager: nil, logger: logger)
-                } catch {
-                    logger?.warning("[PromptSeries] could not store \(PromptSeriesPinMessage.isPin(message) ? "pin" : "update"): \(error)")
-                }
-            }
             let attachmentCache = result.projectionArtifact?.attachmentProjection
             let systemPromptCache = result.projectionArtifact?.systemPromptAssembly
             let persistedCompaction = ContextCheckpointWriter.persistCompactionCheckpointIfNeeded(

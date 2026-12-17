@@ -6,7 +6,11 @@ import SwiftAgentKit
 struct PinnedToolDefinition: Codable, Sendable, Equatable, Hashable {
     var name: String
     var description: String
+    /// The parameters schema as sent to the provider.
     var parametersJSON: String
+    /// The whole definition as registered.
+    var definitionJSON: String?
+    var strict: Bool?
 }
 
 /// A change to the pinned prompt, tools or effort, from one point in the history on.
