@@ -23,6 +23,13 @@ public enum MCPToolNaming {
         return "\(prefix)\(serverPart)__\(cleaned(tool).prefix(room))_\(hash)"
     }
 
+    /// The server whose tools carry `part` in their names, or `nil` when that fits none or several.
+    static func server(namedInTools part: String, among servers: [String]) -> String? {
+        if servers.contains(part) { return part }
+        let matches = servers.filter { cleaned($0).prefix(24) == part }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     private static func isAllowed(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar {
         case "a"..."z", "A"..."Z", "0"..."9", "_", "-": return true

@@ -1,14 +1,15 @@
 import Foundation
+import SwiftAgentKit
 import Testing
 @testable import SwiftAgentHarness
 
 @Suite("MCP elicitation forms")
 struct MCPElicitationFormTests {
-    private func schema(_ properties: [String: MCPValue], required: [String] = []) -> MCPValue {
-        .object(["type": .string("object"), "properties": .object(properties), "required": .array(required.map(MCPValue.string))])
+    private func schema(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
+        .object(["type": .string("object"), "properties": .object(properties), "required": .array(required.map(JSONValue.string))])
     }
 
-    private let text = MCPValue.object(["type": .string("string")])
+    private let text = JSONValue.object(["type": .string("string")])
 
     @Test("The card names the server in the harness's words and keeps the server's text apart, bounded and cleaned")
     func card() {
@@ -95,7 +96,7 @@ struct MCPElicitationFormTests {
             "count": .object(["type": .string("integer")]),
             "tags": .object(["type": .string("array"), "items": .object(["enum": .array([.string("a")])])]),
         ], required: ["name"])
-        func problem(_ fields: [String: MCPValue]) -> String? {
+        func problem(_ fields: [String: JSONValue]) -> String? {
             MCPElicitationForm.problem(with: .object(fields), requestedSchema: form)
         }
         #expect(problem(["name": .string("x"), "size": .string("m"), "count": .int(2), "tags": .array([.string("a")])]) == nil)
@@ -120,6 +121,19 @@ struct MCPToolNamingTests {
     func plain() {
         #expect(MCPToolNaming.registryName(server: "files", tool: "read_file") == "mcp__files__read_file")
         #expect(ToolDispatchWatchdog.mcpServerName(fromToolName: "mcp__files__read_file") == "files")
+    }
+
+    @Test("The server part of a tool name leads back to its server, unless it fits two")
+    func serverFromToolName() throws {
+        let servers = ["files", "my server", "a.b", "a/b"]
+        for server in ["files", "my server"] {
+            let part = try #require(ToolDispatchWatchdog.mcpServerName(
+                fromToolName: MCPToolNaming.registryName(server: server, tool: "read")
+            ))
+            #expect(MCPToolNaming.server(namedInTools: part, among: servers) == server)
+        }
+        #expect(MCPToolNaming.server(namedInTools: "a_b", among: servers) == nil)
+        #expect(MCPToolNaming.server(namedInTools: "gone", among: servers) == nil)
     }
 
     @Test("Names a provider would reject, or that could be read as another pair's, get a hash and stay distinct")

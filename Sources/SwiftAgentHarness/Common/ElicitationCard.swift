@@ -1,5 +1,6 @@
 import EasyJSON
 import Foundation
+import SwiftAgentKit
 
 /// A question a third party (an MCP server) asks through a tool call, for a surface to show a person.
 ///
@@ -33,7 +34,7 @@ public struct ElicitationCard: Codable, Sendable, Equatable {
         public var options: [Option]?
         /// `email`, `uri`, `date` or `date-time`.
         public var format: String?
-        public var defaultValue: MCPValue?
+        public var defaultValue: JSONValue?
 
         public init(
             name: String,
@@ -43,7 +44,7 @@ public struct ElicitationCard: Codable, Sendable, Equatable {
             required: Bool = false,
             options: [Option]? = nil,
             format: String? = nil,
-            defaultValue: MCPValue? = nil
+            defaultValue: JSONValue? = nil
         ) {
             self.name = name
             self.label = label
@@ -153,7 +154,7 @@ public struct ElicitationAnswer: Codable, Sendable, Equatable {
     }
 
     public static func == (lhs: ElicitationAnswer, rhs: ElicitationAnswer) -> Bool {
-        lhs.action == rhs.action && lhs.content.map(MCPValue.init) == rhs.content.map(MCPValue.init)
+        lhs.action == rhs.action && lhs.content.map(JSONValue.init) == rhs.content.map(JSONValue.init)
     }
 }
 

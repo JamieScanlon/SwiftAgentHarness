@@ -1,9 +1,10 @@
 import Foundation
+import SwiftAgentKit
 
 /// What registration does with one MCP tool's input schema.
 public struct MCPSchemaGuardVerdict: Sendable, Equatable {
     /// The schema with local `$ref`s resolved, ready to declare.
-    public var schema: MCPValue
+    public var schema: JSONValue
     /// `false` when the schema can't be declared to providers: the tool stays callable from programs only.
     public var offeredToModel: Bool
     /// Why the tool was demoted, for the one-time log line.
@@ -24,9 +25,9 @@ public struct MCPToolSchemaGuard: Sendable {
         self.maxNodes = maxNodes
     }
 
-    public func check(_ schema: MCPValue) -> MCPSchemaGuardVerdict {
+    public func check(_ schema: JSONValue) -> MCPSchemaGuardVerdict {
         var state = ResolutionState(root: schema, maxNodes: maxNodes)
-        let resolved: MCPValue
+        let resolved: JSONValue
         do {
             resolved = try resolve(schema, depth: 0, refStack: [], state: &state)
         } catch let failure as Failure {
@@ -49,12 +50,12 @@ public struct MCPToolSchemaGuard: Sendable {
     }
 
     private struct ResolutionState {
-        let root: MCPValue
+        let root: JSONValue
         let maxNodes: Int
         var nodes = 0
     }
 
-    private func resolve(_ value: MCPValue, depth: Int, refStack: [String], state: inout ResolutionState) throws -> MCPValue {
+    private func resolve(_ value: JSONValue, depth: Int, refStack: [String], state: inout ResolutionState) throws -> JSONValue {
         state.nodes += 1
         if state.nodes > state.maxNodes {
             throw Failure(reason: "schema exceeds \(state.maxNodes) nodes")
@@ -84,7 +85,7 @@ public struct MCPToolSchemaGuard: Sendable {
                 }
                 return .object(merged)
             }
-            var out: [String: MCPValue] = [:]
+            var out: [String: JSONValue] = [:]
             for (key, child) in fields where key != "$defs" && key != "definitions" {
                 out[key] = try resolve(child, depth: depth + 1, refStack: refStack, state: &state)
             }
@@ -97,7 +98,7 @@ public struct MCPToolSchemaGuard: Sendable {
     }
 
     /// Follows a local JSON pointer such as `#/$defs/address`.
-    static func pointer(_ ref: String, in root: MCPValue) -> MCPValue? {
+    static func pointer(_ ref: String, in root: JSONValue) -> JSONValue? {
         let path = ref.dropFirst()
         guard path.isEmpty || path.hasPrefix("/") else { return nil }
         var current = root
@@ -118,7 +119,7 @@ public struct MCPToolSchemaGuard: Sendable {
     }
 
     /// The first property name, at any depth, that some provider would reject.
-    static func firstUndeclarablePropertyName(in schema: MCPValue) -> String? {
+    static func firstUndeclarablePropertyName(in schema: JSONValue) -> String? {
         switch schema {
         case .object(let fields):
             if case .object(let properties)? = fields["properties"] {

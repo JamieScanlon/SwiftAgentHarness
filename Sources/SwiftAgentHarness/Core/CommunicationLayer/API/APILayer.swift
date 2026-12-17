@@ -878,6 +878,15 @@ public actor APILayer {
         await startupService.setMCPManager(mcpManager, visibilityGrant: visibilityGrant)
     }
 
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        guard let startupService else { return }
+        await startupService.setMCPServerConnections(connections, visibilityGrant: visibilityGrant)
+    }
+
     public func setACPManager(_ acpManager: ACPManager, delegateBoxes: [String: SubAgentACPClientDelegateBox]) async {
         guard let startupService else { return }
         await startupService.setACPManager(acpManager, delegateBoxes: delegateBoxes)

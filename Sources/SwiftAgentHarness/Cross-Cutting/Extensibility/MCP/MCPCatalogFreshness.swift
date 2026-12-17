@@ -1,4 +1,5 @@
 import Foundation
+import SwiftAgentKitMCP
 
 /// A server's tool list as fetched, with the freshness hints of its pages.
 public struct MCPToolCatalog: Sendable, Equatable {
@@ -51,10 +52,23 @@ public actor MCPCatalogFreshness {
     private let offered: @Sendable (MCPToolDescriptor) -> Bool
     private var shared: Entry?
     private var privateByPrincipal: [String: Entry] = [:]
-    private var listChanged = false
+    /// How many times the server said its list changed, and how many of those the stored list is newer than.
+    public private(set) var changes = 0
+    private var changesSeen = 0
+    private let backoff: MCPRefetchBackoff
+    /// A list is read at most this often, however short the server's `ttlMs`: one turn asks for it several times.
+    private let minimumInterval: TimeInterval
+    private var failures = 0
+    private var failedAt = Date.distantPast
 
     /// `offered` is the policy filter: whether a tool would be declared to the model.
-    public init(offered: @escaping @Sendable (MCPToolDescriptor) -> Bool = { _ in true }) {
+    public init(
+        minimumInterval: Duration = .seconds(1),
+        backoff: MCPRefetchBackoff = MCPRefetchBackoff(),
+        offered: @escaping @Sendable (MCPToolDescriptor) -> Bool = { _ in true }
+    ) {
+        self.minimumInterval = minimumInterval / .seconds(1)
+        self.backoff = backoff
         self.offered = offered
     }
 
@@ -64,18 +78,27 @@ public actor MCPCatalogFreshness {
     }
 
     public func needsRefetch(principal: String?, now: Date = Date()) -> Bool {
-        if listChanged { return true }
+        if failures > 0, now.timeIntervalSince(failedAt) < backoff.delay(afterFailures: failures) / .seconds(1) { return false }
+        if changes != changesSeen { return true }
         guard let entry = entry(principal: principal) else { return true }
         guard let ttl = entry.catalog.ttlMs else { return false }
-        return now.timeIntervalSince(entry.fetchedAt) * 1000 >= Double(ttl)
+        return now.timeIntervalSince(entry.fetchedAt) >= max(Double(ttl) / 1000, minimumInterval)
     }
 
-    /// A `listChanged` notification arrived: the next read fetches again.
+    /// Reading the list failed: it is tried again after a backoff, and the last good list stays.
+    public func recordFailure(now: Date = Date()) {
+        failures += 1
+        failedAt = now
+    }
+
+    /// A `listChanged` notification arrived, or the server was connected again: the next read fetches again.
     public func markListChanged() {
-        listChanged = true
+        changes += 1
+        failures = 0
     }
 
-    public func store(_ catalog: MCPToolCatalog, principal: String?, now: Date = Date()) -> StoreOutcome {
+    /// `asOf` is ``changes`` as it was before the list was read, so a change announced meanwhile isn't lost.
+    public func store(_ catalog: MCPToolCatalog, principal: String?, asOf seen: Int? = nil, now: Date = Date()) -> StoreOutcome {
         let previous = entry(principal: principal)?.offeredFingerprint
         let fingerprint = offeredFingerprint(catalog.tools)
         let entry = Entry(catalog: catalog, fetchedAt: now, offeredFingerprint: fingerprint)
@@ -86,7 +109,8 @@ public actor MCPCatalogFreshness {
             privateByPrincipal[principal ?? ""] = entry
             if shared != nil { shared = nil }
         }
-        listChanged = false
+        changesSeen = seen ?? changes
+        failures = 0
         return StoreOutcome(offeredChanged: previous != fingerprint, ttlMs: catalog.ttlMs)
     }
 
@@ -105,12 +129,12 @@ public actor MCPCatalogFreshness {
     }
 }
 
-/// Backoff for reopening a server's notification stream: doubling from `initial`, capped at `maximum`.
-public struct MCPReconnectBackoff: Sendable, Equatable {
+/// Backoff for reading a server's tool list again after it failed: doubling from `initial`, capped at `maximum`.
+public struct MCPRefetchBackoff: Sendable, Equatable {
     public var initial: Duration
     public var maximum: Duration
 
-    public init(initial: Duration = .milliseconds(500), maximum: Duration = .seconds(60)) {
+    public init(initial: Duration = .seconds(1), maximum: Duration = .seconds(60)) {
         self.initial = initial
         self.maximum = maximum
     }

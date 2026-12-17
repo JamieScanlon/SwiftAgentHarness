@@ -1,6 +1,7 @@
 import CryptoKit
 import EasyJSON
 import Foundation
+import SwiftAgentKit
 import OpenAI
 
 /// How long a provider keeps a cache entry, in seconds, and whether a read restarts the clock.
@@ -227,13 +228,13 @@ public struct ProviderSessionAffinityWire: Sendable, Equatable {
         case .header:
             request.setValue(value, forHTTPHeaderField: name)
         case .cacheKey:
-            // MCPValue keeps the body's nulls, which EasyJSON can't represent.
+            // JSONValue keeps the body's nulls, which EasyJSON can't represent.
             guard let body = request.httpBody,
-                  case .object(var object) = try? JSONDecoder().decode(MCPValue.self, from: body),
+                  case .object(var object) = try? JSONDecoder().decode(JSONValue.self, from: body),
                   object[name] == nil
             else { return request }
             object[name] = .string(value)
-            if let encoded = try? JSONEncoder().encode(MCPValue.object(object)) {
+            if let encoded = try? JSONEncoder().encode(JSONValue.object(object)) {
                 request.httpBody = encoded
             }
         }

@@ -110,7 +110,7 @@ struct ProviderCacheCapabilitiesTests {
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/chat/completions")!)
         request.httpBody = Data(#"{"model":"gpt-4o","messages":[{"role":"assistant","content":null}]}"#.utf8)
         let body = ProviderSessionAffinityWire(kind: .cacheKey, name: "prompt_cache_key", value: "abc").applied(to: request)
-        let decoded = try JSONDecoder().decode(MCPValue.self, from: try #require(body.httpBody))
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: try #require(body.httpBody))
         #expect(decoded["prompt_cache_key"] == .string("abc"))
         #expect(decoded["messages"] == .array([.object(["role": .string("assistant"), "content": .null])]))
         let header = ProviderSessionAffinityWire(kind: .header, name: "x-affinity", value: "abc").applied(to: request)
@@ -128,7 +128,7 @@ struct ProviderCacheCapabilitiesTests {
         let intercepted = ProviderSessionAffinityMiddleware.$current.withValue(wire) {
             middleware.intercept(request: request)
         }
-        let decoded = try? JSONDecoder().decode(MCPValue.self, from: intercepted.httpBody ?? Data())
+        let decoded = try? JSONDecoder().decode(JSONValue.self, from: intercepted.httpBody ?? Data())
         #expect(decoded?["prompt_cache_key"] == .string("s1"))
     }
 

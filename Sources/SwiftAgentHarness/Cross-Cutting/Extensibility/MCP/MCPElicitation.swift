@@ -1,4 +1,5 @@
 import Foundation
+import SwiftAgentKit
 
 /// Reads a server's elicitation for the person who will see it: the card's fields, whether it asks for a credential,
 /// and whether an answer fits the form.
@@ -12,7 +13,7 @@ enum MCPElicitationForm {
         id: String,
         serverName: String,
         message: String,
-        requestedSchema: MCPValue?,
+        requestedSchema: JSONValue?,
         url: String?,
         notice: String?
     ) -> ElicitationCard {
@@ -48,7 +49,7 @@ enum MCPElicitationForm {
     }
 
     /// Required fields first, then by name, since a schema's properties carry no order.
-    static func fields(of schema: MCPValue?) -> [ElicitationCard.Field] {
+    static func fields(of schema: JSONValue?) -> [ElicitationCard.Field] {
         guard case .object(let properties)? = schema?["properties"] else { return [] }
         let required = requiredNames(schema)
         return properties.map { name, property in
@@ -67,12 +68,12 @@ enum MCPElicitationForm {
         .sorted { $0.required == $1.required ? $0.name < $1.name : $0.required }
     }
 
-    private static func requiredNames(_ schema: MCPValue?) -> Set<String> {
+    private static func requiredNames(_ schema: JSONValue?) -> Set<String> {
         guard case .array(let names)? = schema?["required"] else { return [] }
         return Set(names.compactMap(\.stringValue))
     }
 
-    private static func type(of property: MCPValue) -> ElicitationCard.FieldType {
+    private static func type(of property: JSONValue) -> ElicitationCard.FieldType {
         switch property["type"]?.stringValue {
         case "number": return .number
         case "integer": return .integer
@@ -82,7 +83,7 @@ enum MCPElicitationForm {
         }
     }
 
-    private static func options(of property: MCPValue) -> [ElicitationCard.Option] {
+    private static func options(of property: JSONValue) -> [ElicitationCard.Option] {
         let source = property["items"] ?? property
         if case .array(let values)? = source["enum"] {
             var labels: [String] = []
@@ -116,7 +117,7 @@ enum MCPElicitationForm {
     // MARK: - Credentials
 
     /// Whether a form asks for a password, key, token or code. A choice from a list, or a yes or no, can't hold one.
-    static func asksForCredential(message: String, requestedSchema: MCPValue?) -> Bool {
+    static func asksForCredential(message: String, requestedSchema: JSONValue?) -> Bool {
         guard case .object(let properties)? = requestedSchema?["properties"] else { return false }
         let open = properties.filter { _, property in
             type(of: property) != .boolean && type(of: property) != .multiselect && options(of: property).isEmpty
@@ -199,10 +200,10 @@ enum MCPElicitationForm {
     // MARK: - Answers
 
     /// Why `content` doesn't fit the form, or `nil` when it does.
-    static func problem(with content: MCPValue?, requestedSchema: MCPValue?) -> String? {
+    static func problem(with content: JSONValue?, requestedSchema: JSONValue?) -> String? {
         let fields = fields(of: requestedSchema)
         guard !fields.isEmpty else { return nil }
-        var values: [String: MCPValue] = [:]
+        var values: [String: JSONValue] = [:]
         switch content {
         case .object(let given)?: values = given
         case nil, .null?: break
@@ -221,7 +222,7 @@ enum MCPElicitationForm {
         return nil
     }
 
-    private static func fits(_ value: MCPValue, _ field: ElicitationCard.Field) -> Bool {
+    private static func fits(_ value: JSONValue, _ field: ElicitationCard.Field) -> Bool {
         let allowed = field.options.map { Set($0.map(\.value)) }
         switch (field.type, value) {
         case (.string, .string(let text)): return allowed?.contains(text) ?? true

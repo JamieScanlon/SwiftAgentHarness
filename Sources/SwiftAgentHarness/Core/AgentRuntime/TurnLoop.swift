@@ -1800,7 +1800,11 @@ struct TurnLoop {
         if let reconnect = ports.reconnectMCPClient {
             ok = await reconnect(serverName)
         } else if let mcpManager = await orchestrator.mcpManager {
-            ok = await mcpManager.reconnectClient(named: serverName)
+            var servers: [String] = []
+            for client in await mcpManager.clients { servers.append(await client.name) }
+            ok = await mcpManager.reconnectClient(
+                named: MCPToolNaming.server(namedInTools: serverName, among: servers) ?? serverName
+            )
         } else {
             ports.logger?.warning(
                 "[TurnLoop] mcpReconnectOnToolTimeout=true but no MCPManager is bound; server=\(serverName)"

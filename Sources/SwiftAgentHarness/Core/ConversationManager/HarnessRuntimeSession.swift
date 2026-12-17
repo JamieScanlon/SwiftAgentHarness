@@ -87,6 +87,14 @@ public actor HarnessRuntimeSession {
         await conversationStartupService.setMCPManager(mcpManager, visibilityGrant: visibilityGrant)
     }
 
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        await conversationStartupService.setMCPServerConnections(connections, visibilityGrant: visibilityGrant)
+    }
+
     public func setResourceManager(_ resourceManager: ResourceManager) async {
         await conversationStartupService.setResourceManager(resourceManager)
     }

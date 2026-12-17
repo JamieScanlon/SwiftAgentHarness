@@ -1,6 +1,7 @@
 import EasyJSON
 import Foundation
 import SwiftAgentKit
+import SwiftAgentKitMCP
 import Testing
 @testable import SwiftAgentHarness
 
@@ -150,7 +151,7 @@ struct MCPResultProjectorTests {
 
     @Test("Structured content goes to programs, and to the model only when there is no text")
     func structuredContent() {
-        let value = MCPValue.object(["b": .int(2), "a": .array([.int(1), .null])])
+        let value = JSONValue.object(["b": .int(2), "a": .array([.int(1), .null])])
         let withText = project(MCPCallToolOutcome(content: [.text("two items")], structuredContent: value))
         #expect(texts(withText.result) == ["two items"])
         #expect(ToolResultChannels.structuredOutput(of: withText.result) != nil)
@@ -165,7 +166,7 @@ struct MCPResultProjectorTests {
 
     @Test("Structured content nested too deeply becomes an error and isn't kept")
     func tooDeep() {
-        var value = MCPValue.int(1)
+        var value = JSONValue.int(1)
         for _ in 0..<5 { value = .array([value]) }
         let projector = MCPResultProjector(options: .init(maxStructuredDepth: 3))
         let projection = project(MCPCallToolOutcome(content: [.text("x")], structuredContent: value), projector: projector)

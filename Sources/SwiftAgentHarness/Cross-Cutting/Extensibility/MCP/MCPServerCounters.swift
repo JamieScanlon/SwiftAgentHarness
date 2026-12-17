@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import SwiftAgentKitMCP
 
 /// One server's MCP counters, for wherever operators inspect servers.
 public struct MCPServerCounterSnapshot: Sendable, Equatable {
@@ -11,7 +12,6 @@ public struct MCPServerCounterSnapshot: Sendable, Equatable {
     public var refetches = 0
     public var refetchesThatChangedCatalog = 0
     public var lastHonoredTTLMs: Int?
-    public var streamReopenings = 0
     public var inputRounds = 0
     /// How input loops ended, by `MCPInputLoopEnding` raw value.
     public var inputLoopEndings: [String: Int] = [:]
@@ -25,7 +25,7 @@ public struct MCPServerCounterSnapshot: Sendable, Equatable {
     public var blocksMarked: [String: Int] = [:]
 }
 
-/// Counts what each MCP server did: era detection, refetches, stream reopenings, input rounds and how they ended,
+/// Counts what each MCP server did: era detection, refetches, input rounds and how they ended,
 /// and the block types of every projected result. A server that starts sending a new block type shows up here
 /// first.
 public actor MCPServerCounters {
@@ -40,15 +40,15 @@ public actor MCPServerCounters {
         snapshots[server] ?? MCPServerCounterSnapshot()
     }
 
-    public func recordConnection(_ record: MCPServerConnectionRecord) {
-        update(record.serverName) {
-            $0.era = record.era
-            $0.version = record.version
-            $0.eraSource = record.eraSource
-            $0.detectionAttempts = record.detectionAttempts.count
-            $0.detectionElapsed = record.detectionElapsed
+    public func recordConnection(server: String, info: MCPServerConnectionInfo) {
+        update(server) {
+            $0.era = info.era
+            $0.version = info.protocolVersion
+            $0.eraSource = info.detection.source
+            $0.detectionAttempts = info.detection.attempts.count
+            $0.detectionElapsed = info.detection.elapsed
         }
-        logger?.info("[MCP] \(record.serverName) era=\(record.era?.rawValue ?? "unknown") version=\(record.version ?? "-") source=\(record.eraSource?.rawValue ?? "-") attempts=\(record.detectionAttempts.count)")
+        logger?.info("[MCP] \(server) era=\(info.era.rawValue) version=\(info.protocolVersion) source=\(info.detection.source.rawValue) attempts=\(info.detection.attempts.count)")
     }
 
     public func recordRefetch(server: String, ttlMs: Int?, offeredChanged: Bool) {
@@ -59,10 +59,6 @@ public actor MCPServerCounters {
         }
     }
 
-    public func recordStreamReopened(server: String) {
-        update(server) { $0.streamReopenings += 1 }
-    }
-
     public func recordInputLoop(server: String, rounds: [MCPInputRound], ending: MCPInputLoopEnding) {
         update(server) {
             $0.inputRounds += rounds.count
@@ -71,6 +67,12 @@ public actor MCPServerCounters {
                 $0.refusedInputRequests[kind, default: 0] += 1
             }
         }
+    }
+
+    /// A request a legacy server sent during a call, which the harness refused.
+    public func recordRefusedRequest(server: String, kind: String) {
+        update(server) { $0.refusedInputRequests[kind, default: 0] += 1 }
+        logger?.warning("[MCP] \(server) asked for \(kind) during a call, which is refused on its protocol version")
     }
 
     public func recordOutcomeUnknown(server: String, resent: Bool) {

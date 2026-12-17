@@ -97,7 +97,7 @@ public final class ElicitationDialogComponent: TUIComponent, Focusable {
         }
         let typed = entry.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty {
-            if let value = field.defaultValue?.json {
+            if let value = field.defaultValue?.easyJSON {
                 content[field.name] = value
             } else if field.required {
                 complaint = "This one is required."
@@ -125,7 +125,7 @@ public final class ElicitationDialogComponent: TUIComponent, Focusable {
         case .multiselect: "Type the numbers you want, separated by commas"
         case .string: field.options == nil ? "Type your answer" : "Type the number you want"
         }
-        guard let value = field.defaultValue?.json else { return kind }
+        guard let value = field.defaultValue?.easyJSON else { return kind }
         return kind + " (empty: \(TUITextSanitizer.sanitizeSingleLine(Self.text(value))))"
     }
 

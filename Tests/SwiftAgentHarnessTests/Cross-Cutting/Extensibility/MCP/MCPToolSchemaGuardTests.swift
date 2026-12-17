@@ -1,11 +1,12 @@
 import Foundation
+import SwiftAgentKit
 import Testing
 @testable import SwiftAgentHarness
 
 @Suite("MCP tool schema guard")
 struct MCPToolSchemaGuardTests {
-    private func object(_ properties: [String: MCPValue], extra: [String: MCPValue] = [:]) -> MCPValue {
-        var fields: [String: MCPValue] = ["type": .string("object"), "properties": .object(properties)]
+    private func object(_ properties: [String: JSONValue], extra: [String: JSONValue] = [:]) -> JSONValue {
+        var fields: [String: JSONValue] = ["type": .string("object"), "properties": .object(properties)]
         for (key, value) in extra { fields[key] = value }
         return .object(fields)
     }
@@ -62,11 +63,11 @@ struct MCPToolSchemaGuardTests {
 
     @Test("Depth and size are bounded")
     func bounds() {
-        var deep = MCPValue.object(["type": .string("string")])
+        var deep = JSONValue.object(["type": .string("string")])
         for _ in 0..<10 { deep = object(["n": deep]) }
         #expect(!MCPToolSchemaGuard(maxDepth: 8).check(deep).offeredToModel)
         #expect(MCPToolSchemaGuard(maxDepth: 64).check(deep).offeredToModel)
-        let wide = object(Dictionary(uniqueKeysWithValues: (0..<50).map { ("p\($0)", MCPValue.object(["type": .string("string")])) }))
+        let wide = object(Dictionary(uniqueKeysWithValues: (0..<50).map { ("p\($0)", JSONValue.object(["type": .string("string")])) }))
         #expect(!MCPToolSchemaGuard(maxNodes: 20).check(wide).offeredToModel)
     }
 

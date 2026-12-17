@@ -1,4 +1,6 @@
 import Foundation
+import SwiftAgentKit
+import SwiftAgentKitMCP
 import Synchronization
 import Testing
 @testable import SwiftAgentHarness
@@ -6,7 +8,7 @@ import Testing
 /// A server that replays scripted outcomes and records what the client sent back.
 private final class ScriptedServer: Sendable {
     let outcomes: Mutex<[MCPCallToolOutcome]>
-    let sent = Mutex<[(responses: [String: MCPInputResponse]?, state: String?)]>([])
+    let sent = Mutex<[(responses: [String: JSONValue]?, state: String?)]>([])
 
     init(_ outcomes: [MCPCallToolOutcome]) {
         self.outcomes = Mutex(outcomes)
@@ -33,11 +35,11 @@ struct MCPInputRequestLoopTests {
         #expect(result == .completed(MCPCallToolOutcome(content: [.text("hi")]), rounds: []))
     }
 
-    @Test("Roots come from configuration, sampling is refused, and an elicitation suspends the loop until a person answers")
+    @Test("Roots come from configuration, and an elicitation suspends the loop until a person answers")
     func answersByKind() async throws {
         let state = "opaque≠state/with+bytes=="
         let server = ScriptedServer([
-            inputRequired(["a": .roots, "b": .elicitation(message: "Which repo?", requestedSchema: nil, url: nil), "c": .sampling], state: state),
+            inputRequired(["a": .roots, "b": .elicitation(message: "Which repo?", requestedSchema: nil, url: nil)], state: state),
             MCPCallToolOutcome(content: [.text("ok")]),
         ])
         let loop = MCPInputRequestLoop(serverName: "s", roots: [MCPRoot(uri: "file:///work", name: "work")])
@@ -50,14 +52,13 @@ struct MCPInputRequestLoopTests {
         // The wait may cross a restart, so what resumes is a decoded copy.
         let restored = try JSONDecoder().decode(MCPSuspendedInput.self, from: JSONEncoder().encode(suspended))
         #expect(restored == suspended)
-        let result = try await loop.resume(restored, answer: .accept(content: .object(["repo": .string("x")])), send: server.send)
+        let result = try await loop.resume(restored, answer: .elicitationAccepted(content: ["repo": "x"]), send: server.send)
         #expect(result.ending == .complete)
-        #expect(result.rounds == [MCPInputRound(kinds: ["roots", "elicitation", "sampling"], refused: ["sampling"])])
+        #expect(result.rounds == [MCPInputRound(kinds: ["roots", "elicitation"], refused: [])])
         let second = try #require(server.sent.withLock { $0.last })
         #expect(second.state.map { Array($0.utf8) } == Array(state.utf8))
-        #expect(second.responses?["a"] == .roots([MCPRoot(uri: "file:///work", name: "work")]))
-        #expect(second.responses?["b"] == .elicitation(.accept(content: .object(["repo": .string("x")]))))
-        #expect(second.responses?["c"] == .refused(reason: MCPInputRequestLoop.samplingRefusal))
+        #expect(second.responses?["a"] == ["roots": [["uri": "file:///work", "name": "work"]]])
+        #expect(second.responses?["b"] == ["action": "accept", "content": ["repo": "x"]])
     }
 
     @Test("Several questions in a round are asked one at a time, and the server hears once, with every answer")
@@ -66,7 +67,7 @@ struct MCPInputRequestLoopTests {
         let server = ScriptedServer([inputRequired(["one": question("First?"), "two": question("Second?")], state: "s")])
         let loop = MCPInputRequestLoop(serverName: "s")
         guard case .awaitingPerson(let first) = try await loop.run(send: server.send),
-              case .awaitingPerson(let second) = try await loop.resume(first, answer: .decline, send: server.send)
+              case .awaitingPerson(let second) = try await loop.resume(first, answer: .elicitationDeclined, send: server.send)
         else {
             Issue.record("expected two questions")
             return
@@ -74,9 +75,9 @@ struct MCPInputRequestLoopTests {
         #expect(first.pending == "one")
         #expect(second.pending == "two")
         #expect(server.sent.withLock { $0.count } == 1)
-        let result = try await loop.resume(second, answer: .accept(content: nil), send: server.send)
+        let result = try await loop.resume(second, answer: .elicitationAccepted(content: nil), send: server.send)
         #expect(result.ending == .complete)
-        #expect(server.sent.withLock { $0.last?.responses } == ["one": .elicitation(.decline), "two": .elicitation(.accept(content: nil))])
+        #expect(server.sent.withLock { $0.last?.responses } == ["one": ["action": "decline"], "two": ["action": "accept"]])
     }
 
     @Test("A round that waited for a person still counts toward the bound")
@@ -88,7 +89,7 @@ struct MCPInputRequestLoopTests {
         var answers = 0
         while case .awaitingPerson(let suspended) = result {
             answers += 1
-            result = try await loop.resume(suspended, answer: .accept(content: nil), send: server.send)
+            result = try await loop.resume(suspended, answer: .elicitationAccepted(content: nil), send: server.send)
         }
         #expect(answers == 2)
         #expect(result.ending == .boundReached)
@@ -96,7 +97,7 @@ struct MCPInputRequestLoopTests {
 
     @Test("A form that asks for a credential fails the call, pointing the model at the masked request, before anyone is asked")
     func credentialForm() async throws {
-        let schema = MCPValue.object(["type": .string("object"), "properties": .object(["apiKey": .object(["type": .string("string")])])])
+        let schema = JSONValue.object(["type": .string("object"), "properties": .object(["apiKey": .object(["type": .string("string")])])])
         let server = ScriptedServer([inputRequired([
             "a": .elicitation(message: "Which region?", requestedSchema: nil, url: nil),
             "b": .elicitation(message: "Connect", requestedSchema: schema, url: nil),
@@ -108,12 +109,12 @@ struct MCPInputRequestLoopTests {
         #expect(server.sent.withLock { $0.count } == 1)
     }
 
-    @Test("A link that isn't a web address is refused without showing it")
+    @Test("A link that isn't a web address is cancelled without showing it")
     func unsafeLink() async throws {
         let server = ScriptedServer([inputRequired(["l": .elicitation(message: "Open", requestedSchema: nil, url: "file:///etc/passwd")], state: "s")])
         let result = try await MCPInputRequestLoop(serverName: "s").run(send: server.send)
         #expect(result.ending == .complete)
-        #expect(server.sent.withLock { $0.last?.responses?["l"] } == .refused(reason: MCPInputRequestLoop.linkRefusal))
+        #expect(server.sent.withLock { $0.last?.responses?["l"] } == ["action": "cancel"])
     }
 
     @Test("A server that keeps asking is stopped at the bound")
@@ -139,12 +140,19 @@ struct MCPInputRequestLoopTests {
         #expect(completed.ending == .complete)
     }
 
-    @Test("Unknown input methods are refused, not guessed at")
-    func unknownMethod() async throws {
-        let server = ScriptedServer([inputRequired(["x": .unknown(method: "telepathy/read")], state: "s")])
+    @Test("Asking for something this client doesn't do ends the call, since a refusal can't be sent back", arguments: [
+        (MCPInputRequest.sampling(params: ["maxTokens": 10]), "sampling"),
+        (MCPInputRequest.unknown(method: "telepathy/read"), "telepathy/read"),
+    ])
+    func refused(request: MCPInputRequest, kind: String) async throws {
+        let question = MCPInputRequest.elicitation(message: "Which repo?", requestedSchema: nil, url: nil)
+        let server = ScriptedServer([inputRequired(["q": question, "x": request], state: "s")])
         let result = try await MCPInputRequestLoop(serverName: "s").run(send: server.send)
-        #expect(result.rounds == [MCPInputRound(kinds: ["telepathy/read"], refused: ["telepathy/read"])])
-        #expect(server.sent.withLock { $0.last?.responses?["x"] } == .refused(reason: "This client doesn't answer telepathy/read."))
+        #expect(result == .failed(
+            message: MCPInputRequestLoop.refusedText([kind]), ending: .refused,
+            rounds: [MCPInputRound(kinds: ["elicitation", kind], refused: [kind])]
+        ))
+        #expect(server.sent.withLock { $0.count } == 1)
     }
 }
 
@@ -152,9 +160,9 @@ struct MCPInputRequestLoopTests {
 struct MCPCallResendPolicyTests {
     @Test("Only declared tools, or trusted read-only and idempotent annotations, may be re-sent")
     func policy() {
-        let readOnly = MCPToolAnnotations(readOnlyHint: true)
-        let idempotent = MCPToolAnnotations(idempotentHint: true)
-        let destructive = MCPToolAnnotations(destructiveHint: true)
+        let readOnly = ToolAnnotations(readOnlyHint: true)
+        let idempotent = ToolAnnotations(idempotentHint: true)
+        let destructive = ToolAnnotations(destructiveHint: true)
         let untrusting = MCPCallResendPolicy(safeToRepeat: ["search"])
         #expect(untrusting.mayResend(toolName: "search", annotations: nil))
         #expect(!untrusting.mayResend(toolName: "fetch", annotations: readOnly))

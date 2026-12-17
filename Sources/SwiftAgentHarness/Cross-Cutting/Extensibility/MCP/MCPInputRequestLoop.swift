@@ -1,4 +1,6 @@
 import Foundation
+import SwiftAgentKit
+import SwiftAgentKitMCP
 
 /// How one input round ended, for the tool's details and the counters.
 public struct MCPInputRound: Sendable, Equatable, Codable {
@@ -15,34 +17,42 @@ public enum MCPInputLoopEnding: String, Sendable, Equatable {
     case expired
     /// The server asked for a credential in a form.
     case credentialRefused = "credential-refused"
+    /// The server asked for something this client doesn't do, such as sampling.
+    case refused
     case unknownResultType = "unknown-result-type"
 }
 
-/// A loop that waits for a person: the rounds so far, what the server asked this round, the answers already in hand
-/// and the server's state. It holds server state and answers, so it is only ever stored encrypted.
+/// A question a server has for a person. `url` is set for a link to open, `requestedSchema` for a form.
+public struct MCPElicitation: Sendable, Equatable, Codable {
+    public var message: String
+    public var requestedSchema: JSONValue?
+    public var url: String?
+
+    public init(message: String, requestedSchema: JSONValue? = nil, url: String? = nil) {
+        self.message = message
+        self.requestedSchema = requestedSchema
+        self.url = url
+    }
+}
+
+/// A loop that waits for a person: the rounds so far, the questions still open this round, the answers already in
+/// hand as the protocol writes them, and the server's state. It holds server state and answers, so it is only ever
+/// stored encrypted.
 public struct MCPSuspendedInput: Sendable, Equatable, Codable {
     /// Includes the round that waits.
     public var rounds: [MCPInputRound]
-    public var requests: [String: MCPInputRequest]
-    public var responses: [String: MCPInputResponse]
+    public var questions: [String: MCPElicitation]
+    public var responses: [String: JSONValue]
     public var requestState: String?
-    /// The elicitation to ask now.
-    public var pending: String
 
-    public var pendingRequest: MCPInputRequest? { requests[pending] }
-
-    /// The next elicitation without an answer.
-    fileprivate var nextUnanswered: String? {
-        requests.keys.sorted().first { key in
-            if case .elicitation? = requests[key] { return responses[key] == nil }
-            return false
-        }
-    }
+    /// The question to ask now; they are asked in the order of their keys.
+    public var pending: String? { questions.keys.filter { responses[$0] == nil }.min() }
+    public var pendingQuestion: MCPElicitation? { pending.flatMap { questions[$0] } }
 }
 
 public enum MCPInputLoopResult: Sendable, Equatable {
     case completed(MCPCallToolOutcome, rounds: [MCPInputRound])
-    /// A person has to answer ``MCPSuspendedInput/pendingRequest`` before the call can go on.
+    /// A person has to answer ``MCPSuspendedInput/pendingQuestion`` before the call can go on.
     case awaitingPerson(MCPSuspendedInput)
     /// The call failed with a fixed message for the model.
     case failed(message: String, ending: MCPInputLoopEnding, rounds: [MCPInputRound])
@@ -64,12 +74,13 @@ public enum MCPInputLoopResult: Sendable, Equatable {
     }
 }
 
-/// Answers a modern server's `input_required` results inside one dispatch: roots from the operator's configuration,
-/// sampling refused, a bounded number of rounds, and a failure on any result type the client didn't negotiate. An
-/// elicitation suspends the loop, which goes on with the person's answer. `requestState` is echoed byte for byte and
+/// Answers a modern server's `input_required` results inside one dispatch: roots from the operator's configuration, a
+/// bounded number of rounds, and a failure on sampling, an unknown request or a result type the client didn't
+/// negotiate. The protocol has no way to send a refusal back, so refusing a request ends the call. An elicitation
+/// suspends the loop, which goes on with the person's answer. `requestState` is echoed byte for byte and
 /// never inspected.
 public struct MCPInputRequestLoop: Sendable {
-    public typealias Send = @Sendable (_ inputResponses: [String: MCPInputResponse]?, _ requestState: String?) async throws -> MCPCallToolOutcome
+    public typealias Send = @Sendable (_ inputResponses: [String: JSONValue]?, _ requestState: String?) async throws -> MCPCallToolOutcome
 
     public var serverName: String
     public var maxRounds: Int
@@ -77,9 +88,6 @@ public struct MCPInputRequestLoop: Sendable {
     public var negotiatedResultTypes: Set<String>
     /// The roots configured for this server; never chosen by the model or the server.
     public var roots: [MCPRoot]
-
-    static let samplingRefusal = "Sampling isn't offered by this client."
-    static let linkRefusal = "This client only opens https links."
 
     public init(
         serverName: String,
@@ -106,6 +114,10 @@ public struct MCPInputRequestLoop: Sendable {
             + "If it is needed, ask for it with \(SecretsToolProvider.requestToolName), which hides what they type. Never ask for it in chat."
     }
 
+    public static func refusedText(_ kinds: [String]) -> String {
+        "The MCP server asked this client for \(kinds.joined(separator: ", ")), which it doesn't offer, so the call was stopped."
+    }
+
     public static func unknownResultTypeText(_ type: String) -> String {
         "The MCP server returned a result of type \"\(type)\", which this client didn't negotiate, so the call failed."
     }
@@ -116,15 +128,14 @@ public struct MCPInputRequestLoop: Sendable {
 
     /// Goes on with the answer to the pending elicitation: to the round's next question, or back to the server once
     /// every question has an answer.
-    public func resume(_ suspended: MCPSuspendedInput, answer: MCPElicitationAnswer, send: Send) async throws -> MCPInputLoopResult {
+    public func resume(_ suspended: MCPSuspendedInput, answer: MCPInputResponse, send: Send) async throws -> MCPInputLoopResult {
         var suspended = suspended
-        suspended.responses[suspended.pending] = .elicitation(answer)
-        if let next = suspended.nextUnanswered {
-            suspended.pending = next
-            return .awaitingPerson(suspended)
-        }
+        if let pending = suspended.pending { suspended.responses[pending] = answer.wireValue ?? Self.cancelled }
+        if suspended.pending != nil { return .awaitingPerson(suspended) }
         return try await advance(try await send(suspended.responses, suspended.requestState), rounds: suspended.rounds, send: send)
     }
+
+    private static let cancelled = MCPInputResponse.elicitationCancelled.wireValue!
 
     private func advance(_ first: MCPCallToolOutcome, rounds: [MCPInputRound], send: Send) async throws -> MCPInputLoopResult {
         var rounds = rounds
@@ -133,7 +144,7 @@ public struct MCPInputRequestLoop: Sendable {
             switch outcome.resultType {
             case nil, "complete"?:
                 return .completed(outcome, rounds: rounds)
-            case "input_required"?:
+            case MCPCallToolOutcome.inputRequired?:
                 break
             case let other?:
                 if negotiatedResultTypes.contains(other) {
@@ -144,47 +155,46 @@ public struct MCPInputRequestLoop: Sendable {
             guard rounds.count < maxRounds else {
                 return .failed(message: Self.boundReachedText(rounds: maxRounds), ending: .boundReached, rounds: rounds)
             }
-            let requests = outcome.inputRequests ?? [:]
-            var responses: [String: MCPInputResponse] = [:]
+            var suspended = MCPSuspendedInput(rounds: [], questions: [:], responses: [:], requestState: outcome.requestState)
             var round = MCPInputRound(kinds: [], refused: [])
+            var unoffered: [String] = []
             var asksForCredential = false
-            func refuse(_ key: String, kind: String, reason: String) {
-                round.refused.append(kind)
-                responses[key] = .refused(reason: reason)
-            }
-            for key in requests.keys.sorted() {
-                switch requests[key]! {
+            for (key, request) in (outcome.inputRequests ?? [:]).sorted(by: { $0.key < $1.key }) {
+                switch request {
                 case .roots:
                     round.kinds.append("roots")
-                    responses[key] = .roots(roots)
+                    suspended.responses[key] = MCPInputResponse.roots(roots).wireValue
                 case .sampling:
                     round.kinds.append("sampling")
-                    refuse(key, kind: "sampling", reason: Self.samplingRefusal)
+                    unoffered.append("sampling")
                 case .elicitation(let message, let schema, let url):
                     round.kinds.append("elicitation")
-                    if let url {
-                        if !MCPElicitationForm.isOpenable(url) { refuse(key, kind: "elicitation", reason: Self.linkRefusal) }
-                    } else if MCPElicitationForm.asksForCredential(message: message, requestedSchema: schema) {
+                    if let url, !MCPElicitationForm.isOpenable(url) {
+                        round.refused.append("elicitation")
+                        suspended.responses[key] = Self.cancelled
+                        continue
+                    }
+                    if url == nil, MCPElicitationForm.asksForCredential(message: message, requestedSchema: schema) {
                         asksForCredential = true
                         round.refused.append("elicitation")
                     }
+                    suspended.questions[key] = MCPElicitation(message: message, requestedSchema: schema, url: url)
                 case .unknown(let method):
                     round.kinds.append(method)
-                    refuse(key, kind: method, reason: "This client doesn't answer \(method).")
+                    unoffered.append(method)
                 }
             }
+            round.refused += unoffered
             rounds.append(round)
             if asksForCredential {
                 return .failed(message: Self.credentialRefusedText(serverName: serverName), ending: .credentialRefused, rounds: rounds)
             }
-            var suspended = MCPSuspendedInput(
-                rounds: rounds, requests: requests, responses: responses, requestState: outcome.requestState, pending: ""
-            )
-            if let question = suspended.nextUnanswered {
-                suspended.pending = question
-                return .awaitingPerson(suspended)
+            if !unoffered.isEmpty {
+                return .failed(message: Self.refusedText(unoffered), ending: .refused, rounds: rounds)
             }
-            outcome = try await send(responses, outcome.requestState)
+            suspended.rounds = rounds
+            if suspended.pending != nil { return .awaitingPerson(suspended) }
+            outcome = try await send(suspended.responses, outcome.requestState)
         }
     }
 }

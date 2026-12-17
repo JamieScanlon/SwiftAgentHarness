@@ -42,7 +42,7 @@ public actor ConversationStartupService: StartupServicing {
     private var conversationTopicPublisher: (any ConversationTopicPublishing)?
     private var subAgentLifecyclePublisher: (any SubAgentPoolResourceTopicPublishing)?
     private var resourceManager: ResourceManager?
-    private var mcpManager: MCPManager?
+    private var mcpConnections: MCPServerConnections?
     private var a2aManager: A2AManager?
     private var acpManager: ACPManager?
     nonisolated(unsafe) private var subAgentA2AManagerProvider: SubAgentPoolA2AManagerProvider?
@@ -101,8 +101,8 @@ public actor ConversationStartupService: StartupServicing {
         resourceManager
     }
 
-    func mcpManagerForOrchestration() -> MCPManager? {
-        mcpManager
+    func mcpConnectionsForOrchestration() -> MCPServerConnections? {
+        mcpConnections
     }
 
     func a2aManagerForOrchestration() -> A2AManager? {
@@ -178,7 +178,16 @@ public actor ConversationStartupService: StartupServicing {
         _ mcpManager: MCPManager,
         visibilityGrant: ToolVisibilityGrant = .inheritModeLists
     ) async {
-        self.mcpManager = mcpManager
+        await setMCPServerConnections(MCPServerConnections(manager: mcpManager, logger: deps.logger), visibilityGrant: visibilityGrant)
+    }
+
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        await connections.setDefaultCallTimeout(deps.toolPolicy.toolCallTimeoutSeconds)
+        mcpConnections = connections
         deps.visibilityGrants.register(
             ToolVisibilityGrantRecord(
                 id: ToolVisibilityGrantStore.mcpRegistrationID,

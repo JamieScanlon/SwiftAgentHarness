@@ -1,6 +1,7 @@
 import EasyJSON
 import Foundation
 import SwiftAgentKit
+import SwiftAgentKitMCP
 import Testing
 @testable import SwiftAgentHarness
 
@@ -29,7 +30,7 @@ struct MCPElicitationParkTests {
         init(url: String? = nil, steps: [FakeMCPServerSession.Step] = []) throws {
             store = try RestartRecoveryStore()
             model = ApprovalScriptedLLM(callToolName: MCPElicitationParkTests.toolName)
-            let schema = MCPValue.object([
+            let schema = JSONValue.object([
                 "type": .string("object"),
                 "properties": .object(["team": .object(["type": .string("string"), "title": .string("Team")])]),
                 "required": .array([.string("team")]),
@@ -117,7 +118,7 @@ struct MCPElicitationParkTests {
         #expect(await setup.model.toolResults.first?.contains("ok") == true)
         let sent = try #require(setup.session.calls.withLock { $0.last })
         #expect(sent.state == Self.stateMarker)
-        #expect(sent.responses == ["q": .elicitation(.accept(content: .object(["team": .string(Self.answerMarker)])))])
+        #expect(sent.responses == ["q": ["action": "accept", "content": ["team": .string(Self.answerMarker)]]])
         #expect(await host.host.pendingElicitations(conversationID: conversationID).isEmpty)
         await waitUntil { await Self.outcomes(host, conversationID) == [.answered] }
         #expect(await Self.outcomes(host, conversationID) == [.answered])
@@ -181,7 +182,7 @@ struct MCPElicitationParkTests {
         #expect(card.fields.isEmpty)
         #expect(try await Self.answer(host, card, ElicitationAnswer(action: .decline)) == .delivered)
         await host.awaitIdle(conversationID)
-        #expect(setup.session.calls.withLock { $0.last?.responses } == ["q": .elicitation(.decline)])
+        #expect(setup.session.calls.withLock { $0.last?.responses } == ["q": ["action": "decline"]])
         await waitUntil { await Self.outcomes(host, conversationID) == [.declined] }
         #expect(await Self.outcomes(host, conversationID) == [.declined])
     }
@@ -295,6 +296,6 @@ struct NestedElicitationTests {
         let resume = try #require(CodeToolProvider.resume(from: ToolParkWake(reason: .deadline, checkpoint: carried.checkpoint, nobodyToAsk: true)))
         #expect(resume.nestedCallID == "call.c0")
         #expect(resume.wake.nobodyToAsk)
-        #expect(resume.wake.checkpoint.map(MCPValue.init) == .object(["a": .int(1)]))
+        #expect(resume.wake.checkpoint.map(JSONValue.init) == .object(["a": .int(1)]))
     }
 }

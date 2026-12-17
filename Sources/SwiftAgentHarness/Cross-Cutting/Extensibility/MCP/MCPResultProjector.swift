@@ -1,6 +1,7 @@
 import EasyJSON
 import Foundation
 import SwiftAgentKit
+import SwiftAgentKitMCP
 
 /// Saves bytes an MCP result can't show the model (audio, binary resources) and returns where they went.
 public protocol MCPBinarySpilling: Sendable {
@@ -105,7 +106,7 @@ public struct MCPResultProjector: Sendable {
                     counts: counts
                 )
             }
-            if let json = structured.json {
+            if let json = structured.easyJSON {
                 metadata[ToolResultChannels.structuredOutputKey] = json
             }
             let hasText = parts.contains { if case .text = $0 { true } else { false } }
@@ -252,7 +253,7 @@ public struct MCPResultProjector: Sendable {
     }
 
     /// Compact JSON with sorted keys, so the same value always renders to the same bytes.
-    static func compactJSON(_ value: MCPValue) -> String? {
+    static func compactJSON(_ value: JSONValue) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? encoder.encode(value) else { return nil }

@@ -1,11 +1,11 @@
 import EasyJSON
 import Foundation
 import SwiftAgentKit
+import SwiftAgentKitMCP
 
 /// One connected server, as the provider routes calls to it.
 public struct MCPServerBinding: Sendable {
     public var session: any MCPServerSession
-    public var record: MCPServerConnectionRecord?
     public var resendPolicy: MCPCallResendPolicy
     /// The roots the operator configured for this server.
     public var roots: [MCPRoot]
@@ -15,14 +15,12 @@ public struct MCPServerBinding: Sendable {
 
     public init(
         session: any MCPServerSession,
-        record: MCPServerConnectionRecord? = nil,
         resendPolicy: MCPCallResendPolicy = MCPCallResendPolicy(),
         roots: [MCPRoot] = [],
         negotiatedResultTypes: Set<String> = [],
         resourceReaderToolName: String? = nil
     ) {
         self.session = session
-        self.record = record
         self.resendPolicy = resendPolicy
         self.roots = roots
         self.negotiatedResultTypes = negotiatedResultTypes
@@ -35,6 +33,11 @@ public struct MCPServerBinding: Sendable {
 /// is never re-sent unless declared safe, schemas are guarded at registration, and programs get `structuredContent` on
 /// their own channel. Tools are named by ``MCPToolNaming``; servers are called with the names they use.
 public actor MCPHarnessToolProvider: ToolProvider {
+    /// The servers to offer now. It is asked before every read of the tool list, since servers come and go.
+    public typealias ServerSource = @Sendable () async -> [MCPServerBinding]
+    /// Where the running call may save bytes it can't show the model.
+    public typealias SpillerSource = @Sendable () async -> (any MCPBinarySpilling)?
+
     public nonisolated let name: String
 
     private struct RegisteredTool {
@@ -51,17 +54,36 @@ public actor MCPHarnessToolProvider: ToolProvider {
     private var serverOrder: [String] = []
     private var catalogs: [String: MCPCatalogFreshness] = [:]
     private var tools: [String: RegisteredTool] = [:]
+    private var refreshes: [String: Task<Void, Never>] = [:]
+    private let servers: ServerSource
+    private let spiller: SpillerSource?
     private let projector: MCPResultProjector
     private let schemaGuard: MCPToolSchemaGuard
     private let principal: String?
     private let maxInputRounds: Int
     public let counters: MCPServerCounters
 
-    /// `principal` keys private catalog results in a multi-tenant
-    /// deployment.
     public init(
         name: String = "mcp",
         servers: [MCPServerBinding],
+        projector: MCPResultProjector = MCPResultProjector(),
+        schemaGuard: MCPToolSchemaGuard = MCPToolSchemaGuard(),
+        principal: String? = nil,
+        maxInputRounds: Int = 10,
+        counters: MCPServerCounters = MCPServerCounters()
+    ) {
+        self.init(
+            name: name, serverSource: { servers }, projector: projector, schemaGuard: schemaGuard,
+            principal: principal, maxInputRounds: maxInputRounds, counters: counters
+        )
+    }
+
+    /// `principal` keys private catalog results in a multi-tenant deployment. `spiller` replaces the projector's for
+    /// each call.
+    public init(
+        name: String = "mcp",
+        serverSource: @escaping ServerSource,
+        spiller: SpillerSource? = nil,
         projector: MCPResultProjector = MCPResultProjector(),
         schemaGuard: MCPToolSchemaGuard = MCPToolSchemaGuard(),
         principal: String? = nil,
@@ -74,16 +96,11 @@ public actor MCPHarnessToolProvider: ToolProvider {
         self.principal = principal
         self.maxInputRounds = maxInputRounds
         self.counters = counters
-        for binding in servers {
-            let server = binding.session.serverName
-            guard bindings[server] == nil else { continue }
-            bindings[server] = binding
-            serverOrder.append(server)
-            catalogs[server] = MCPCatalogFreshness()
-        }
+        self.servers = serverSource
+        self.spiller = spiller
     }
 
-    /// A `listChanged` notification from `server`: its catalog is fetched again on the next read.
+    /// `server` said its list changed, or it was connected again: its catalog is fetched again on the next read.
     public func listChanged(server: String) async {
         await catalogs[server]?.markListChanged()
     }
@@ -105,7 +122,11 @@ public actor MCPHarnessToolProvider: ToolProvider {
     }
 
     public func effectClass(for definition: ToolDefinition) async -> ToolEffectClass {
-        tools[definition.name]?.descriptor.annotations?.readOnlyHint == true ? .readOnly : .mutating
+        // Being read-only lets a tool skip approvals, so a server's word for it counts only where the operator trusts it.
+        guard let tool = tools[definition.name], tool.descriptor.annotations?.readOnlyHint == true,
+              bindings[tool.serverName]?.resendPolicy.trustsAnnotations == true
+        else { return .mutating }
+        return .readOnly
     }
 
     public func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
@@ -114,7 +135,7 @@ public actor MCPHarnessToolProvider: ToolProvider {
     }
 
     public func rawSchema(for definition: ToolDefinition) async -> JSON? {
-        tools[definition.name]?.guarded.schema.json
+        tools[definition.name]?.guarded.schema.easyJSON
     }
 
     public func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
@@ -131,7 +152,7 @@ public actor MCPHarnessToolProvider: ToolProvider {
             binding: binding,
             toolName: tool.descriptor.name,
             annotations: tool.descriptor.annotations,
-            arguments: MCPValue(toolCall.arguments),
+            arguments: JSONValue(toolCall.arguments),
             toolCallID: toolCall.id
         )
         return try await perform(call) { loop, send in try await loop.run(send: send) }
@@ -143,8 +164,8 @@ public actor MCPHarnessToolProvider: ToolProvider {
         var binding: MCPServerBinding
         /// The name the server knows the tool by.
         var toolName: String
-        var annotations: MCPToolAnnotations?
-        var arguments: MCPValue
+        var annotations: ToolAnnotations?
+        var arguments: JSONValue
         var toolCallID: String?
 
         var serverName: String { binding.session.serverName }
@@ -156,17 +177,32 @@ public actor MCPHarnessToolProvider: ToolProvider {
     ) async throws -> ToolResult {
         do {
             return await finish(call, try await body(loop(for: call.binding), send(for: call)))
-        } catch is MCPCallError {
+        } catch let error where error is CancellationError || error is ToolCallTimeoutError {
+            throw error
+        } catch MCPCallError.outcomeUnknown {
             await counters.recordOutcomeUnknown(server: call.serverName, resent: false)
-            return ToolResult(
-                success: false,
-                content: MCPCallResendPolicy.outcomeUnknownText,
-                metadata: .object([MCPResultProjector.originKey: .string(MCPResultProjector.originValue),
-                                   MCPResultProjector.serverKey: .string(call.serverName)]),
-                toolCallId: call.toolCallID,
-                error: MCPCallResendPolicy.outcomeUnknownText
-            )
+            return failure(call, MCPCallResendPolicy.outcomeUnknownText)
+        } catch MCPCallError.authenticationRefreshed {
+            return failure(call, Self.signInRenewedText)
+        } catch let error as MCPClient.MCPClientError {
+            return failure(call, "The MCP server \(call.serverName) can't be reached, so the call wasn't made. \(error.localizedDescription)")
+        } catch {
+            return failure(call, "The MCP server \(call.serverName) returned an error for the call: \(error.localizedDescription)")
         }
+    }
+
+    static let signInRenewedText =
+        "The MCP server refused this call because its sign-in had expired. The sign-in has been renewed, so call it again if it's still needed."
+
+    private func failure(_ call: Call, _ text: String) -> ToolResult {
+        ToolResult(
+            success: false,
+            content: text,
+            metadata: .object([MCPResultProjector.originKey: .string(MCPResultProjector.originValue),
+                               MCPResultProjector.serverKey: .string(call.serverName)]),
+            toolCallId: call.toolCallID,
+            error: text
+        )
     }
 
     private func loop(for binding: MCPServerBinding) -> MCPInputRequestLoop {
@@ -208,6 +244,8 @@ public actor MCPHarnessToolProvider: ToolProvider {
                 error: message
             )
         case .completed(let outcome, let rounds):
+            var projector = projector
+            if let spiller { projector.spiller = await spiller() }
             let projection = projector.project(
                 outcome,
                 serverName: call.serverName,
@@ -235,8 +273,8 @@ public actor MCPHarnessToolProvider: ToolProvider {
 
         var serverName: String
         var toolName: String
-        var annotations: MCPToolAnnotations?
-        var arguments: MCPValue
+        var annotations: ToolAnnotations?
+        var arguments: JSONValue
         var suspended: MCPSuspendedInput
 
         init(_ call: Call, _ suspended: MCPSuspendedInput) {
@@ -267,7 +305,7 @@ public actor MCPHarnessToolProvider: ToolProvider {
         + "Check its effect before making it again."
 
     private func park(_ call: Call, _ suspended: MCPSuspendedInput, notice: String?) -> ToolResult {
-        guard case .elicitation(let message, let schema, let url)? = suspended.pendingRequest,
+        guard let question = suspended.pendingQuestion,
               let checkpoint = ParkedCall(call, suspended).checkpoint
         else { return lostWait(toolCallID: call.toolCallID) }
         // A key wakes one wait, so every question, and every time one is asked again, gets its own.
@@ -279,12 +317,14 @@ public actor MCPHarnessToolProvider: ToolProvider {
             signalRules: [key: .approvalAuthority],
             sealed: true,
             elicitation: MCPElicitationForm.card(
-                id: key, serverName: call.serverName, message: message, requestedSchema: schema, url: url, notice: notice
+                id: key, serverName: call.serverName, message: question.message, requestedSchema: question.requestedSchema,
+                url: question.url, notice: notice
             )
         ).toolResult(toolCallId: call.toolCallID)
     }
 
     private func resume(_ toolCall: ToolCall, wake: ToolParkWake) async throws -> ToolResult {
+        await syncServers()
         guard let parked = ParkedCall(checkpoint: wake.checkpoint), let binding = bindings[parked.serverName] else {
             return lostWait(toolCallID: toolCall.id)
         }
@@ -306,17 +346,17 @@ public actor MCPHarnessToolProvider: ToolProvider {
         guard let given = ElicitationAnswer(value) else {
             return park(call, parked.suspended, notice: "The last answer couldn't be read.")
         }
-        let answer: MCPElicitationAnswer
+        let answer: MCPInputResponse
         switch given.action {
-        case .decline: answer = .decline
-        case .cancel: answer = .cancel
+        case .decline: answer = .elicitationDeclined
+        case .cancel: answer = .elicitationCancelled
         case .accept:
-            let content = given.content.map(MCPValue.init)
-            if case .elicitation(_, let schema, nil)? = parked.suspended.pendingRequest,
-               let problem = MCPElicitationForm.problem(with: content, requestedSchema: schema) {
+            let content = given.content.map(JSONValue.init)
+            if let question = parked.suspended.pendingQuestion, question.url == nil,
+               let problem = MCPElicitationForm.problem(with: content, requestedSchema: question.requestedSchema) {
                 return park(call, parked.suspended, notice: "The last answer wasn't sent: \(problem).")
             }
-            answer = .accept(content: content)
+            answer = .elicitationAccepted(content: content)
         }
         return try await perform(call) { loop, send in try await loop.resume(parked.suspended, answer: answer, send: send) }
     }
@@ -327,16 +367,48 @@ public actor MCPHarnessToolProvider: ToolProvider {
 
     // MARK: - Catalog
 
+    /// Takes up the servers there are now. One that is gone takes its tools with it.
+    private func syncServers() async {
+        let current = await servers()
+        var seen: Set<String> = []
+        serverOrder = current.map(\.session.serverName).filter { seen.insert($0).inserted }
+        bindings = Dictionary(current.map { ($0.session.serverName, $0) }, uniquingKeysWith: { first, _ in first })
+        for server in serverOrder where catalogs[server] == nil { catalogs[server] = MCPCatalogFreshness() }
+        for server in catalogs.keys where !seen.contains(server) { catalogs[server] = nil }
+        tools = tools.filter { seen.contains($0.value.serverName) }
+    }
+
+    /// Reads the lists that are due, all at once, so that a slow server holds the others up as little as possible.
     private func refreshCatalogs() async {
-        for server in serverOrder {
-            guard let binding = bindings[server], let freshness = catalogs[server] else { continue }
-            guard await freshness.needsRefetch(principal: principal) else { continue }
-            guard let catalog = try? await MCPToolCatalog.fetch(from: binding.session) else { continue }
-            let outcome = await freshness.store(catalog, principal: principal)
-            await counters.recordRefetch(server: server, ttlMs: outcome.ttlMs, offeredChanged: outcome.offeredChanged)
-            guard outcome.offeredChanged || !tools.values.contains(where: { $0.serverName == server }) else { continue }
-            await register(catalog.tools, server: server)
+        await syncServers()
+        let running = serverOrder.map { server in
+            if let refresh = refreshes[server] { return refresh }
+            let refresh = Task {
+                await refreshCatalog(of: server)
+                refreshes[server] = nil
+            }
+            refreshes[server] = refresh
+            return refresh
         }
+        for refresh in running { await refresh.value }
+    }
+
+    private func refreshCatalog(of server: String) async {
+        guard let binding = bindings[server], let freshness = catalogs[server],
+              await freshness.needsRefetch(principal: principal)
+        else { return }
+        let changes = await freshness.changes
+        guard let catalog = try? await MCPToolCatalog.fetch(from: binding.session) else {
+            await freshness.recordFailure()
+            return
+        }
+        let outcome = await freshness.store(catalog, principal: principal, asOf: changes)
+        await counters.recordRefetch(server: server, ttlMs: outcome.ttlMs, offeredChanged: outcome.offeredChanged)
+        // The server may have left while its list was read.
+        guard bindings[server] != nil,
+              outcome.offeredChanged || !tools.values.contains(where: { $0.serverName == server })
+        else { return }
+        await register(catalog.tools, server: server)
     }
 
     private func register(_ descriptors: [MCPToolDescriptor], server: String) async {
@@ -361,7 +433,7 @@ public actor MCPHarnessToolProvider: ToolProvider {
         }
     }
 
-    static func parameters(from schema: MCPValue) -> [ToolDefinition.Parameter] {
+    static func parameters(from schema: JSONValue) -> [ToolDefinition.Parameter] {
         guard case .object(let properties)? = schema["properties"] else { return [] }
         var required: Set<String> = []
         if case .array(let names)? = schema["required"] {

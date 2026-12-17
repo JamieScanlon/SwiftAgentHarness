@@ -324,7 +324,7 @@ public actor OrchestratorRuntimeService {
         if let existingOrchestrator {
             await existingOrchestrator.shutdown()
         } else {
-            await installedStartup.mcpManagerForOrchestration()?.shutdown()
+            await installedStartup.mcpConnectionsForOrchestration()?.shutdown()
             await installedStartup.a2aManagerForOrchestration()?.shutdown()
             await installedStartup.acpManagerForOrchestration()?.shutdown()
         }
@@ -1132,6 +1132,18 @@ public actor OrchestratorRuntimeService {
                 ))
             }
         }
+        if let mcpConnections = await installedStartup.mcpConnectionsForOrchestration() {
+            let persistence = deps.persistenceDomain
+            providers.append(await mcpConnections.toolProvider(
+                principal: activeConversation?.ownerAccountID?.uuidString,
+                spiller: {
+                    guard let conversationID = ConversationScope.current?.selfID,
+                          let directory = await persistence.harnessSessionPersistence.toolResultSpillDirectory(conversationID: conversationID)
+                    else { return nil }
+                    return MCPDirectorySpiller(directory: directory)
+                }
+            ))
+        }
         let runtimePipeline = await installedSessionCollaborator.runtimeToolResultMiddlewarePipeline()
         providers = providers.map { provider in
             TransformingToolProvider(
@@ -1547,7 +1559,7 @@ public actor OrchestratorRuntimeService {
             onCompleteResponse: contextSnapshotSink
         )
         let llm = QueuedLLM(baseLLM: StatefulLLM(baseLLM: trackedLLM))
-        let mcpManager = await installedStartup.mcpManagerForOrchestration()
+        let mcpManager = await installedStartup.mcpConnectionsForOrchestration()?.manager
         let a2aManager = await installedStartup.a2aManagerForOrchestration()
         let acpManager = await installedStartup.acpManagerForOrchestration()
         let toolManager = await buildToolManager(
@@ -1577,7 +1589,8 @@ public actor OrchestratorRuntimeService {
             ),
             dispatchPlannerMode: orchestratorDispatchPlannerMode(deps.toolPolicy.dispatchPlannerMode),
             preDispatchPolicyEvaluator: preDispatchEvaluator,
-            pendingToolTimeout: deps.toolPolicy.pendingToolTimeoutSeconds
+            pendingToolTimeout: deps.toolPolicy.pendingToolTimeoutSeconds,
+            mcpToolDispatch: .host
         )
         let orchestrator = SwiftAgentKitOrchestrator(
             llm: llm,
