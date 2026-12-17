@@ -187,7 +187,7 @@ Environment-kind values: `"local"`, `"docker"`, `"ssh"`, `"mcp"`, `"a2a"`, `"unk
 | `toolCallTimeoutSeconds` | Double | `300` | Wall-clock bound per tool dispatch (MCP and local). `<= 0` → `300`. Tools tagged `bounds-own-run-time`, such as local-agent delegates, use their own budget instead. |
 | `toolCallWatchdogIntervalSeconds` | Double | `20` | In-flight tool watchdog heartbeat interval. `<= 0` → `20`. |
 | `onToolTimeout` | String | `"continue"` | `"continue"` appends an error tool result and keeps the loop; `"failRun"` ends the turn after the failed tool lifecycle event. |
-| `mcpReconnectOnToolTimeout` | Bool | `false` | When true, attempt a single MCP client reconnect via Kit `MCPManager.reconnectClient(named:)` after a tool timeout (does not retry the hung call). |
+| `mcpReconnectOnToolTimeout` | Bool | `false` | When true, attempt a single MCP client reconnect via Kit `MCPManager.reconnectClient(named:)` right after a tool timeout (does not retry the hung call). When false, the server is connected again by the next call to one of its tools. |
 
 ## `subAgentHostingPolicy`
 

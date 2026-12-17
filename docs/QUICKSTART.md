@@ -143,7 +143,7 @@ await session.shutdown()
 ## Next steps
 
 - **Tools and approvals** — tool policy is loaded from config (`ToolPolicyConfiguration`); exec approvals surface over `/exec-approvals` and `/approvals` routes.
-- **MCP** — connect the servers of an MCP configuration file and attach them: `let servers = MCPServerConnections()`, `try await servers.connect(configFileURL: url)`, `await api.setMCPServerConnections(servers)`. Tools are named `mcp__<server>__<tool>`; permission rules and mode tool lists use those names. A host that makes its own `MCPManager` passes it to `api.setMCPManager(...)`; its servers can ask people for input only if the host declares that on its clients before connecting them.
+- **MCP** — connect the servers of an MCP configuration file and attach them: `let servers = MCPServerConnections()`, `try await servers.connect(configFileURL: url)`, `await api.setMCPServerConnections(servers)`. Tools are named `mcp__<server>__<tool>`; permission rules and mode tool lists use those names. A server whose connection is lost is connected again when one of its tools is called, which restarts a local server that has exited. A host that makes its own `MCPManager` passes it to `api.setMCPManager(...)`; its servers can ask people for input only if the host declares that on its clients before connecting them.
 - **A2A / ACP** — attach managers from SwiftAgentKit via `session.setA2AManager(...)` / `setACPManager(...)`.
 - **Triggers** — cron, webhook, and channel activation via `TriggersRuntimeWiring`.
 - **Design rationale** — every layer used above maps to a topic page in the [Agent Harness Best-Practice Template](../harness-template/README.md) included in this repo.

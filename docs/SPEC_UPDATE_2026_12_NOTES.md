@@ -77,6 +77,15 @@ change was verified and what is still open there.
   capability isn't declared to it. One that asks anyway is refused, and its call goes on.
 - **A reopened subscription reads the tool list again.** A change announced while the subscription was down never
   arrives, so the harness doesn't wait for the next `ttlMs` to find it.
+- **Lost servers are connected again when they are needed.** The spec asks only that a reconnect never repeats a call.
+  - A call to a server whose connection is gone connects it first, so nothing is sent twice. Its known tools stay
+    declared meanwhile.
+  - A server that couldn't be reached at startup has no tools to call. It is tried again in the background when the
+    tool list is read, which doesn't wait for it.
+  - A legacy server that forgot the session, as after a restart, refuses the call and a plain read after it. It is
+    connected again, and the model is told to call again if it still needs to.
+  - Failed attempts are spaced out, from one second up to a minute. A server that needs a person to sign in is left
+    alone until somebody connects it.
 - **A read-only claim needs trust.** Being read-only can skip an approval, so a tool's own `readOnlyHint` counts only
   on a server whose annotations the operator trusts (`MCPCallResendPolicy.trustsAnnotations`).
 - **Tool names are always prefixed.** Every MCP tool is registered as `mcp__<server>__<tool>`, at most 64 characters.
@@ -95,10 +104,11 @@ change was verified and what is still open there.
 
 ### Gaps
 
-- **No reconnect on its own.** A server that closes its connection, or was down at startup, stays unreachable until
-  something reconnects it. Its known tools stay declared, and a call says that it wasn't made. The harness tries once,
-  after a tool timeout, with `mcpReconnectOnToolTimeout`. A host can call `MCPManager.reconnectClient(named:)` as
-  often as it takes.
+- **A sign-in can still open on a reconnect** when the host passes its own `MCPOAuthHandler` or its own `MCPManager`:
+  SwiftAgentKit runs the sign-in inside the reconnect. A host's handler can check
+  `MCPServerConnections.isReconnectingOnItsOwn` first. Without a handler, no browser opens.
+- **A change during a reopening can be missed.** SwiftAgentKit reports a reopened subscription when it asks for it, not
+  when the server confirms it. A change between the two shows up after `ttlMs`.
 - **Resources can't be read by the model.** No harness tool reads MCP resources, so a resource link in a result names
   no tool that could open it.
 - **A host's own manager can't ask people** unless the host declared elicitation on its clients before connecting

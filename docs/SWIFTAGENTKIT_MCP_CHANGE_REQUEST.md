@@ -2,7 +2,7 @@
 
 **Date Created:** 2026-12-12
 **Date Updated:** 2026-12-17
-**Classification:** Temporary (change request; everything asked for is delivered)
+**Classification:** Temporary (change request, until the open follow-ups are closed)
 
 **From:** SwiftAgentHarness
 **For:** the SwiftAgentKit maintainers (`SwiftAgentKitMCP`, `SwiftAgentKitOrchestrator`)
@@ -36,10 +36,21 @@ All four were verified live.
 
 | Follow-up | In SwiftAgentKit | In the harness |
 |---|---|---|
-| A failed reconnect lost the server | `reconnectClient(named:)` works for every configured server, also one that never connected; reconnects at the same time share one attempt | nothing to change; the test that recorded the bug now checks the recovery |
+| A failed reconnect lost the server | `reconnectClient(named:)` works for every configured server, also one that never connected; reconnects at the same time share one attempt | lost servers are connected again when they are needed |
 | `listTools(cursor:)` had no time limit | `timeout`, by default the `connectionTimeout`; `MCPRequestTimeoutError`; the connection stays open | its own limit is gone |
 | Input kinds were the same for both eras | `MCPInputRequestHandler(legacyKinds:modernKinds:respond:)` | declares elicitation for the modern era only, and no longer connects a server twice to do so |
 | Reopened subscriptions were silent | `onSubscriptionReopen(_:)` | counted in `MCPServerCounters`, and the tool list is read again |
+
+### Follow-ups, open
+
+1. **A forgotten session goes unnoticed.** When a legacy HTTP server restarts, it answers `404` to the old session. The
+   client stays `connected`, and every later call fails. When the `404` has a JSON-RPC body, its status is lost too:
+   the error is a plain "Session not found". MCP asks the client to start a new session. Ending the connection, with an
+   error that says so, would be enough. The harness finds out with an extra `tools/list` after a refused call.
+2. **The default sign-in handler contradicts its documentation.** `MCPManager.init` says that without an `oauthHandler`
+   no browser is opened. `createClients` and `reconnectClient(named:)` both create a default `MCPOAuthHandler`, which
+   opens one and waits up to five minutes. A way to reconnect without a sign-in would help: the harness passes its own
+   handler that refuses.
 
 ## Why
 
