@@ -1,5 +1,9 @@
 # Context Engine
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 This folder hosts the **model-facing context assembly** pipeline: turning the append-only transcript plus persisted checkpoints into the message array fed to the orchestrator / LLM. It aligns with the harness **Context Engine** concept (`project(rawEvents, derivedEvents, config)`): The harness keeps **`ModelConversation.messages`** as **raw** history and persists checkpoint artifacts on the derived journal in the conversation event log (see package `Documentation/CONVERSATION_EVENT_LOG.md`). Cross-link: **`Documentation/PROJECTION.md`** (harness **read** / UI **project** vs orchestrator assembly).
 
 ## Two projections (do not conflate)
@@ -94,6 +98,12 @@ Split, checkpoint validity, and coverage all operate on the same filtered transc
 The harness’s **pruned** compaction checkpoints preserve `toolCalls` and `toolCallId` on `ContextCompactionMessageDTO` so rehydrated messages stay valid for the agent loop (see `ContextCompactionMessageDTO.prunedDTO` in [`Compaction/ContextCompactionCheckpoint.swift`](Compaction/ContextCompactionCheckpoint.swift)). **Summarized** checkpoints intentionally strip tool metadata where the synthesized text replaces raw tool traces.
 
 Cross-link: [`ToolSystem/README.md`](../ToolSystem/README.md) (tool-result transform pipeline that feeds trim checkpoints). Unit coverage: `ContextCompactionCheckpointTests` (`prunedDTO factory preserves toolCalls…`).
+
+## Committed compactions and stored notes
+
+The last committed compaction is replayed on every later assembly (`committedCompactionView` in [`DefaultContextEngine.swift`](DefaultContextEngine.swift)), so each request extends the compacted one instead of going back to the whole history. Committing one is a rebuild point: the system prompt is rendered again and pinned with that request.
+
+Turn carriers, in-history updates and the prompt-series pin are stored in the transcript as rendered. Carriers and updates keep their place among the messages on replay; those belonging to a compacted turn are dropped with it. The pin holds the system prompt, tool definitions and pinned settings, and is stripped before dispatch. Pins and updates are stored only when the request that first carries them is sent, so an assembly made to preview or count tokens stores nothing.
 
 ## Harness-injected messages (compaction coverage)
 

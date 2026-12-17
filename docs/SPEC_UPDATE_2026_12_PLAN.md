@@ -1,6 +1,11 @@
 # December 2026 spec update: implementation plan
 
-This plan scopes the work for the harness-template changes in commit `fb4ca74` ("spec updates"). It covers four
+**Date Created:** 2026-12-12
+**Date Updated:** 2026-12-17
+**Classification:** Temporary (implementation plan)
+
+This plan scopes the work for the harness-template changes in commit `fb4ca74` ("spec updates"). The follow-up spec
+revision of 2026-12-17 changed some of the details below; where they differ, the spec and the notes are right. It covers four
 areas. Each lands as its own series of tested commits. Departures, gaps and spec questions go in
 `SPEC_UPDATE_2026_12_NOTES.md` as each area lands.
 

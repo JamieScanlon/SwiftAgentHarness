@@ -1,5 +1,9 @@
 # TUI — the terminal surface
 
+**Date Created:** 2026-07-26
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 The terminal is the surface with **the most control and the least portability**. It owns a
 raw character grid, so it repaints freely and sits at the top of the
 [streaming ladder](../Streaming/) — it token-streams where a channel can only block-stream.

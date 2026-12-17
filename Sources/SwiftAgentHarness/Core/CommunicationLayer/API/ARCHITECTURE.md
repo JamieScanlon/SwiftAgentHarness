@@ -1,5 +1,9 @@
 # Client–server API wire contract
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 This document describes the **public wire contract** between a harness client and server: REST under `/api`, WebSocket on `/ws`, plus a few non-API routes. It is the narrative reference for client authors; pair it with [OpenAPI 3.1](../../../../../../openapi/openapi.yaml) and [ROUTE_INVENTORY.md](../../../../../../openapi/ROUTE_INVENTORY.md) for the complete route matrix and request/response schemas.
 
 **Source of truth:** `APILayer.swift`, `APILayerRESTModules.swift`, `APILayerWebSocketModules.swift`, `APILayerTransportSupport.swift`, and request DTOs under [`Models/`](../../../../Models/). Shared wire payload types (for example `ModelInfo`, `ConversationServerMetadata`) live in the shared wire-types module consumed by client and server. Trigger message format and request shaping are documented in [`harness/Surfaces/Triggers/README.md`](../../../Surfaces/Triggers/README.md).

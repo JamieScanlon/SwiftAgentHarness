@@ -1,5 +1,9 @@
 # Decision Models
 
+**Date Created:** 2026-10-22
+**Date Updated:** 2026-12-17
+**Classification:** Permanent
+
 How SwiftAgentHarness uses decision models ("deciders"), how to set them up, and how to turn on each use case.
 
 A **decider** answers closed questions about a piece of state: yes or no, which of these options, what level on a scale, where in this image. For each question it returns a **calibrated probability distribution**: among answers it gives at p = 0.9, about 90% are right. It doesn't generate text. A typical call takes about 100 ms and is billed on input tokens only. That makes a decider a cheap, inspectable way to automate small judgments that would otherwise need a human, a hard-coded rule, or a full chat-model call that returns an answer with no usable confidence.

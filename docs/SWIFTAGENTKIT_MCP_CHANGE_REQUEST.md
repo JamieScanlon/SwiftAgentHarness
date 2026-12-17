@@ -1,5 +1,9 @@
 # SwiftAgentKit change request: an MCP client for both protocol eras
 
+**Date Created:** 2026-12-12
+**Date Updated:** 2026-12-17
+**Classification:** Temporary (change request, until the release ships)
+
 **From:** SwiftAgentHarness
 **For:** the SwiftAgentKit maintainers (`SwiftAgentKitMCP`, `SwiftAgentKitOrchestrator`)
 **Against:** SwiftAgentKit 0.26.0 (`6a5c5b6`), swift-sdk (`MCP`) 0.12.1
@@ -63,10 +67,12 @@ Implement the table from the spec's "Detecting the era":
 
 | Transport | First attempt | Modern if | Legacy if |
 |---|---|---|---|
-| Streamable HTTP | a modern request (`server/discover`) | success, or a modern error `-32020`, `-32021`, `-32022` | a `4xx` whose body is not a modern error, then `initialize` |
+| Streamable HTTP | a modern request (`server/discover`) | success, or a modern error `-32020`, `-32021`, `-32022` | a `400` whose body is not a modern error, then `initialize` |
 | stdio | `initialize` | `initialize` rejected (a modern-only code settles it), or answered with a modern version, then confirmed by `server/discover` on the same process | `initialize` answered with a legacy version |
 | pinned | the pinned era only, no fallback | | |
 
+- Report the HTTP status of a failed handshake. Over HTTP only a `400` is evidence of a legacy server: `401` and `403`
+  start authorization, and `404`, `405`, `429` and `5xx` are connection errors that record no era.
 - `-32022` (`UnsupportedProtocolVersionError`) carries the server's versions. Retry with a mutually supported
   version, or fail naming both sides' versions. Never fall back to legacy on it.
 - A stdio server that exits, or refuses `server/discover`, after rejecting `initialize`: restart it once as a
@@ -143,11 +149,13 @@ extension MCPClient {
 ### R6. Server input requests
 
 - **Legacy:** let the caller install handlers for `elicitation/create`, `roots/list` and `sampling/createMessage`
-  (`MCPClient.setInputRequestHandler(_:)`). With no handler installed, keep today's behaviour (method not found).
+  (`MCPClient.setInputRequestHandler(_:)`). A handler may take as long as the
+  call itself, and the call's cancellation must cancel it. With no handler installed, keep today's behaviour (method not found).
   Declare only the client capabilities whose handler is installed.
 - **Modern:** return `input_required` results raw through R4. The harness runs the bounded loop: it answers roots
-  from workspace configuration, sends elicitation to a person, refuses sampling, and re-sends with
-  `inputResponses` and the echoed `requestState`.
+  from workspace configuration, parks the call while a person answers an elicitation, refuses sampling, and re-sends
+  with `inputResponses` and the echoed `requestState`. The re-send can come hours later and from a new process, so
+  `callToolRaw` must not need any state from the first call beyond its parameters.
 - Expose a `resultType` the client didn't negotiate as-is, so the harness can fail the call naming the type.
 
 ### R7. Catalog freshness
