@@ -512,6 +512,8 @@ public actor ComputerUseSession {
         do { value = try await source.resolve(name) } catch { return .refused("The secret store couldn't supply \(name).") }
         var writes: [FillWrite] = []
         var values: [String: String] = [:]
+        let structured = kind == .card || kind == .address
+        var plain = false
         switch kind {
         case .login:
             values["secret"] = value.utf8String ?? ""
@@ -529,11 +531,17 @@ public actor ComputerUseSession {
             guard let text = values[step.key], !text.isEmpty else { continue }
             // Login identifiers aren't secret; every other value is kept out of helper models and captures.
             if step.key != "identifier" && step.key != "totp" {
-                secrets.insert(text)
-                if kind == .card || kind == .address { await source.register(SecretBytes(text), name) }
+                secrets.formUnion(SecretRedactionRegistry.forms(of: text))
+                if structured { await source.register(SecretBytes(text), name) }
             }
-            let mask = !step.field.isSecure && (kind == .card || kind == .address)
-            writes.append(FillWrite(fieldID: step.field.id, value: SecretBytes(text), mask: mask))
+            if structured, !step.field.isSecure { plain = true }
+            writes.append(FillWrite(
+                fieldID: step.field.id,
+                value: SecretBytes(text),
+                mask: structured,
+                purpose: structured ? step.key : kind == .totp ? "one-time-code" : nil,
+                mayType: step.key == "identifier"
+            ))
         }
         guard !writes.isEmpty else { return .refused("\(name) has no values for the fields on this page.") }
 
@@ -541,7 +549,6 @@ public actor ComputerUseSession {
         do { outcome = try await filling.fill(lease, writes: writes, expectedOrigin: origin) } catch { return .refused("The fill didn't complete: the target failed.") }
         switch outcome {
         case .kept:
-            let plain = writes.contains(where: \.mask)
             return .filled(CredentialFillResult(
                 filled: writes.count,
                 identifierFilled: identifierFilled && writes.count > 1,

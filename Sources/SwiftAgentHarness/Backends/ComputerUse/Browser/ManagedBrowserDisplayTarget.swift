@@ -107,6 +107,10 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
     private var downloadsByGUID: [String: Download] = [:]
     /// Downloads a tab of the lease's started; in the user's profile the others are the user's.
     private var agentDownloads: Set<String> = []
+    /// Tabs, by session, where a masked fill may still be on the page.
+    private var maskedTabs: Set<String> = []
+    private var pendingMaskedFrame: (frame: DisplayLiveViewFrame, feed: UUID, tab: String)?
+    private var maskedFramePublisher: Task<Void, Never>?
 
     struct Page {
         var session: ManagedBrowserSession
@@ -288,6 +292,8 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
         page = nil
         otherTabs = []
         dialogs = [:]
+        maskedTabs = []
+        pendingMaskedFrame = nil
         takeoverActive = false
         casting = false
         if let liveFeed { await liveViewServer?.close(liveFeed) }
@@ -521,7 +527,12 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
             let metadata = event.params[wire: "metadata"]
             let width = metadata?[wire: "deviceWidth"]?.wireNumber.map { Int($0.rounded()) } ?? configuration.viewport.width
             let height = metadata?[wire: "deviceHeight"]?.wireNumber.map { Int($0.rounded()) } ?? configuration.viewport.height
-            await liveViewServer?.publish(DisplayLiveViewFrame(jpeg: jpeg, width: width, height: height), to: liveFeed)
+            let live = DisplayLiveViewFrame(jpeg: jpeg, width: width, height: height)
+            if maskedTabs.contains(page.sessionID) {
+                publishMasked(live, to: liveFeed, tab: page.sessionID)
+            } else {
+                await liveViewServer?.publish(live, to: liveFeed)
+            }
         default:
             break
         }
@@ -634,6 +645,7 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
         if request.modes.contains(.pixels) {
             let isZoom = if case .region = request.scope { true } else { false }
             let scale = Self.scale(for: captured, limit: request.maxImage, zoom: isZoom)
+            var exposed = try await exposedFills()
             let shot = try await page.session.connection.send("Page.captureScreenshot", [
                 "format": .string("png"),
                 "captureBeyondViewport": .boolean(false),
@@ -645,8 +657,13 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
                     "scale": .double(scale),
                 ]),
             ], session: page.sessionID)
-            guard let encoded = shot[wire: "data"]?.wireString, let data = Data(base64Encoded: encoded) else {
+            guard let encoded = shot[wire: "data"]?.wireString, let raw = Data(base64Encoded: encoded) else {
                 throw DisplayTargetError.driverFailure("the screenshot was empty")
+            }
+            // Read again: a field the page uncovered or moved during the capture is covered where it was and is.
+            exposed += try await exposedFills()
+            guard let data = CaptureMask.cover(exposed, of: captured, in: raw) else {
+                throw DisplayTargetError.driverFailure("filled values couldn't be masked in the screenshot")
             }
             let size = Self.pngSize(data) ?? ImagePixelSize(
                 width: Int((captured.width * scale).rounded()),
@@ -1389,7 +1406,8 @@ public actor ManagedBrowserDisplayTarget: DisplayTarget {
 // MARK: - Credential fills
 
 extension ManagedBrowserDisplayTarget: CredentialFillingTarget {
-    /// Filled plain fields render as discs inside the page, so screenshots, the live view and recordings all hide them.
+    /// Filled plain fields render as discs inside the page. Where the page undoes that, or a control can't be
+    /// obscured, every capture covers the field's bounds.
     public var fillMasking: FillMasking { .masksFields }
 
     public func fillOrigin(_ lease: Lease) async throws -> FillOrigin? {
@@ -1408,111 +1426,49 @@ extension ManagedBrowserDisplayTarget: CredentialFillingTarget {
     public func fill(_ lease: Lease, writes: [FillWrite], expectedOrigin: FillOrigin) async throws -> FillWriteOutcome {
         try await requireLease(lease)
         guard case .web(let origin) = expectedOrigin else { return .originChanged }
+        if writes.contains(where: \.mask) { maskedTabs.insert(page?.sessionID ?? "") }
         let written: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.write(writes, origin: origin))
         guard written.outcome == "written" else { return FillWriteOutcome(rawValue: written.outcome) ?? .fieldMissing }
         try await Task.sleep(for: .milliseconds(300))
-        let confirmed: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.confirm(origin: origin))
+        var confirmed: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.confirm(origin: origin))
+        // Some frameworks keep only trusted input. A value that isn't secret may be typed instead.
+        if confirmed.outcome == "reverted", let failed = confirmed.failed, !failed.isEmpty {
+            let retries = writes.filter { failed.contains($0.fieldID) }
+            guard retries.allSatisfy(\.mayType) else { return .reverted }
+            for write in retries {
+                let focused: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.focus(write.fieldID, origin: origin))
+                guard focused.outcome == "focused" else { return FillWriteOutcome(rawValue: focused.outcome) ?? .fieldMissing }
+                try await send("Input.insertText", ["text": .string(write.value.utf8String ?? "")])
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            confirmed = try await evaluate(ManagedBrowserFillScript.confirm(origin: origin))
+        }
         return FillWriteOutcome(rawValue: confirmed.outcome) ?? .reverted
     }
-}
 
-/// Page scripts for fills, run in the harness's isolated world so the page's own scripts can't see them.
-enum ManagedBrowserFillScript {
-    struct Field: Decodable {
-        var id: String
-        var purpose: String?
-        var inputType: String?
-        var isSecure: Bool
-        var label: String?
+    /// Where filled values would show in a capture because the page isn't obscuring them. Forgets the tab once no
+    /// field holds a masked value.
+    private func exposedFills() async throws -> [DisplayRect] {
+        guard let tab = page?.sessionID, maskedTabs.contains(tab) else { return [] }
+        let found: ManagedBrowserFillScript.Exposure = try await evaluate(ManagedBrowserFillScript.exposures)
+        if found.masks == 0 { maskedTabs.remove(tab) }
+        return found.rects.filter { $0.count == 4 }.map { DisplayRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
     }
 
-    struct Outcome: Decodable {
-        var outcome: String
-    }
-
-    static let origin = "JSON.stringify(location.origin)"
-
-    static let fields = """
-    JSON.stringify((() => {
-      const st = window.__sahFill || (window.__sahFill = { next: 1, map: new Map(), expected: new Map() });
-      st.map.clear();
-      const skip = ['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset', 'range', 'color'];
-      const out = [];
-      for (const el of document.querySelectorAll('input, textarea, select')) {
-        const r = el.getBoundingClientRect();
-        const cs = getComputedStyle(el);
-        if (r.width < 1 || r.height < 1 || cs.visibility === 'hidden' || cs.display === 'none' || el.disabled || el.readOnly) continue;
-        const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName.toLowerCase())).toLowerCase();
-        if (skip.includes(type)) continue;
-        const id = 'f' + (st.next++);
-        st.map.set(id, el);
-        const tokens = (el.getAttribute('autocomplete') || '').toLowerCase().trim().split(/\\s+/).filter(Boolean);
-        const labels = el.labels ? Array.from(el.labels).map(l => l.innerText).join(' ') : '';
-        const label = (labels || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '').trim().slice(0, 120);
-        out.push({ id, purpose: tokens.length ? tokens[tokens.length - 1] : null, inputType: type, isSecure: type === 'password', label: label || null });
-      }
-      return out;
-    })())
-    """
-
-    /// Re-asserts the origin, then writes each value through the native setter and fires input and change events.
-    static func write(_ writes: [FillWrite], origin: String) -> String {
-        let payload = writes.map { write -> [String: Any] in
-            ["id": write.fieldID, "value": write.value.utf8String ?? "", "mask": write.mask]
-        }
-        let json = (try? JSONSerialization.data(withJSONObject: payload)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
-        let expected = (try? JSONSerialization.data(withJSONObject: [origin])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
-        return """
-        JSON.stringify((() => {
-          const st = window.__sahFill;
-          if (!st) return { outcome: 'fieldMissing' };
-          if (location.origin !== \(expected)[0]) return { outcome: 'originChanged' };
-          const writes = \(json);
-          for (const w of writes) {
-            const el = st.map.get(w.id);
-            if (!el || !el.isConnected) return { outcome: 'fieldMissing' };
-          }
-          st.expected.clear();
-          for (const w of writes) {
-            const el = st.map.get(w.id);
-            el.focus();
-            const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : (el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype);
-            Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, w.value);
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            st.expected.set(w.id, w.value);
-            if (w.mask) {
-              el.style.setProperty('-webkit-text-security', 'disc', 'important');
-              const filled = w.value;
-              const unmask = () => {
-                if (el.value !== filled) {
-                  el.style.removeProperty('-webkit-text-security');
-                  el.removeEventListener('input', unmask);
-                }
-              };
-              el.addEventListener('input', unmask);
+    /// Publishes a live frame from a tab with masked fills. The check runs outside the event loop, because a dialog
+    /// would hold its reply until the loop handles the dialog; only the newest waiting frame is kept.
+    private func publishMasked(_ frame: DisplayLiveViewFrame, to feed: UUID, tab: String) {
+        pendingMaskedFrame = (frame, feed, tab)
+        guard maskedFramePublisher == nil else { return }
+        maskedFramePublisher = Task {
+            while let (frame, feed, tab) = pendingMaskedFrame {
+                pendingMaskedFrame = nil
+                guard page?.sessionID == tab, let rects = try? await exposedFills(), page?.sessionID == tab else { continue }
+                let size = DisplayRect(x: 0, y: 0, width: Double(frame.width), height: Double(frame.height))
+                guard let jpeg = CaptureMask.cover(rects, of: size, in: frame.jpeg) else { continue }
+                await liveViewServer?.publish(DisplayLiveViewFrame(jpeg: jpeg, width: frame.width, height: frame.height), to: feed)
             }
-          }
-          return { outcome: 'written' };
-        })())
-        """
-    }
-
-    /// The page still holds every value, on the same origin.
-    static func confirm(origin: String) -> String {
-        let expected = (try? JSONSerialization.data(withJSONObject: [origin])).map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
-        return """
-        JSON.stringify((() => {
-          const st = window.__sahFill;
-          if (!st) return { outcome: 'originChanged' };
-          if (location.origin !== \(expected)[0]) return { outcome: 'originChanged' };
-          for (const [id, value] of st.expected) {
-            const el = st.map.get(id);
-            if (!el || !el.isConnected || el.value !== value) { st.expected.clear(); return { outcome: 'reverted' }; }
-          }
-          st.expected.clear();
-          return { outcome: 'kept' };
-        })())
-        """
+            maskedFramePublisher = nil
+        }
     }
 }

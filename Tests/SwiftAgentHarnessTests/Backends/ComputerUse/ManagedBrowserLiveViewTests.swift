@@ -67,6 +67,38 @@ struct ManagedBrowserLiveViewTests {
         await target.release(lease, reason: .completed)
     }
 
+    @Test("After a masked fill, live frames cover the fields the page shows, until no field holds the value")
+    func masksFrames() async throws {
+        let server = DisplayLiveViewServer()
+        defer { Task { await server.stop() } }
+        let (browser, target, lease) = try await Self.leased(liveView: server)
+        let viewer = try Viewer(try #require(try await target.liveView(lease)))
+        #expect(try await viewer.status().label == "Managed browser")
+        let filled = try await target.fill(
+            lease,
+            writes: [FillWrite(fieldID: "f1", value: SecretBytes("4242424242424242"), mask: true, purpose: "cc-number")],
+            expectedOrigin: .web("https://shop.example.com")
+        )
+        #expect(filled == .kept)
+
+        let white = try CredentialFillMaskTests.whitePNG(1280, 800)
+        await browser.setExposures(#"{"masks":1,"rects":[[100,100,200,40]]}"#)
+        await browser.emit(Self.frameEvent(white, ack: 1))
+        let covered = try await viewer.frame().jpeg
+        #expect(try CredentialFillMaskTests.red(covered, 200, 120) == 0)
+        #expect(try CredentialFillMaskTests.red(covered, 200, 300) == 255)
+
+        // A frame whose fields can't be checked is never sent; the next one that can be is.
+        await browser.setExposures("not json")
+        await browser.emit(Self.frameEvent(white, ack: 2))
+        #expect(await Self.eventually { await browser.params(of: "Page.screencastFrameAck").count == 2 })
+        try await Task.sleep(for: .milliseconds(50))
+        await browser.setExposures(#"{"masks":0,"rects":[]}"#)
+        await browser.emit(Self.frameEvent(DisplayLiveViewServerTests.jpeg, ack: 3))
+        #expect(try await viewer.frame().jpeg == DisplayLiveViewServerTests.jpeg)
+        await target.release(lease, reason: .completed)
+    }
+
     @Test("A viewer's input reaches the page only during takeover")
     func takeoverInput() async throws {
         let server = DisplayLiveViewServer()

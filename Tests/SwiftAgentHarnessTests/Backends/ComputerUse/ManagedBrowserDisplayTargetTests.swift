@@ -24,6 +24,8 @@ struct ManagedBrowserDisplayTargetTests {
         var scriptReply = #"{"ok":true,"json":"null"}"#
         /// A click opens this confirm dialog, and the release isn't answered until the dialog is, as in Chromium.
         var confirmOnClick: String?
+        /// What the page answers when asked which filled fields it shows.
+        var exposures = #"{"masks":0,"rects":[]}"#
         private var blockedOnDialog: [CheckedContinuation<Void, Never>] = []
         private(set) var calls: [(method: String, params: JSON)] = []
         private(set) var shutdowns = 0
@@ -38,6 +40,7 @@ struct ManagedBrowserDisplayTargetTests {
         func setScroll(_ x: Double, _ y: Double) { scroll = (x, y) }
         func setSubmit(_ id: String?) { submit = id }
         func setRedirect(_ from: String, to: String) { redirects[from] = to }
+        func setExposures(_ reply: String) { exposures = reply }
         func loseContext() { lostContexts += 1 }
         func setMutatesOnInput() { mutatesOnInput = true }
         func setScriptReply(_ reply: String) { scriptReply = reply }
@@ -118,6 +121,9 @@ struct ManagedBrowserDisplayTargetTests {
 
         private func evaluate(_ expression: String) throws -> String {
             func called(_ function: String) -> Bool { expression.contains("})()).\(function)(") }
+            if expression == ManagedBrowserFillScript.exposures { return exposures }
+            if expression.contains("const writes = ") { return #"{"outcome":"written"}"# }
+            if expression.contains("const failed = ") { return #"{"outcome":"kept"}"# }
             var page = ManagedBrowserPageSnapshot(
                 url: url, title: "Fixture", scrollX: scroll.x, scrollY: scroll.y, viewportWidth: 1280, viewportHeight: 800,
                 mutations: mutations, readyState: "complete", doc: doc

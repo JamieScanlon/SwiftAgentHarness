@@ -12,8 +12,9 @@ actor SecretRedactionRegistry {
 
     private var values: [SecretOwnerScope: [Value]] = [:]
     private let capacityPerOwner: Int
-    /// Values shorter than this aren't scrubbed: they would erase ordinary text.
-    static let minimumScrubLength = 4
+    /// Values shorter than this aren't scrubbed: a postal code, an expiry date or a one-time code would erase
+    /// unrelated text for the rest of the run.
+    static let minimumScrubLength = 8
     static let placeholderMarker = "[secret placeholder]"
 
     init(capacityPerOwner: Int = 512) {
@@ -22,16 +23,37 @@ actor SecretRedactionRegistry {
 
     func register(_ value: SecretBytes, name: String, owner: SecretOwnerScope) {
         guard let text = value.utf8String else { return }
-        var forms = [text, text.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")]
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        forms.append(trimmed)
         var list = values[owner] ?? []
-        for form in Set(forms) where form.utf8.count >= Self.minimumScrubLength {
+        for form in Self.forms(of: text) {
             list.removeAll { $0.bytes == form }
             list.append(Value(bytes: form, name: name))
         }
         if list.count > capacityPerOwner { list.removeFirst(list.count - capacityPerOwner) }
         values[owner] = list
+    }
+
+    /// The value and what a consumer normalizes it to, without any form too short to scrub: text fields drop line
+    /// breaks, and card fields group digits.
+    static func forms(of text: String) -> Set<String> {
+        var forms: Set<String> = [
+            text,
+            text.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: ""),
+            text.trimmingCharacters(in: .whitespacesAndNewlines),
+        ]
+        let digits = text.filter { !$0.isWhitespace && $0 != "-" }
+        if (12...19).contains(digits.count), digits.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            forms.insert(digits)
+            for sizes in [[4, 4, 4, 4, 4], [4, 6, 5]] where sizes.reduce(0, +) >= digits.count {
+                var rest = digits[...]
+                let groups = sizes.map { size in
+                    defer { rest = rest.dropFirst(size) }
+                    return String(rest.prefix(size))
+                }.filter { !$0.isEmpty }
+                forms.insert(groups.joined(separator: " "))
+                forms.insert(groups.joined(separator: "-"))
+            }
+        }
+        return forms.filter { $0.utf8.count >= minimumScrubLength }
     }
 
     /// `text` with every registered value for `owner` and every placeholder replaced by a marker.

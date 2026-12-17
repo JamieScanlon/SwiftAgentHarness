@@ -269,10 +269,13 @@ enum SecretValidation {
         if write.value.count > maximumValueBytes { throw SecretStoreError.valueTooLarge(write.name, limit: maximumValueBytes) }
     }
 
-    /// Exact hosts only: lowercase ASCII or punycode, no port, no wildcard, no trailing dot.
+    /// Exact host names only: lowercase ASCII or punycode, no port, no wildcard, no trailing dot, no IP literal (the
+    /// proxy issues no certificate for an address, so such a binding could never be used).
     static func normalizedHosts(_ hosts: [String]) -> [String] {
         var seen = Set<String>()
-        return hosts.compactMap { EgressHostNormalizer.normalize($0) }.filter { !$0.contains("*") && seen.insert($0).inserted }
+        return hosts.compactMap { EgressHostNormalizer.normalize($0) }.filter {
+            !$0.contains("*") && !EgressUpstreamConnector.isIPLiteral($0) && seen.insert($0).inserted
+        }
     }
 
     /// Exact origins: `scheme://host[:port]`, lowercased, no path.

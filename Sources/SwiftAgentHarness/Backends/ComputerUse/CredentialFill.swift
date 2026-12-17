@@ -35,11 +35,17 @@ public struct FillableField: Sendable, Equatable {
     }
 }
 
-/// One value to write. `mask` asks the target to keep it out of every capture until it changes or the page goes.
+/// One value to write.
 public struct FillWrite: Sendable {
     public var fieldID: String
     public var value: SecretBytes
+    /// Keep it out of every capture until the field no longer holds it or the page goes.
     public var mask: Bool
+    /// The autocomplete token that says how the page may reformat the value and still have kept it. `nil` compares
+    /// exactly.
+    public var purpose: String? = nil
+    /// The value isn't secret, so the target may type it when the page discards a direct write.
+    public var mayType = false
 }
 
 public enum FillWriteOutcome: String, Sendable, Equatable {
@@ -67,7 +73,7 @@ public protocol CredentialFillingTarget: Sendable {
     func fillOrigin(_ lease: Lease) async throws -> FillOrigin?
     func fillableFields(_ lease: Lease) async throws -> [FillableField]
     /// Asserts `expectedOrigin` inside the page immediately before writing, writes each value into the field's value
-    /// (not as keystrokes), and confirms the page kept them.
+    /// (not as keystrokes, except one that ``FillWrite/mayType``), and confirms the page kept them.
     func fill(_ lease: Lease, writes: [FillWrite], expectedOrigin: FillOrigin) async throws -> FillWriteOutcome
 }
 

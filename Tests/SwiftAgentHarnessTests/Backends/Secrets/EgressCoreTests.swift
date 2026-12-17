@@ -101,10 +101,31 @@ struct EgressCoreTests {
         #expect(await registry.scrub("password123", owner: b) == "password123")
         let token = EgressPlaceholderCodec().encode(entryID: UUID(), grantID: UUID())
         #expect(await registry.scrub("TOKEN=\(token)", owner: b) == "TOKEN=\(SecretRedactionRegistry.placeholderMarker)")
-        await registry.register(SecretBytes("abc"), name: "SHORT", owner: a)
-        #expect(await registry.scrub("abc", owner: a) == "abc")
+        for short in ["abc", "482913", "94103-1", "12/2029"] {
+            await registry.register(SecretBytes(short), name: "SHORT", owner: a)
+            #expect(await registry.scrub("see \(short)", owner: a) == "see \(short)")
+        }
         for i in 0..<6 { await registry.register(SecretBytes("value-number-\(i)"), name: "V\(i)", owner: b) }
         #expect(await registry.registeredCount(owner: b) == 4)
+    }
+
+    @Test("A card number is scrubbed however a page or the store groups it")
+    func cardForms() async {
+        let registry = SecretRedactionRegistry()
+        await registry.register(SecretBytes("4242424242424242"), name: "VISA", owner: .local)
+        await registry.register(SecretBytes("3782 822463 10005"), name: "AMEX", owner: .local)
+        for text in ["4242424242424242", "4242 4242 4242 4242", "4242-4242-4242-4242"] {
+            #expect(await registry.scrub("card \(text).", owner: .local) == "card [redacted secret VISA].")
+        }
+        for text in ["378282246310005", "3782 822463 10005"] {
+            #expect(await registry.scrub(text, owner: .local) == "[redacted secret AMEX]")
+        }
+        #expect(await registry.scrub("4242 4242", owner: .local) == "4242 4242")
+    }
+
+    @Test("A binding is always a host name: IP literals are dropped like wildcards")
+    func noAddressBindings() {
+        #expect(SecretValidation.normalizedHosts(["API.example.com.", "10.0.0.1", "[::1]", "*.example.com"]) == ["api.example.com"])
     }
 
     static func basic(_ password: String) -> String {

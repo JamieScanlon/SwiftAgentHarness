@@ -1,5 +1,7 @@
+import CoreGraphics
 import EasyJSON
 import Foundation
+import JavaScriptCore
 import SwiftAgentKit
 import Testing
 @testable import SwiftAgentHarness
@@ -14,6 +16,7 @@ actor FillingFakeTarget: DisplayTarget, CredentialFillingTarget {
     var outcome: FillWriteOutcome = .kept
     /// Each fill's field ids and values, as written.
     private(set) var fills: [[(field: String, value: String, mask: Bool)]] = []
+    private(set) var writes: [[FillWrite]] = []
     private(set) var expectedOrigins: [FillOrigin] = []
 
     init(origin: FillOrigin?, fields: [FillableField]) {
@@ -31,6 +34,7 @@ actor FillingFakeTarget: DisplayTarget, CredentialFillingTarget {
     func fillableFields(_ lease: Lease) async throws -> [FillableField] { fields }
     func fill(_ lease: Lease, writes: [FillWrite], expectedOrigin: FillOrigin) async throws -> FillWriteOutcome {
         expectedOrigins.append(expectedOrigin)
+        self.writes.append(writes)
         fills.append(writes.map { ($0.fieldID, $0.value.utf8String ?? "", $0.mask) })
         return outcome
     }
@@ -175,6 +179,8 @@ struct CredentialFillSessionTests {
         #expect(fills[0].map(\.field) == ["u", "p"])
         #expect(fills[0].map(\.value) == ["octo@example.com", "hunter2-password"])
         #expect(await target.expectedOrigins == [.web("https://github.com")])
+        #expect(await target.writes.first?.map(\.mayType) == [true, false], "only the identifier may be typed")
+        #expect(await target.writes.first?.map(\.purpose) == [nil, nil])
         #expect(await session.knownSecrets().contains("hunter2-password"))
         #expect(await service.redactor.scrub("echo hunter2-password", owner: context.owner) == "echo [redacted secret GITHUB_LOGIN]")
     }
@@ -272,6 +278,9 @@ struct CredentialFillSessionTests {
         let scrubbed = await service.redactor.scrub("card 4111111111111111 csc", owner: context.owner)
         #expect(!scrubbed.contains("4111111111111111"))
         #expect(await session.knownSecrets().contains("4111111111111111"))
+        #expect(await service.redactor.scrub("4111 1111 1111 1111, 12/29, 123", owner: context.owner) == "[redacted secret VISA], 12/29, 123")
+        #expect(await target.writes.first?.map(\.purpose) == ["cc-csc", "cc-exp", "cc-number"])
+        #expect(await target.writes.first?.contains(where: \.mayType) == false)
     }
 
     @Test("A denied or headless card fill writes nothing")
@@ -321,5 +330,68 @@ struct CredentialFillToolProviderTests {
         let provider = CredentialFillToolProvider(session: session, service: service) { nil }
         let result = try await provider.executeTool(ToolCall(name: "fill_credential", arguments: .object(["handle": .string("GITHUB_LOGIN")]), id: "1"))
         #expect(!result.success)
+    }
+}
+
+@Suite("Fill normalization and capture masks")
+struct CredentialFillMaskTests {
+    @Test("Values compare after the field type's normalization", arguments: [
+        ("cc-number", "4242424242424242", "4242 4242 4242 4242", true),
+        ("cc-number", "4242424242424242", "4242 4242 4242 4241", false),
+        ("cc-csc", "123", " 123 ", true),
+        ("one-time-code", "287082", "287-082", true),
+        ("cc-exp", "12/29", "12 / 2029", true),
+        ("cc-exp", "12/29", "2029-12", true),
+        ("cc-exp", "1229", "12/29", true),
+        ("cc-exp", "12/29", "11/29", false),
+        ("cc-exp-month", "9", "09", true),
+        ("cc-exp-year", "2029", "29", true),
+        ("tel", "4155550100", "(415) 555-0100", true),
+        ("street-address", "1 Main St\nApt 2", "1  Main St Apt 2 ", true),
+        ("street-address", "1 Main St", "2 Main St", false),
+        ("", "hunter2 ", "hunter2", false),
+    ])
+    func normalization(purpose: String, stored: String, shown: String, kept: Bool) throws {
+        let context = try #require(JSContext())
+        let normalize = try #require(context.evaluateScript(ManagedBrowserFillScript.normalize))
+        let left = normalize.call(withArguments: [purpose, stored])?.toString()
+        let right = normalize.call(withArguments: [purpose, shown])?.toString()
+        #expect((left == right) == kept, "\(left ?? "nil") vs \(right ?? "nil")")
+    }
+
+    static func whitePNG(_ width: Int, _ height: Int) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = try #require(context.makeImage())
+        return try #require(ComputerUseImageEncoding.encode(image, as: .png))
+    }
+
+    /// Red channel at a pixel counted from the top left.
+    static func red(_ data: Data, _ x: Int, _ y: Int) throws -> UInt8 {
+        let image = try #require(ComputerUseImageEncoding.decode(data))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try #require(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+        return pixel[0]
+    }
+
+    @Test("Exposed fields are covered where they are in the capture, at its scale, and nothing else is")
+    func cover() throws {
+        let captured = DisplayRect(x: 100, y: 50, width: 100, height: 50)
+        let png = try Self.whitePNG(200, 100)
+        let field = DisplayRect(x: 120, y: 60, width: 20, height: 10)
+        let masked = try #require(CaptureMask.cover([field], of: captured, in: png))
+        #expect(try Self.red(masked, 60, 30) == 0)
+        #expect(try Self.red(masked, 60, 70) == 255)
+        #expect(try Self.red(masked, 120, 30) == 255)
+        #expect(CaptureMask.cover([DisplayRect(x: 0, y: 0, width: 20, height: 10)], of: captured, in: png) == png, "a field outside the region changes nothing")
+        #expect(CaptureMask.cover([field], of: captured, in: Data([1, 2, 3])) == nil, "an image that can't be masked isn't returned")
     }
 }

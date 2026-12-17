@@ -24,6 +24,22 @@ struct ManagedBrowserSmokeTests {
 
     static let second = "<!doctype html><title>Second</title><p>You made it.</p>"
 
+    /// Reformats the number, strips the mask from the name, re-renders the code, and keeps a typed email only.
+    static let checkout = """
+    <!doctype html><html><head><title>Checkout</title></head><body style="margin:0;background:#fff"><form>
+    <input id="num" autocomplete="cc-number" style="position:absolute;left:20px;top:20px;width:300px;height:30px">
+    <input id="cname" autocomplete="cc-name" style="position:absolute;left:20px;top:100px;width:300px;height:30px;font-size:24px">
+    <input id="csc" autocomplete="cc-csc" style="position:absolute;left:20px;top:180px;width:300px;height:30px">
+    <select id="country" autocomplete="country" style="position:absolute;left:20px;top:260px;width:300px;height:30px"><option>FR</option><option>US</option></select>
+    <input id="mail" autocomplete="username" style="position:absolute;left:20px;top:340px;width:300px;height:30px">
+    </form><script>
+    num.addEventListener('input', () => { num.value = num.value.replace(/\\D/g, '').replace(/(.{4})(?=.)/g, '$1 '); });
+    cname.addEventListener('input', () => setTimeout(() => cname.removeAttribute('style'), 50));
+    csc.addEventListener('change', () => setTimeout(() => { const n = csc.cloneNode(); n.removeAttribute('style'); n.value = csc.value; csc.replaceWith(n); }, 600));
+    mail.addEventListener('input', e => { if (!e.isTrusted) mail.value = ''; });
+    </script></body></html>
+    """
+
     static let login = """
     <!doctype html><html><head><title>Sign in</title></head><body><form>
     <label>Email <input id="user" autocomplete="username"></label>
@@ -62,7 +78,8 @@ struct ManagedBrowserSmokeTests {
                                 let body = request.hasPrefix("GET /second") ? second
                                     : request.hasPrefix("GET /file") ? "payload"
                                     : request.hasPrefix("GET /bits") ? bits
-                                    : request.hasPrefix("GET /login") ? login : page
+                                    : request.hasPrefix("GET /login") ? login
+                                    : request.hasPrefix("GET /checkout") ? checkout : page
                                 let type = request.hasPrefix("GET /file")
                                     ? "application/octet-stream\r\nContent-Disposition: attachment; filename=\"setup.pkg\""
                                     : "text/html"
@@ -181,6 +198,66 @@ struct ManagedBrowserSmokeTests {
         #expect(!text.contains("pw-value-1"))
         #expect(!text.contains("Ada Lovelace"), "a masked fill reads as a character count")
         #expect(text.contains("(12 characters)"))
+        await target.release(lease, reason: .completed)
+    }
+
+    @Test("A reformatted value counts as kept and stays masked; a field the page uncovers is blacked out in captures")
+    func filledFieldsStayMasked() async throws {
+        let server = try await Self.server()
+        defer { Task { try? await server.channel.close(); await server.task.value } }
+        let target = ManagedBrowserDisplayTarget.localChromium(
+            configuration: ManagedBrowserConfiguration(network: BrowserNetworkPolicy(allowsPrivateNetwork: true)),
+            chromium: ManagedChromiumConfiguration(headless: true)
+        )
+        let lease = try await Self.lease(target)
+        _ = try await target.act(lease, ActionBatch([.openURL("http://127.0.0.1:\(server.port)/checkout")]))
+        let origin = try #require(try await target.fillOrigin(lease))
+        let fields = Dictionary(uniqueKeysWithValues: try await target.fillableFields(lease).map { ($0.purpose ?? "", $0.id) })
+        func write(_ purpose: String, _ value: String) throws -> FillWrite {
+            FillWrite(fieldID: try #require(fields[purpose]), value: SecretBytes(value), mask: true, purpose: purpose)
+        }
+        let kept = try await target.fill(lease, writes: [
+            write("cc-number", "4242424242424242"), write("cc-name", "Ada Lovelace"), write("cc-csc", "123"), write("country", "US"),
+        ], expectedOrigin: origin)
+        #expect(kept == .kept)
+        try await Task.sleep(for: .milliseconds(700))
+
+        func capture() async throws -> (text: String, image: Data) {
+            let seen = try await target.observe(lease, ObserveRequest(modes: [.accessibility, .pixels], scope: .display(nil)))
+            return (try #require(seen.tree?.text), try #require(seen.image?.data))
+        }
+        let first = try await capture()
+        for value in ["4242", "Ada Lovelace", "value=\"123\"", "value=\"US\""] { #expect(!first.text.contains(value), "\(first.text)") }
+        #expect(first.text.contains("(19 characters)") && first.text.contains("(12 characters)") && first.text.contains("(3 characters)"))
+        // The select can't be obscured, and the page replaced the code field and unstyled the name field.
+        #expect(try CredentialFillMaskTests.red(first.image, 100, 275) == 0)
+        #expect(try CredentialFillMaskTests.red(first.image, 310, 35) > 200, "an obscured field isn't blacked out")
+
+        // Once the field holds something else, it is an ordinary field again.
+        let seen = try await target.observe(lease, ObserveRequest(modes: [.accessibility], scope: .display(nil)))
+        let number = try #require(seen.tree?.elements.values.first { $0.inputPurpose == "cc-number" })
+        _ = try await target.act(lease, ActionBatch([.setValue(at: .ref(number.id, observation: seen.id), value: "5555")]))
+        #expect(try await capture().text.contains("value=\"5555\""))
+        await target.release(lease, reason: .completed)
+    }
+
+    @Test("An identifier the page keeps only when typed is typed; a secret in the same position is refused")
+    func typedFallback() async throws {
+        let server = try await Self.server()
+        defer { Task { try? await server.channel.close(); await server.task.value } }
+        let target = ManagedBrowserDisplayTarget.localChromium(
+            configuration: ManagedBrowserConfiguration(network: BrowserNetworkPolicy(allowsPrivateNetwork: true)),
+            chromium: ManagedChromiumConfiguration(headless: true)
+        )
+        let lease = try await Self.lease(target)
+        _ = try await target.act(lease, ActionBatch([.openURL("http://127.0.0.1:\(server.port)/checkout")]))
+        let origin = try #require(try await target.fillOrigin(lease))
+        let mail = try #require(try await target.fillableFields(lease).first { $0.purpose == "username" })
+        let secret = FillWrite(fieldID: mail.id, value: SecretBytes("ada@example.com"), mask: false)
+        #expect(try await target.fill(lease, writes: [secret], expectedOrigin: origin) == .reverted)
+        var identifier = secret
+        identifier.mayType = true
+        #expect(try await target.fill(lease, writes: [identifier], expectedOrigin: origin) == .kept)
         await target.release(lease, reason: .completed)
     }
 
