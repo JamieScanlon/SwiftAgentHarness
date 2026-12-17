@@ -13,6 +13,18 @@ extension HarnessRuntimeSession {
         runtimeDependencies.restartRecovery.setBaseParkPolicy(policy)
     }
 
+    /// Where the key that encrypts sealed parks (an MCP server's question and its saved state) lives. Defaults to the
+    /// login keychain, or a `0600` file under `~/.swiftAgentHarness` where there is none.
+    public func setParkKeyProvider(_ provider: any SecretStoreKeyProviding) {
+        runtimeDependencies.restartRecovery.parkSealer.setKeyProvider(provider)
+    }
+
+    /// The questions waiting for a person in this conversation, its sub-agents' included, oldest first. They outlive a
+    /// restart, so a surface that connects late still finds them.
+    public func pendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        await agentRuntimeSessionService.pendingElicitations(conversationID: conversationID)
+    }
+
     /// Registers the `cancel` hook of a tool that parks. It runs when one of the tool's parked calls is cancelled,
     /// superseded, or refused its wake, so the tool can stop its external work.
     public func setToolParkCancelHook(toolName: String, _ hook: ToolParkCancelHook?) {

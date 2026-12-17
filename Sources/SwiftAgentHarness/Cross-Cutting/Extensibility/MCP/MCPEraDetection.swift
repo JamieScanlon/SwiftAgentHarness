@@ -23,7 +23,8 @@ public enum MCPHandshakeResult: Sendable, Equatable {
     case answered(version: String)
     /// A recognized modern error: the server speaks the modern era.
     case modernError(MCPModernError)
-    /// A rejection that isn't a modern error: a `4xx`, or a JSON-RPC error on `initialize`.
+    /// A rejection that isn't a modern error. Over HTTP `code` is the response status, which decides what the
+    /// rejection means; over stdio it is the JSON-RPC error code.
     case rejected(code: Int?)
     /// No answer within the bound, or the process exited.
     case noAnswer
@@ -54,8 +55,11 @@ public struct MCPEraVerdict: Sendable, Equatable {
 }
 
 public enum MCPEraDetectionError: Error, Sendable, Equatable, LocalizedError {
-    /// The server never answered `initialize`, or nothing answered at all.
+    /// Nothing answered, or what answered says nothing about the era: an HTTP `404`, `405`, `429` or `5xx`. Worth
+    /// retrying with backoff.
     case connectionFailed(server: String, attempts: [MCPDetectionAttempt])
+    /// An HTTP `401` or `403`: authorize, then detect again.
+    case authorizationRequired(server: String, status: Int, attempts: [MCPDetectionAttempt])
     /// A pinned era the server doesn't speak.
     case pinnedEraRefused(server: String, pin: MCPProtocolEra, attempts: [MCPDetectionAttempt])
     /// No revision both sides support.
@@ -65,6 +69,8 @@ public enum MCPEraDetectionError: Error, Sendable, Equatable, LocalizedError {
         switch self {
         case .connectionFailed(let server, _):
             return "MCP server \(server) didn't answer the handshake."
+        case .authorizationRequired(let server, let status, _):
+            return "MCP server \(server) needs authorization (HTTP \(status))."
         case .pinnedEraRefused(let server, let pin, _):
             let other = pin == .modern ? "legacy" : "modern"
             return "MCP server \(server) is pinned to the \(pin.rawValue) protocol but didn't accept it. "
@@ -74,6 +80,18 @@ public enum MCPEraDetectionError: Error, Sendable, Equatable, LocalizedError {
                 + "this client supports \(clientVersions.joined(separator: ", "))."
         }
     }
+
+    /// Whether connecting again later, with nothing changed, can succeed.
+    public var isRetryable: Bool {
+        if case .connectionFailed = self { return true }
+        return false
+    }
+}
+
+/// A detection that failed, with whether it showed the remembered era to be wrong on the way.
+struct MCPEraDetectionFailure: Error {
+    var error: any Error
+    var contradictsRemembered: Bool
 }
 
 /// Decides a server's protocol era from handshake attempts: modern-first over HTTP, legacy-first over stdio, the
@@ -86,6 +104,19 @@ public struct MCPEraDetector: Sendable {
     }
 
     public func detect(
+        server: String,
+        pin: MCPProtocolPin,
+        remembered: MCPProtocolEra?,
+        probe: any MCPEraProbe
+    ) async throws -> MCPEraVerdict {
+        do {
+            return try await detectTracking(server: server, pin: pin, remembered: remembered, probe: probe)
+        } catch let failure as MCPEraDetectionFailure {
+            throw failure.error
+        }
+    }
+
+    func detectTracking(
         server: String,
         pin: MCPProtocolPin,
         remembered: MCPProtocolEra?,
@@ -105,6 +136,7 @@ public struct MCPEraDetector: Sendable {
             return verdict(.modern, version, .pin)
         case .legacy:
             let result = trace.record("initialize", await probe.initialize())
+            try checkVerdict(result, server: server, probe: probe, trace: trace)
             guard case .answered(let version) = result, MCPProtocolVersions.era(of: version) == .legacy else {
                 throw MCPEraDetectionError.pinnedEraRefused(server: server, pin: .legacy, attempts: trace.attempts)
             }
@@ -115,6 +147,8 @@ public struct MCPEraDetector: Sendable {
         // A remembered verdict that no longer holds costs one probe; its failed attempt stands in for the probe's
         // first request when the two are the same request.
         var prior: MCPHandshakeResult?
+        // Only an answer in other terms disproves a remembered verdict; silence doesn't.
+        var contradicted = false
         switch remembered {
         case .modern?:
             let result = trace.record("server/discover", await probe.discover(versions: clientModernVersions))
@@ -124,19 +158,41 @@ public struct MCPEraDetector: Sendable {
             case .modernError(let error):
                 return verdict(.modern, try negotiate(server: server, error: error, probe: probe, trace: &trace), .remembered)
             case .rejected, .noAnswer:
+                try checkVerdict(result, server: server, probe: probe, trace: trace)
+                contradicted = result != .noAnswer
                 if probe.transport == .streamableHTTP { prior = result }
             }
         case .legacy?:
             let result = trace.record("initialize", await probe.initialize())
+            try checkVerdict(result, server: server, probe: probe, trace: trace)
             if case .answered(let version) = result, MCPProtocolVersions.era(of: version) == .legacy {
                 return verdict(.legacy, version, .remembered)
             }
+            contradicted = result != .noAnswer
             if probe.transport == .stdio { prior = result }
         case nil:
             break
         }
-        let (era, version) = try await probeOnce(server: server, probe: probe, trace: &trace, prior: prior)
-        return verdict(era, version, .probe)
+        do {
+            let (era, version) = try await probeOnce(server: server, probe: probe, trace: &trace, prior: prior)
+            return verdict(era, version, .probe)
+        } catch {
+            throw MCPEraDetectionFailure(error: error, contradictsRemembered: contradicted)
+        }
+    }
+
+    /// Throws when an HTTP response gives no verdict: `401`/`403` start authorization, and anything but a `400` is a
+    /// connection error. Over stdio every rejection is a verdict of its own.
+    private func checkVerdict(_ result: MCPHandshakeResult, server: String, probe: any MCPEraProbe, trace: Trace) throws {
+        guard probe.transport == .streamableHTTP else { return }
+        switch result {
+        case .answered, .modernError, .rejected(code: 400):
+            return
+        case .rejected(code: let status?) where status == 401 || status == 403:
+            throw MCPEraDetectionError.authorizationRequired(server: server, status: status, attempts: trace.attempts)
+        case .rejected, .noAnswer:
+            throw MCPEraDetectionError.connectionFailed(server: server, attempts: trace.attempts)
+        }
     }
 
     private func probeOnce(
@@ -153,6 +209,7 @@ public struct MCPEraDetector: Sendable {
             } else {
                 result = trace.record("server/discover", await probe.discover(versions: clientModernVersions))
             }
+            try checkVerdict(result, server: server, probe: probe, trace: trace)
             switch result {
             case .answered(let version):
                 return (.modern, version)
@@ -160,6 +217,7 @@ public struct MCPEraDetector: Sendable {
                 return (.modern, try negotiate(server: server, error: error, probe: probe, trace: &trace))
             case .rejected:
                 let legacy = trace.record("initialize", await probe.initialize())
+                try checkVerdict(legacy, server: server, probe: probe, trace: trace)
                 if case .answered(let version) = legacy { return (.legacy, version) }
                 throw MCPEraDetectionError.connectionFailed(server: server, attempts: trace.attempts)
             case .noAnswer:
@@ -200,6 +258,7 @@ public struct MCPEraDetector: Sendable {
             guard restarted else { return nil }
             result = trace.record("server/discover", await probe.discover(versions: clientModernVersions))
         }
+        try checkVerdict(result, server: server, probe: probe, trace: trace)
         switch result {
         case .answered(let version):
             return version
@@ -385,7 +444,8 @@ public struct MCPServerConnectionRecord: Sendable, Equatable {
     }
 }
 
-/// Connects a server's era: reads the remembered verdict, detects, and records or forgets the verdict.
+/// Connects a server's era: reads the remembered verdict, detects, and records the new one. A failure that shows the
+/// remembered verdict wrong forgets it; one that says nothing about the era leaves it.
 public struct MCPEraResolver: Sendable {
     public var detector: MCPEraDetector
     public var store: any MCPEraVerdictStoring
@@ -402,16 +462,16 @@ public struct MCPEraResolver: Sendable {
     ) async throws -> MCPServerConnectionRecord {
         let remembered = record.pin == .auto ? await store.verdict(forConfigKey: record.configKey) : nil
         do {
-            let verdict = try await detector.detect(server: record.serverName, pin: record.pin, remembered: remembered?.era, probe: probe)
+            let verdict = try await detector.detectTracking(server: record.serverName, pin: record.pin, remembered: remembered?.era, probe: probe)
             if verdict.source != .pin, remembered?.era != verdict.era || remembered?.version != verdict.version {
                 await store.record(MCPStoredEraVerdict(era: verdict.era, version: verdict.version, recordedAt: now), forConfigKey: record.configKey)
             }
             return record.applying(verdict)
-        } catch {
-            if remembered != nil {
+        } catch let failure as MCPEraDetectionFailure {
+            if remembered != nil, failure.contradictsRemembered {
                 await store.forget(configKey: record.configKey)
             }
-            throw error
+            throw failure.error
         }
     }
 }

@@ -86,9 +86,9 @@ struct MCPHarnessToolProviderTests {
         ])
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
         let tools = await provider.availableTools()
-        #expect(tools.map(\.name) == ["read", "search"])
+        #expect(tools.map(\.name) == ["mcp__files__read", "mcp__files__search"])
         #expect(tools[0].description == "Read a file")
-        let search = try #require(tools.first { $0.name == "search" })
+        let search = try #require(tools.first { $0.name == "mcp__files__search" })
         #expect(search.parameters.map(\.name) == ["limit", "query"])
         #expect(search.parameters.first { $0.name == "query" }?.required == true)
         #expect(search.parameters.first { $0.name == "limit" }?.type == "integer")
@@ -104,7 +104,7 @@ struct MCPHarnessToolProviderTests {
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
         let manager = ToolManager(providers: [provider])
         let entries = OrchestrationToolCatalog.registryEntries(from: await manager.allRegisteredToolsAsync())
-        let entry = try #require(entries.first { $0.name == "odd" })
+        let entry = try #require(entries.first { $0.name == "mcp__s__odd" })
         #expect(entry.callers == [.tools])
         #expect(entry.source == .mcp)
         _ = await provider.availableTools()
@@ -117,7 +117,7 @@ struct MCPHarnessToolProviderTests {
             .outcome(MCPCallToolOutcome(content: [.unknown(type: "hologram")], structuredContent: .array([.int(1), .null]))),
         ])
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
-        let result = try await provider.executeTool(call("stats", .object(["n": .integer(2)])))
+        let result = try await provider.executeTool(call("mcp__s__stats", .object(["n": .integer(2)])))
         #expect(text(result) == "[unsupported MCP content hologram]")
         #expect(ToolResultChannels.structuredOutput(of: result) != nil)
         #expect(result.toolCallId == "call-1")
@@ -136,7 +136,7 @@ struct MCPHarnessToolProviderTests {
         let provider = MCPHarnessToolProvider(servers: [
             MCPServerBinding(session: session, roots: [MCPRoot(uri: "file:///w")]),
         ])
-        let result = try await provider.executeTool(call("t"))
+        let result = try await provider.executeTool(call("mcp__s__t"))
         #expect(text(result) == "done")
         #expect(session.calls.withLock { $0.last?.state } == "st")
         guard case .object(let metadata) = result.metadata, case .array(let rounds)? = metadata["mcpInputRounds"] else {
@@ -147,23 +147,120 @@ struct MCPHarnessToolProviderTests {
         #expect(await provider.counters.snapshot(server: "s").refusedInputRequests["sampling"] == 1)
     }
 
-    @Test("An elicitation on a run with nobody present fails the call")
-    func unattendedElicitation() async throws {
-        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")], steps: [
-            .outcome(MCPCallToolOutcome(resultType: "input_required", inputRequests: ["q": .elicitation(message: "?", requestedSchema: nil, url: nil)], requestState: "s")),
-        ])
+    // MARK: - Elicitation
+
+    private let repoSchema = MCPValue.object([
+        "type": .string("object"),
+        "properties": .object(["repo": .object(["type": .string("string")])]),
+        "required": .array([.string("repo")]),
+    ])
+
+    private func asking(_ steps: [FakeMCPServerSession.Step] = []) -> FakeMCPServerSession {
+        FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")], steps: [
+            .outcome(MCPCallToolOutcome(
+                resultType: "input_required",
+                inputRequests: ["q": .elicitation(message: "Which repo?", requestedSchema: repoSchema, url: nil)],
+                requestState: "st"
+            )),
+        ] + steps)
+    }
+
+    private func resumed(
+        _ provider: MCPHarnessToolProvider, _ park: ToolPark, reason: ParkWakeReason = .signal, answer: JSON? = nil, nobodyToAsk: Bool = false
+    ) async throws -> ToolResult {
+        let signal = answer.map { ToolParkSignal(key: park.signals[0], value: $0) }
+        let wake = ToolParkWake(reason: reason, signal: signal, checkpoint: park.checkpoint, nobodyToAsk: nobodyToAsk)
+        // The woken call carries other arguments on purpose: the parked ones are what the server is sent.
+        return try await ToolParkWake.$current.withValue(wake) {
+            try await provider.executeTool(call("mcp__s__t", .object(["changed": .boolean(true)])))
+        }
+    }
+
+    @Test("An elicitation parks the call, sealed, for someone with approval authority, and a steer supersedes it")
+    func elicitationParks() async throws {
+        let session = asking()
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
-        let result = try await provider.executeTool(call("t"))
-        #expect(!result.success)
-        #expect(text(result) == MCPInputRequestLoop.unattendedText)
+        let park = try #require(ToolPark(result: try await provider.executeTool(call("mcp__s__t", .object(["n": .integer(1)])))))
+        #expect(park.sealed)
+        #expect(park.onInput == .supersede)
+        let key = try #require(park.signals.first)
+        #expect(park.signalRules == [key: .approvalAuthority])
+        #expect(park.elicitation?.id == key)
+        #expect(park.elicitation?.serverName == "s")
+        #expect(park.elicitation?.fields.map(\.name) == ["repo"])
+        // Not an ending yet.
+        #expect(await provider.counters.snapshot(server: "s").inputLoopEndings.isEmpty)
+
+        let answer = ElicitationAnswer(action: .accept, content: .object(["repo": .string("core")]))
+        let result = try await resumed(provider, park, answer: answer.json)
+        #expect(text(result) == "ok")
+        let sent = try #require(session.calls.withLock { $0.last })
+        #expect(sent.name == "t")
+        #expect(sent.arguments == .object(["n": .int(1)]))
+        #expect(sent.state == "st")
+        #expect(sent.responses == ["q": .elicitation(.accept(content: .object(["repo": .string("core")])))])
+        #expect(await provider.counters.snapshot(server: "s").inputLoopEndings == ["complete": 1])
+    }
+
+    @Test("A fresh provider, as after a restart, goes on from the checkpoint alone")
+    func elicitationResumesElsewhere() async throws {
+        let first = MCPHarnessToolProvider(servers: [MCPServerBinding(session: asking())])
+        let park = try #require(ToolPark(result: try await first.executeTool(call("mcp__s__t"))))
+        let session = FakeMCPServerSession("s", tools: [])
+        let second = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let result = try await resumed(second, park, answer: ElicitationAnswer(action: .decline).json)
+        #expect(result.success)
+        #expect(session.calls.withLock { $0.map(\.responses) } == [["q": .elicitation(.decline)]])
+    }
+
+    @Test("An answer that doesn't fit the form is asked again on a new key; the server hears nothing")
+    func elicitationBadAnswer() async throws {
+        let session = asking()
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let park = try #require(ToolPark(result: try await provider.executeTool(call("mcp__s__t"))))
+        let answers: [JSON] = [.string("core"), ElicitationAnswer(action: .accept).json, ElicitationAnswer(action: .accept, content: .object(["repo": .integer(1)])).json]
+        for bad in answers {
+            let again = try #require(ToolPark(result: try await resumed(provider, park, answer: bad)))
+            #expect(again.signals != park.signals)
+            #expect(again.elicitation?.notice != nil)
+            #expect(again.checkpoint.map(MCPValue.init) == park.checkpoint.map(MCPValue.init))
+        }
         #expect(session.callCount == 1)
+    }
+
+    @Test("With nobody to ask, at the deadline, or with its state lost, the call fails and the server isn't called again")
+    func elicitationUnanswered() async throws {
+        let session = asking()
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let park = try #require(ToolPark(result: try await provider.executeTool(call("mcp__s__t"))))
+        let unattended = try await resumed(provider, park, reason: .deadline, nobodyToAsk: true)
+        #expect(!unattended.success)
+        #expect(text(unattended) == MCPInputRequestLoop.unattendedText)
+        let expired = try await resumed(provider, park, reason: .deadline)
+        #expect(text(expired) == MCPInputRequestLoop.expiredText)
+        var lost = park
+        lost.checkpoint = nil
+        #expect(text(try await resumed(provider, lost, answer: ElicitationAnswer(action: .decline).json)) == MCPHarnessToolProvider.lostWaitText)
+        #expect(text(try await resumed(provider, park)) == MCPHarnessToolProvider.lostWaitText)
+        #expect(session.callCount == 1)
+        #expect(await provider.counters.snapshot(server: "s").inputLoopEndings == ["unattended": 1, "expired": 1])
+    }
+
+    @Test("A call lost after the answer was sent reads as outcome unknown")
+    func elicitationThenDrop() async throws {
+        let session = asking([.failure(.outcomeUnknown)])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let park = try #require(ToolPark(result: try await provider.executeTool(call("mcp__s__t"))))
+        let result = try await resumed(provider, park, answer: ElicitationAnswer(action: .decline).json)
+        #expect(text(result) == MCPCallResendPolicy.outcomeUnknownText)
+        #expect(session.callCount == 2)
     }
 
     @Test("A call lost on a dropped connection is not re-sent; it reads as outcome unknown")
     func noResend() async throws {
         let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "pay")], steps: [.failure(.outcomeUnknown)])
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
-        let result = try await provider.executeTool(call("pay"))
+        let result = try await provider.executeTool(call("mcp__s__pay"))
         #expect(!result.success)
         #expect(text(result) == MCPCallResendPolicy.outcomeUnknownText)
         #expect(session.callCount == 1)
@@ -178,13 +275,26 @@ struct MCPHarnessToolProviderTests {
         let provider = MCPHarnessToolProvider(servers: [
             MCPServerBinding(session: session, resendPolicy: MCPCallResendPolicy(safeToRepeat: ["search"])),
         ])
-        let result = try await provider.executeTool(call("search"))
+        let result = try await provider.executeTool(call("mcp__s__search"))
         #expect(text(result) == "found")
         #expect(session.callCount == 2)
         #expect(await provider.counters.snapshot(server: "s").resentCalls == 1)
     }
 
-    @Test("Every page of the tool list is read; the first server to offer a name keeps it")
+    @Test("A second loss of a re-sent call reads as outcome unknown: it is never sent a third time")
+    func resendOnlyOnce() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "search")], steps: [
+            .failure(.outcomeUnknown), .failure(.outcomeUnknown), .outcome(MCPCallToolOutcome(content: [.text("found")])),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [
+            MCPServerBinding(session: session, resendPolicy: MCPCallResendPolicy(safeToRepeat: ["search"])),
+        ])
+        let result = try await provider.executeTool(call("mcp__s__search"))
+        #expect(text(result) == MCPCallResendPolicy.outcomeUnknownText)
+        #expect(session.callCount == 2)
+    }
+
+    @Test("Every page of the tool list is read; two servers that offer one name both keep it, each called by its own")
     func pagesAndCollisions() async throws {
         let paged = FakeMCPServerSession("a", pages: [
             MCPListPage(items: [MCPToolDescriptor(name: "one")], nextCursor: "1"),
@@ -192,10 +302,16 @@ struct MCPHarnessToolProviderTests {
         ])
         let other = FakeMCPServerSession("b", tools: [MCPToolDescriptor(name: "shared"), MCPToolDescriptor(name: "two")])
         let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: paged), MCPServerBinding(session: other)])
-        #expect(await provider.availableTools().map(\.name) == ["one", "shared", "two"])
-        _ = try await provider.executeTool(call("shared"))
-        #expect(paged.callCount == 1)
-        #expect(other.callCount == 0)
+        #expect(await provider.availableTools().map(\.name) == ["mcp__a__one", "mcp__a__shared", "mcp__b__shared", "mcp__b__two"])
+        _ = try await provider.executeTool(call("mcp__b__shared"))
+        #expect(paged.callCount == 0)
+        #expect(other.calls.withLock { $0.map(\.name) } == ["shared"])
+        _ = try await provider.executeTool(call("mcp__a__shared"))
+        #expect(paged.calls.withLock { $0.map(\.name) } == ["shared"])
+        // A catalog change on one server leaves the other's names alone.
+        paged.setTools([MCPToolDescriptor(name: "one")])
+        await provider.listChanged(server: "a")
+        #expect(await provider.availableTools().map(\.name) == ["mcp__a__one", "mcp__b__shared", "mcp__b__two"])
     }
 
     @Test("The catalog is fetched again after its TTL or a listChanged, not on every read")
@@ -207,7 +323,7 @@ struct MCPHarnessToolProviderTests {
         #expect(session.listCalls.withLock { $0 } == 1)
         session.setTools([MCPToolDescriptor(name: "a"), MCPToolDescriptor(name: "b")])
         await provider.listChanged(server: "s")
-        #expect(await provider.availableTools().map(\.name) == ["a", "b"])
+        #expect(await provider.availableTools().map(\.name) == ["mcp__s__a", "mcp__s__b"])
         #expect(session.listCalls.withLock { $0 } == 2)
         let counters = await provider.counters.snapshot(server: "s")
         #expect(counters.refetches == 2)

@@ -6,6 +6,9 @@ import SwiftAgentKitOrchestrator
 // MARK: - Outbound (AgentRuntimeSessionService collaborators)
 
 protocol ToolApprovalRuntimeServicing: Sendable {
+    /// Whether a question from this run can reach a person: always, except on an automation's run whose owner has no
+    /// approval surface.
+    func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool
     func consumeTimedOutToolApprovalsForRuntime(
         conversationID: UUID,
         runID: UUID?,
@@ -347,6 +350,8 @@ extension OrchestratorRuntimeToolPolicyServicing {
 }
 
 extension ToolApprovalRuntimeServicing {
+    func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool { true }
+
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID {
         conversationID
     }

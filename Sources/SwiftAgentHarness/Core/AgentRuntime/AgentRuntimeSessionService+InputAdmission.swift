@@ -63,6 +63,7 @@ public struct AppendInputOutcome: Sendable {
 /// Runtime entry points for admission-aware input, cancel, and the pending queue.
 protocol AgentRuntimeInputAdmissionServicing: Sendable {
     func appendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome
+    func pendingElicitations(conversationID: UUID) async -> [ElicitationCard]
     func pendingInputsForAPI(conversationID: UUID) async -> [PendingInput]
     func withdrawPendingInputForAPI(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput
     func cancelActiveRunForAPI(

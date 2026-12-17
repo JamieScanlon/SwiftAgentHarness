@@ -314,6 +314,8 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
     ) async throws -> [UUID]
     /// Delivers a signal to a parked call of the run.
     func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
+    /// The questions MCP servers ask that wait for a person in this conversation.
+    func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard]
     /// Asks the run to park at its next steering boundary. Throws ``RunControlError``.
     func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
     /// Resumes a paused run. Throws ``RunControlError``.
@@ -327,6 +329,12 @@ extension APILayerChatRuntimeManaging {
     public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
         _ = (conversationID, runID, key, value, sender, requestId)
         return .notFound
+    }
+
+    /// Default for runtimes without parked runs: nothing waits for an answer.
+    public func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        _ = conversationID
+        return []
     }
 
     /// Default for runtimes without parked runs or restart recovery.

@@ -81,7 +81,8 @@ final class RestartRecoveryStore: Sendable {
         model: (any LLMProtocol)? = nil,
         parkPolicy: ParkPolicy? = nil,
         tools: [any ToolProvider] = [],
-        automations: (any AutomationDefinitionLookup)? = nil
+        automations: (any AutomationDefinitionLookup)? = nil,
+        parkKeyProvider: (any SecretStoreKeyProviding)? = nil
     ) async throws -> RestartHost {
         let host = HarnessRuntimeSession(
             container: container.container,
@@ -99,6 +100,9 @@ final class RestartRecoveryStore: Sendable {
         }
         if let parkPolicy {
             await host.setParkPolicy(parkPolicy)
+        }
+        if let parkKeyProvider {
+            await host.setParkKeyProvider(parkKeyProvider)
         }
         if let automations {
             await host.installAutomationDefinitionLookup(automations)

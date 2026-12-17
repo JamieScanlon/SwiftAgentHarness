@@ -474,6 +474,10 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
         await backend.apiSignalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
     }
 
+    func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        await backend.apiPendingElicitations(conversationID: conversationID)
+    }
+
     func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
         try await backend.apiPauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
     }

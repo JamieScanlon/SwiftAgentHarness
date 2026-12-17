@@ -46,6 +46,17 @@ actor Section6ConversationEventCapture: ConversationTopicPublishing {
             }
     }
 
+    func surfaceIntents(for conversationID: UUID) -> [ClientSurfaceIntent] {
+        records
+            .filter { $0.conversationID == conversationID && $0.payload.semanticKind == .surfaceIntent }
+            .compactMap { $0.payload.jsonUTF8.flatMap { try? JSONDecoder().decode(ClientSurfaceIntent.self, from: Data($0.utf8)) } }
+    }
+
+    /// Everything published, as text, for checking that something never was.
+    func allPayloadText() -> String {
+        records.map { String(describing: $0.payload) }.joined(separator: "\n")
+    }
+
     func messagesRefreshRoles(for conversationID: UUID) -> [[String]] {
         records
             .filter { $0.conversationID == conversationID && $0.payload.semanticKind == .messagesRefresh }

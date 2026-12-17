@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.40.0
+  version: 1.41.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -104,6 +104,8 @@ info:
 
     **v1.39.0:** Input admission, steering and `continue` (harness `runs.md`). **`POST /conversations/{id}/messages`** takes **`kind`** (`message` | `continue`), **`delivery`** (`steer` | `followup` | `reject`), **`runOptions`** and **`inputOrigin`**, and honours an **`Idempotency-Key`** header. It answers **201** when the input opened a run (`disposition: "started"`) and **202** when it was queued (`disposition: "steer"` or `"followup"`, with **`inputId`**, **`targetRunId`** for a steer, and **`position`**). Admission failures use **`InputAdmissionErrorBody`**: **409** `RunInProgress`, `RunNotInFlight`, `InputQueueFull`, `NothingToContinue`, `ConversationNotActive`; **403** `ContinueForbidden`; **422** `IdempotencyKeyReused` and `InputBlocked` (an inbound guardrail refused input that would have queued); **400** `InvalidRequest`. **`GET /conversations/{id}/inputs`** lists the pending queue; **`DELETE /conversations/{id}/inputs/{inputId}`** withdraws a queued or held input. **`POST /conversations/{id}/cancel`** takes **`pending`** (`return` | `keep`) and returns **`returnedInputIds`**. **`ConversationRunInfo`** adds **`openedBy`**, **`continuesRunId`**, **`steeredInputCount`** and **`skippedToolCallCount`**. WebSocket (AsyncAPI 1.2.0): `input.*` lifecycle events, `tool.callCompleted` **`outcome`** / **`inputId`**, and **`ConversationStatePayload.pendingInputs`**. The legacy `run_in_progress` **`ConversationRunConflictBody`** is no longer returned by this route.
     **v1.40.0:** Restart recovery and parked runs (harness `runs.md`). Request ids: **`requestId`** in the body of **`POST /conversations/{id}/messages`** (and the new run-control routes) is the body spelling of **`Idempotency-Key`**; both sent and different is **400** `RequestIdMismatch`. Ids are stored in the catalog with the effect, so a retry across a restart gets the original answer. **`/messages`** adds **503** `ShuttingDown` (with **`Retry-After`**) while the process drains, and **403** `RequesterNotAuthorized` for a `continue` whose chain opener lost authority. **`ConversationRunInfo`** adds **`continueCause`** (`request` | `restart`), **`crashRestarts`** and **`recovery`** (`ConversationRunRecovery`). New: **`POST /conversations/{id}/runs/{runId}/signals/{key}`** (deliver a signal to a parked call), **`POST /conversations/{id}/pause`** and **`POST /conversations/{id}/resume`**. Parked and paused runs can be cancelled. WebSocket: `run.recovered`, `run.parked` (with a **`park`** summary) and `run.woken` lifecycle events; **`ConversationStatePayload.recovery`** and **`parks`**; `resourceRunStatus` `recovering` and `parked`.
+
+    **v1.41.0:** Questions from MCP servers (elicitation). **`GET /conversations/{id}/elicitations`** lists those waiting for a person; answer one by signalling its **`id`** with **`POST /conversations/{id}/runs/{runId}/signals/{key}`**. The call waits parked, so a question outlives a restart.
 
 servers:
   - url: "{origin}/api"
@@ -1209,6 +1211,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RunControlConflictBody"
+
+  /conversations/{id}/elicitations:
+    get:
+      operationId: listPendingElicitations
+      tags: [Conversations]
+      summary: Questions from MCP servers that wait for a person
+      description: |
+        Each card names the server that asks and carries its words as untrusted text. Answer it by signalling the
+        card's `id` on its `conversationID` and `runID`, with `{"action": "accept", "content": {...}}`,
+        `{"action": "decline"}` or `{"action": "cancel"}` as the signal's value. Whoever may approve the run's tool
+        calls may answer. The answer goes to the server only: it isn't added to the conversation or its events.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+      responses:
+        "200":
+          description: The waiting questions, oldest first, sub-agents' included.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingElicitationsResponse"
+        "400":
+          description: Invalid conversation id.
+        "404":
+          description: Unknown conversation.
 
   /conversations/{id}/pause:
     post:
@@ -4368,6 +4394,81 @@ components:
           format: uuid
         outcome:
           $ref: "#/components/schemas/ConversationRunOutcome"
+
+    PendingElicitationsResponse:
+      type: object
+      required: [elicitations]
+      properties:
+        elicitations:
+          type: array
+          items:
+            $ref: "#/components/schemas/ElicitationCard"
+
+    ElicitationCard:
+      type: object
+      description: |
+        A question an MCP server asks the person. `heading` and `notice` are the harness's words; everything else shown
+        (`untrustedMessage`, field labels and descriptions) is the server's, and must be presented as untrusted.
+      required: [id, serverName, heading, untrustedMessage, fields]
+      properties:
+        id:
+          type: string
+          description: The signal key that answers it.
+        serverName:
+          type: string
+        heading:
+          type: string
+        untrustedMessage:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ElicitationField"
+        url:
+          type: string
+          description: A link to open instead of a form, such as a sign-in. Show its host before opening it.
+        notice:
+          type: string
+          description: Why the question is asked again, when the last answer didn't fit the form.
+        conversationID:
+          type: string
+          format: uuid
+        runID:
+          type: string
+          format: uuid
+        expiresAtMs:
+          type: integer
+          format: int64
+          description: When the question lapses, in Unix milliseconds.
+
+    ElicitationField:
+      type: object
+      required: [name, label, type, required]
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [string, number, integer, boolean, multiselect]
+        required:
+          type: boolean
+        options:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              value:
+                type: string
+              label:
+                type: string
+        format:
+          type: string
+        defaultValue: {}
 
     SignalRunRequest:
       type: object

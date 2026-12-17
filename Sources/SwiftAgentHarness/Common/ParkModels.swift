@@ -95,6 +95,10 @@ struct ParkRecord: Codable, Sendable, Equatable {
     var toolName: String?
     /// Who may signal each key, resolved when a signal arrives.
     var signalRules: [String: SignalAuthorizationRule]?
+    /// `checkpointJSON`, `elicitationJSON` and the values signalled to the park's keys are encrypted.
+    var sealed: Bool?
+    /// The question a person answers to wake the call, encoded.
+    var elicitationJSON: String?
 
     /// Whether this is the park stored at `date`. Dates read back from the catalog can differ in the last bits.
     func isParked(at date: Date) -> Bool {
@@ -186,14 +190,24 @@ public struct ToolPark: Codable, Sendable {
     public var onInput: ParkInputPolicy
     /// Who may signal each key. A key with no rule may be signalled by whoever may cancel the run.
     public var signalRules: [String: SignalAuthorizationRule]
+    /// Encrypts the checkpoint, the elicitation and the signal's value at rest.
+    public var sealed: Bool
+    /// The question a person answers to wake the call. The harness shows it where the run's approvals are asked and
+    /// clears it when the wait ends. When nobody can be asked the call runs again at once, with
+    /// ``ToolParkWake/nobodyToAsk`` set.
+    public var elicitation: ElicitationCard?
 
     public init(
         signals: [String] = [],
         until: Date? = nil,
         checkpoint: JSON? = nil,
         onInput: ParkInputPolicy = .wait,
-        signalRules: [String: SignalAuthorizationRule] = [:]
+        signalRules: [String: SignalAuthorizationRule] = [:],
+        sealed: Bool = false,
+        elicitation: ElicitationCard? = nil
     ) {
+        self.sealed = sealed
+        self.elicitation = elicitation
         self.signals = signals
         self.until = until
         self.checkpoint = checkpoint
@@ -236,6 +250,8 @@ public struct ToolParkWake: Sendable {
     public var reason: ParkWakeReason
     public var signal: ToolParkSignal?
     public var checkpoint: JSON?
+    /// The park asked a person a question, and this run has nobody who can be asked.
+    public var nobodyToAsk = false
 
     @TaskLocal public static var current: ToolParkWake?
 }

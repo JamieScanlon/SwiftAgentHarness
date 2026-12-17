@@ -164,12 +164,17 @@ public struct KeychainSecretKeyProvider: SecretStoreKeyProviding {
 /// Uses the keychain where it is reachable, and a `0600` key file otherwise.
 public struct DefaultSecretKeyProvider: SecretStoreKeyProviding {
     public let fallback: FileSecretKeyProvider
+    /// The keychain item's account; each store of encrypted data has its own key.
+    public let account: String
 
-    public init(fallbackKeyURL: URL) { self.fallback = FileSecretKeyProvider(url: fallbackKeyURL) }
+    public init(fallbackKeyURL: URL, account: String = "store-key") {
+        self.fallback = FileSecretKeyProvider(url: fallbackKeyURL)
+        self.account = account
+    }
 
     public func loadOrCreateKey() throws -> SymmetricKey {
         #if canImport(Security)
-        if let key = try? KeychainSecretKeyProvider().loadOrCreateKey() { return key }
+        if let key = try? KeychainSecretKeyProvider(account: account).loadOrCreateKey() { return key }
         #endif
         return try fallback.loadOrCreateKey()
     }

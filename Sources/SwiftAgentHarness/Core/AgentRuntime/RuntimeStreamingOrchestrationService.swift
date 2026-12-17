@@ -182,6 +182,11 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
         return await admission.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
     }
 
+    public func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return [] }
+        return await admission.pendingElicitations(conversationID: conversationID)
+    }
+
     public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
         guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { throw RunControlError.runNotInFlight }
         return try await admission.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)

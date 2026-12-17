@@ -43,10 +43,7 @@ extension ToolApprovalRuntimeService {
         isHumanOnly: Bool
     ) async -> AutomationApprovalContext? {
         guard let automation = await automation(conversationID: conversationID, runID: runID) else { return nil }
-        var canAskPerson = true
-        if let definition = automation.definition, let automationApprovalRouter {
-            canAskPerson = await automationApprovalRouter.canDeliverApprovals(for: definition)
-        }
+        let canAskPerson = await canReachOwner(of: automation.definition)
         if canAskPerson {
             await stateStore.noteAutomation(
                 PendingApprovalAutomation(reference: automation.reference, isHumanOnly: isHumanOnly),
@@ -69,6 +66,16 @@ extension ToolApprovalRuntimeService {
                 grantable: grantable
             )
         )
+    }
+
+    func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool {
+        guard let automation = await automation(conversationID: conversationID, runID: runID) else { return true }
+        return await canReachOwner(of: automation.definition)
+    }
+
+    private func canReachOwner(of definition: AutomationDefinition?) async -> Bool {
+        guard let definition, let automationApprovalRouter else { return true }
+        return await automationApprovalRouter.canDeliverApprovals(for: definition)
     }
 
     /// Lists a call that was denied because nobody could be asked, so a person can allow it from the ledger.

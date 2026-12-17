@@ -43,13 +43,23 @@ await app.setHost(ClosureTUIAppHost(
     stopComputerUse: { await transport.stopComputerUse() },
     setComputerUseTakeover: { on in await transport.setComputerUseTakeover(on) },
     computerUseLiveView: { lifecycleID, role in await transport.computerUseLiveView(lifecycleID, role: role) },
-    endComputerUseObservers: { lifecycleID in await transport.endComputerUseObservers(lifecycleID) }
+    endComputerUseObservers: { lifecycleID in await transport.endComputerUseObservers(lifecycleID) },
+    answerElicitation: { card, answer in await transport.signal(card, answer.json) }
 ))
 ```
 
 The computer-use closures map onto `POST /api/conversations/{id}/computer-use/requests/{requestID}`, `…/stop`,
 `…/takeover`, `…/runs/{lifecycleID}/live-view` (with `{"role": "observer"}` to share) and
 `DELETE …/runs/{lifecycleID}/live-view/observers`.
+
+`answerElicitation` maps onto `POST /api/conversations/{card.conversationID}/runs/{card.runID}/signals/{card.id}` with
+the answer as `value`.
+
+### Questions from MCP servers
+
+When an MCP server asks for input, a dialog names the server, shows its words under "The server says", and takes the
+form one field at a time, or shows the link to open. **Enter** goes on, **Esc** declines. The call waits without
+blocking, and sending a message instead abandons it.
 
 ### Computer use
 

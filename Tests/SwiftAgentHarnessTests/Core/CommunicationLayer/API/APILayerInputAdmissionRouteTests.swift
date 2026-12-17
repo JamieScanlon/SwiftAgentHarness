@@ -30,6 +30,7 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
     let withdrawError: InputAdmissionError?
     let returnedOnCancel: [UUID]
     let signalResult: SignalDeliveryResult
+    let elicitations: [ElicitationCard]
     let runControlError: RunControlError?
 
     init(
@@ -37,6 +38,7 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         withdrawError: InputAdmissionError? = nil,
         returnedOnCancel: [UUID] = [],
         signalResult: SignalDeliveryResult = .notFound,
+        elicitations: [ElicitationCard] = [],
         runControlError: RunControlError? = nil,
         appendResult: @escaping @Sendable (AppendInputCommand) throws -> AppendInputOutcome
     ) {
@@ -44,6 +46,7 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         self.withdrawError = withdrawError
         self.returnedOnCancel = returnedOnCancel
         self.signalResult = signalResult
+        self.elicitations = elicitations
         self.runControlError = runControlError
         self.appendResult = appendResult
     }
@@ -111,6 +114,11 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
         _ = (conversationID, requestId)
         await recorder.recordSignal(runID, key, value, sender)
         return signalResult
+    }
+
+    func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        _ = conversationID
+        return elicitations
     }
 
     func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
@@ -468,6 +476,31 @@ struct APILayerInputAdmissionRouteTests {
         let cancel = try #require(await runtime.recorder.cancels.first)
         #expect(cancel.1 == .keep)
         #expect(cancel.0?.principal == InputSubmitter.localPrincipal)
+    }
+
+    @Test("GET /elicitations lists the questions waiting for a person, with the key that answers each")
+    func elicitationsRoute() async throws {
+        let conversationID = UUID()
+        let runtime = InputRouteRuntimeStub(elicitations: [ElicitationCard(
+            id: "elicitation-1", serverName: "tracker", heading: "h", untrustedMessage: "Which team?",
+            fields: [ElicitationCard.Field(name: "team", label: "Team", required: true)], expiresAtMs: 5
+        )]) { _ in throw InputAdmissionError.runNotInFlight }
+        try await InputRouteSupport.withRoutes(conversationID: conversationID, runtime: runtime) { app in
+            try await app.testing().test(.GET, "/api/conversations/\(conversationID.uuidString)/elicitations", afterResponse: { res async throws in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: .cacheControl) == "no-store")
+                let cards = try InputRouteSupport.json(res)["elicitations"] as? [[String: Any]]
+                #expect(cards?.first?["id"] as? String == "elicitation-1")
+                #expect(cards?.first?["untrustedMessage"] as? String == "Which team?")
+                #expect(cards?.first?["expiresAtMs"] as? Int == 5)
+            })
+            try await app.testing().test(.GET, "/api/conversations/\(UUID().uuidString)/elicitations", afterResponse: { res async throws in
+                #expect(res.status == .notFound)
+            })
+            try await app.testing().test(.GET, "/api/conversations/nope/elicitations", afterResponse: { res async throws in
+                #expect(res.status == .badRequest)
+            })
+        }
     }
 
     @Test("POST /runs/{runId}/signals/{key} delivers the value as the caller and maps each result")

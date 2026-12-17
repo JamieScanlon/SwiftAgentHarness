@@ -132,6 +132,7 @@ final class RestartRecoveryEnvironment: Sendable {
     let lifetimes: ProcessLifetimeRegistry
     let recoveryLane: RecoveryLane
     let startupFinished = StartupGate()
+    let parkSealer = ParkSealer()
     private let fence = Mutex(false)
     private let policy: Mutex<RestartRecoveryPolicy>
     private let parks = Mutex(ParkPolicy())

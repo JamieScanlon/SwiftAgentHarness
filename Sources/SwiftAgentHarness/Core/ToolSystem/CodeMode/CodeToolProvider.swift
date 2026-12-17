@@ -185,7 +185,7 @@ struct CodeToolProvider: ToolProvider {
         else { return nil }
         return CodeModeResume(
             nestedCallID: nestedCallID,
-            wake: ToolParkWake(reason: wake.reason, signal: wake.signal, checkpoint: fields["checkpoint"])
+            wake: ToolParkWake(reason: wake.reason, signal: wake.signal, checkpoint: fields["checkpoint"], nobodyToAsk: wake.nobodyToAsk)
         )
     }
 

@@ -59,7 +59,7 @@ struct MCPEraDetectionTests {
         #expect(viaError.callLog == ["discover"])
     }
 
-    @Test("HTTP: a non-modern 4xx falls back to initialize")
+    @Test("HTTP: a 400 that isn't a modern error falls back to initialize")
     func httpLegacy() async throws {
         let probe = ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 400)], initialize: [.answered(version: legacy)])
         let verdict = try await detector.detect(server: "s", pin: .auto, remembered: nil, probe: probe)
@@ -67,6 +67,55 @@ struct MCPEraDetectionTests {
         #expect(verdict.version == legacy)
         #expect(probe.callLog == ["discover", "initialize"])
         #expect(verdict.attempts.map(\.outcome) == ["rejected 400", "answered \(legacy)"])
+    }
+
+    @Test("HTTP: 401 and 403 start authorization, never a fallback", arguments: [401, 403])
+    func httpAuthorization(status: Int) async throws {
+        for (pin, remembered) in [(MCPProtocolPin.auto, MCPProtocolEra?.none), (.auto, .modern), (.modern, nil)] {
+            let probe = ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: status)], initialize: [.answered(version: legacy)])
+            do {
+                _ = try await detector.detect(server: "s", pin: pin, remembered: remembered, probe: probe)
+                Issue.record("expected authorization to be required")
+            } catch let error as MCPEraDetectionError {
+                guard case .authorizationRequired("s", status, _) = error else {
+                    Issue.record("unexpected error \(error)")
+                    continue
+                }
+                #expect(!error.isRetryable)
+            }
+            #expect(probe.callLog == ["discover"])
+        }
+        // The same holds for the legacy handshake, reached by a fallback or a pin.
+        let afterFallback = ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 400)], initialize: [.rejected(code: status)])
+        await #expect { try await detector.detect(server: "s", pin: .auto, remembered: nil, probe: afterFallback) } throws: {
+            if case .authorizationRequired? = $0 as? MCPEraDetectionError { return true }
+            return false
+        }
+    }
+
+    @Test("HTTP: any other status, or no answer, is a connection error to retry, never a verdict",
+          arguments: [404, 405, 406, 429, 500, 503, nil] as [Int?])
+    func httpNoVerdict(status: Int?) async throws {
+        let answer = status.map { MCPHandshakeResult.rejected(code: $0) } ?? .noAnswer
+        for (pin, remembered) in [(MCPProtocolPin.auto, MCPProtocolEra?.none), (.auto, .modern), (.modern, nil)] {
+            let probe = ScriptedEraProbe(.streamableHTTP, discover: [answer], initialize: [.answered(version: legacy)])
+            do {
+                _ = try await detector.detect(server: "s", pin: pin, remembered: remembered, probe: probe)
+                Issue.record("expected a connection error")
+            } catch let error as MCPEraDetectionError {
+                guard case .connectionFailed = error else {
+                    Issue.record("unexpected error \(error)")
+                    continue
+                }
+                #expect(error.isRetryable)
+            }
+            #expect(probe.callLog == ["discover"])
+        }
+        let rememberedLegacy = ScriptedEraProbe(.streamableHTTP, discover: [.answered(version: modern)], initialize: [answer])
+        await #expect(throws: MCPEraDetectionError.self) {
+            try await detector.detect(server: "s", pin: .auto, remembered: .legacy, probe: rememberedLegacy)
+        }
+        #expect(rememberedLegacy.callLog == ["initialize"])
     }
 
     @Test("-32022 is never a fallback signal: negotiate a common version or fail naming both sides")
@@ -147,7 +196,7 @@ struct MCPEraDetectionTests {
         let verdict = try await detector.detect(server: "s", pin: .auto, remembered: .modern, probe: stillModern)
         #expect(verdict.source == .remembered)
         #expect(stillModern.callLog == ["discover"])
-        let downgraded = ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 404)], initialize: [.answered(version: legacy)])
+        let downgraded = ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 400)], initialize: [.answered(version: legacy)])
         let reprobed = try await detector.detect(server: "s", pin: .auto, remembered: .modern, probe: downgraded)
         #expect(reprobed.era == .legacy)
         #expect(reprobed.source == .probe)
@@ -175,7 +224,7 @@ struct MCPEraVerdictStoreTests {
         #expect(remote != MCPServerConfigKey.remote(url: "https://y/mcp", headerNames: ["Authorization"]))
     }
 
-    @Test("The resolver records a new verdict, keeps a remembered one, and forgets one that fails")
+    @Test("The resolver records a new verdict, keeps a remembered one, and forgets only one an answer disproves")
     func resolver() async throws {
         let store = InMemoryMCPEraVerdictStore()
         let resolver = MCPEraResolver(store: store)
@@ -186,8 +235,18 @@ struct MCPEraVerdictStoreTests {
         #expect(await store.verdict(forConfigKey: "k1")?.era == .modern)
         let second = try await resolver.resolve(record, probe: ScriptedEraProbe(.streamableHTTP, discover: [.answered(version: "2026-07-28")]))
         #expect(second.eraSource == .remembered)
+        for outage in [MCPHandshakeResult.noAnswer, .rejected(code: 503), .rejected(code: 401)] {
+            await #expect(throws: MCPEraDetectionError.self) {
+                try await resolver.resolve(record, probe: ScriptedEraProbe(.streamableHTTP, discover: [outage]))
+            }
+            #expect(await store.verdict(forConfigKey: "k1")?.era == .modern)
+        }
         await #expect(throws: MCPEraDetectionError.self) {
-            try await resolver.resolve(record, probe: ScriptedEraProbe(.streamableHTTP, discover: [.noAnswer, .noAnswer]))
+            try await resolver.resolve(record, probe: ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 400)], initialize: [.noAnswer]))
+        }
+        #expect(await store.verdict(forConfigKey: "k1") == nil)
+        await #expect(throws: MCPEraDetectionError.self) {
+            try await resolver.resolve(record, probe: ScriptedEraProbe(.streamableHTTP, discover: [.rejected(code: 503)]))
         }
         #expect(await store.verdict(forConfigKey: "k1") == nil)
     }

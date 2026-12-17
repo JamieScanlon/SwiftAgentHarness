@@ -1686,6 +1686,22 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             }
         }
 
+        conversationsPath.get(":id", "elicitations") { req async -> Response in
+            guard let uuid = Self.parseConversationID(req) else { return Response(status: .badRequest) }
+            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+                return forbidden
+            }
+            guard await dependencies.conversation.apiGetConversation(id: uuid) != nil else {
+                return Response(status: .notFound)
+            }
+            let pending = PendingElicitationsResponse(elicitations: await dependencies.runtime.apiPendingElicitations(conversationID: uuid))
+            guard let data = try? JSONEncoder().encode(pending) else { return Response(status: .internalServerError) }
+            var headers = HTTPHeaders()
+            headers.add(name: .contentType, value: "application/json")
+            headers.add(name: .cacheControl, value: "no-store")
+            return Response(status: .ok, headers: headers, body: .init(data: data))
+        }
+
         conversationsPath.post(":id", "pause") { req async -> Response in
             let uuid: UUID
             switch await APIRunControlHTTP.target(req, path: "pause", dependencies: dependencies) {

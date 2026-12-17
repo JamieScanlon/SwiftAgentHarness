@@ -145,7 +145,7 @@ public enum MCPContentBlock: Sendable, Equatable {
 }
 
 /// A request for input a modern server returned with `resultType: "input_required"`.
-public enum MCPInputRequest: Sendable, Equatable {
+public enum MCPInputRequest: Sendable, Equatable, Codable {
     /// A question for a person. `url` is set for URL-mode elicitation (a sign-in link to open).
     case elicitation(message: String, requestedSchema: MCPValue?, url: String?)
     case roots
@@ -154,7 +154,7 @@ public enum MCPInputRequest: Sendable, Equatable {
 }
 
 /// The harness's answer to one input request; the session encodes it for the wire.
-public enum MCPInputResponse: Sendable, Equatable {
+public enum MCPInputResponse: Sendable, Equatable, Codable {
     /// The roots the operator configured for this server.
     case roots([MCPRoot])
     /// A person's answer to an elicitation.
@@ -173,7 +173,7 @@ public struct MCPRoot: Sendable, Equatable, Codable {
     }
 }
 
-public enum MCPElicitationAnswer: Sendable, Equatable {
+public enum MCPElicitationAnswer: Sendable, Equatable, Codable {
     case accept(content: MCPValue?)
     case decline
     case cancel
