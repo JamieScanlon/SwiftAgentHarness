@@ -59,7 +59,7 @@ have been removed.
 
 ## B. MCP client
 
-The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27.0. `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
+The harness logic in `Sources/SwiftAgentHarness/Cross-Cutting/Extensibility/MCP/` runs on SwiftAgentKit 0.27.0 and the fixes after it (`1d4d577`, not yet tagged). `MCPServerConnections` connects the servers and `MCPHarnessToolProvider` offers their tools; the
 orchestrator no longer dispatches MCP tools itself. `SWIFTAGENTKIT_MCP_CHANGE_REQUEST.md` says how each requested
 change was verified and what is still open there.
 
@@ -81,8 +81,8 @@ change was verified and what is still open there.
     declared meanwhile.
   - A server that couldn't be reached at startup has no tools to call. It is tried again in the background when the
     tool list is read, which doesn't wait for it.
-  - A legacy server that forgot the session, as after a restart, refuses the call and a plain read after it. It is
-    connected again, and the model is told to call again if it still needs to.
+  - A legacy server that forgot the session, as after a restart, answers `404`, and SwiftAgentKit ends the connection.
+    It is connected again, and the model is told the call may not have run and to call again if it still needs to.
   - Failed attempts are spaced out, from one second up to a minute. A server that needs a person to sign in is left
     alone until somebody connects it.
 - **A read-only claim needs trust.** Being read-only can skip an approval, so a tool's own `readOnlyHint` counts only
@@ -104,8 +104,9 @@ change was verified and what is still open there.
 ### Gaps
 
 - **A sign-in can still open on a reconnect** when the host passes its own `MCPOAuthHandler` or its own `MCPManager`:
-  SwiftAgentKit runs the sign-in inside the reconnect. A host's handler can check
-  `MCPServerConnections.isReconnectingOnItsOwn` first. Without a handler, no browser opens.
+  SwiftAgentKit runs the sign-in inside the reconnect. Such a host can pass `MCPOAuthHandler(allowsNewSignIn: false)`
+  to never start one, or check `MCPServerConnections.isReconnectingOnItsOwn` in its own callback receiver. Without a
+  handler, no browser opens.
 - **A change during a reopening can be missed.** SwiftAgentKit reports a reopened subscription when it asks for it, not
   when the server confirms it. A change between the two shows up after `ttlMs`.
 - **Resources can't be read by the model.** No harness tool reads MCP resources, so a resource link in a result names

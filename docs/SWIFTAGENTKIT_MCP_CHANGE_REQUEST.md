@@ -2,7 +2,7 @@
 
 **Date Created:** 2026-12-12
 **Date Updated:** 2026-12-17
-**Classification:** Temporary (change request, until the open follow-ups are closed)
+**Classification:** Temporary (change request; everything asked for is delivered)
 
 **From:** SwiftAgentHarness
 **For:** the SwiftAgentKit maintainers (`SwiftAgentKitMCP`, `SwiftAgentKitOrchestrator`)
@@ -10,9 +10,9 @@
 
 ## Status
 
-Delivered in SwiftAgentKit 0.27.0 (`6ea2106`), which this repository requires. The twelve items came with `b171615`,
-the follow-ups below with `ab0b9bb`. The release has the same MCP code as `ab0b9bb`; the two open follow-ups below are
-not in it. "Live" means tests in this repository ran it
+Delivered in SwiftAgentKit 0.27.0 (`6ea2106`) and in `1d4d577` after it, which this repository requires. The twelve
+items came with `b171615`, the first four follow-ups with `ab0b9bb` (the MCP code of 0.27.0), the last two with
+`1d4d577`. "Live" means tests in this repository ran it
 against a stdio process or a localhost HTTP server (`MCPLiveConnectionTests`). "Kit" means SwiftAgentKit's own tests
 cover it, which we ran at `ab0b9bb`: 288 passed. Nothing was run against a third-party MCP server.
 
@@ -31,7 +31,7 @@ cover it, which we ran at `ab0b9bb`: 288 passed. Nothing was run against a third
 | R11 authorization | Kit | no sign-in was run from this repository |
 | R12 dispatch | Live | `mcpToolDispatch: .host`, through the whole runtime |
 
-### Follow-ups, closed
+### Follow-ups, closed in 0.27.0
 
 All four were verified live.
 
@@ -42,16 +42,15 @@ All four were verified live.
 | Input kinds were the same for both eras | `MCPInputRequestHandler(legacyKinds:modernKinds:respond:)` | declares elicitation for the modern era only, and no longer connects a server twice to do so |
 | Reopened subscriptions were silent | `onSubscriptionReopen(_:)` | counted in `MCPServerCounters`, and the tool list is read again |
 
-### Follow-ups, open
+### Follow-ups, closed later
 
-1. **A forgotten session goes unnoticed.** When a legacy HTTP server restarts, it answers `404` to the old session. The
-   client stays `connected`, and every later call fails. When the `404` has a JSON-RPC body, its status is lost too:
-   the error is a plain "Session not found". MCP asks the client to start a new session. Ending the connection, with an
-   error that says so, would be enough. The harness finds out with an extra `tools/list` after a refused call.
-2. **The default sign-in handler contradicts its documentation.** `MCPManager.init` says that without an `oauthHandler`
-   no browser is opened. `createClients` and `reconnectClient(named:)` both create a default `MCPOAuthHandler`, which
-   opens one and waits up to five minutes. A way to reconnect without a sign-in would help: the harness passes its own
-   handler that refuses.
+Both came with `1d4d577`, on SwiftAgentKit's `release/0.27.1` branch and not yet tagged. This repository requires that
+commit. SwiftAgentKit's own MCP tests passed there: 293.
+
+| Follow-up | In SwiftAgentKit | In the harness |
+|---|---|---|
+| A forgotten session went unnoticed | a legacy server's `404` to the session, with or without a JSON-RPC body, ends the connection with `MCPSessionExpiredError` | the extra read after a refused call is gone; the connection is replaced, and the model is told the call may not have run. Verified live |
+| The default sign-in handler contradicted its documentation | the documentation now says a default handler opens the browser; `MCPOAuthHandler(allowsNewSignIn: false)` uses stored sign-ins only | not used: the harness needs a sign-in when a person connects a server and none on its own reconnects, so it keeps its own handler. A host with its own manager can pass it |
 
 ## Why
 
