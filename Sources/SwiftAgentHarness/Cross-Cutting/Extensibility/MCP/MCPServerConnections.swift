@@ -4,9 +4,9 @@ import Logging
 import SwiftAgentKit
 import SwiftAgentKitMCP
 
-/// The server refused a call because it no longer knew the connection, which has been replaced since.
+/// The server no longer knew the connection's session, which has been replaced since.
 struct MCPConnectionReplacedError: Error {
-    var refusal: any Error
+    var expiry: MCPSessionExpiredError
 }
 
 /// One MCP server as SwiftAgentKit's manager connects it. The client is looked up by name for every request, so a
@@ -55,41 +55,16 @@ public struct SwiftAgentKitMCPServerSession: MCPServerSession {
                 name: name, arguments: arguments, inputResponses: inputResponses, requestState: requestState,
                 timeout: .seconds(timeout)
             )
-        } catch let refusal {
-            guard let reconnect, await isForgotten(client, after: refusal) else { throw refusal }
-            do { try await reconnect(client) } catch { throw refusal }
-            throw MCPConnectionReplacedError(refusal: refusal)
+        } catch let expiry as MCPSessionExpiredError {
+            guard let reconnect else { throw expiry }
+            do { try await reconnect(client) } catch { throw expiry }
+            throw MCPConnectionReplacedError(expiry: expiry)
         }
     }
 
     private func client() async throws -> MCPClient {
         for client in await manager.clients where await client.name == serverName { return client }
         throw MCPClient.MCPClientError.notConnected
-    }
-
-    /// Whether the server lost a legacy connection's session, as by a restart, which the client doesn't notice: after
-    /// a call, such a server refuses a plain read as well.
-    private func isForgotten(_ client: MCPClient, after refusal: any Error) async -> Bool {
-        guard Self.isRefusal(refusal), await client.connectionInfo?.era == .legacy else { return false }
-        do {
-            _ = try await client.listTools(timeout: .seconds(5))
-            return false
-        } catch {
-            return Self.isRefusal(error)
-        }
-    }
-
-    /// Whether the server answered and said no, as opposed to being slow, down or overloaded: then the connection may
-    /// still be good, and replacing it would cut off other calls.
-    private static func isRefusal(_ error: any Error) -> Bool {
-        switch error {
-        case is MCPCallError, is MCPClient.MCPClientError, is ToolCallTimeoutError, is MCPRequestTimeoutError, is CancellationError:
-            return false
-        case RemoteTransport.RemoteTransportError.serverError(let status, _):
-            return (400..<500).contains(status) && ![401, 403, 429].contains(status)
-        default:
-            return !(error is RemoteTransport.RemoteTransportError)
-        }
     }
 }
 

@@ -23,7 +23,7 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", from: "0.27.0"),
+        .package(url: "https://github.com/JamieScanlon/SwiftAgentKit.git", revision: "1d4d5772d0665ce2a2ae28d345cb38d7350c65e4"),
         .package(url: "https://github.com/JamieScanlon/OllamaKit.git", from: "1.0.8"),
     //    .package(url: "https://github.com/JamieScanlon/OllamaKit.git", revision: "56f78f94c1684bffd2bf61d62f4eb539cd04645f"),
         .package(url: "https://github.com/vapor/vapor.git", from: "4.121.4"),

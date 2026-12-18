@@ -354,12 +354,15 @@ struct MCPLiveConnectionTests {
         let provider = await connections.toolProvider()
         #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
         session.withLock { $0 = "two" }
+        server.forgetRequests()
         let refused = try await provider.executeTool(Self.call("mcp__web__echo"))
         #expect(!refused.success)
         #expect(refused.content.contains("call it again"))
-        #expect(server.count("tools/call") == 2)
+        #expect(server.count("tools/call") == 1)
+        // The first refusal ends the old session: nothing else is sent with it.
+        #expect(server.requests.filter { $0.headers["mcp-session-id"] == "one" }.count == 1)
         #expect(try await provider.executeTool(Self.call("mcp__web__echo")).content == "done")
-        #expect(server.count("initialize") == 2)
+        #expect(server.count("initialize") == 1)
         await connections.shutdown()
     }
 

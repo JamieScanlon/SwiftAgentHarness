@@ -186,8 +186,9 @@ public actor MCPHarnessToolProvider: ToolProvider {
             return failure(call, Self.signInRenewedText)
         } catch let error as MCPConnectionReplacedError {
             return failure(
-                call, "The MCP server \(call.serverName) no longer knew the connection and refused the call "
-                    + "(\(error.refusal.localizedDescription)). It has been connected again, so call it again if it's still needed."
+                call, "The MCP server \(call.serverName) no longer knew the connection, possibly because it restarted, "
+                    + "so the call may not have run. It has been connected again: check whether it took effect, and call it "
+                    + "again if it's still needed."
             )
         } catch let error where Self.wasNotSent(error) {
             return failure(call, "The MCP server \(call.serverName) can't be reached, so the call wasn't made. \(error.localizedDescription)")
