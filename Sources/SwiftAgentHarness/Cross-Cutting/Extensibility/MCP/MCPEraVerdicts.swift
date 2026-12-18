@@ -47,9 +47,9 @@ public actor FileMCPEraVerdictStore: MCPEraVerdictStoring {
     private let url: URL
     private var cache: [String: MCPStoredEraVerdict]?
 
-    public init(url: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".swiftAgentHarness/mcp/era-verdicts.json")) {
-        self.url = url
+    public init(url: URL? = nil) {
+        self.url = url ?? FileManager.default.sahHomeDirectory
+            .appendingPathComponent(".swiftAgentHarness/mcp/era-verdicts.json")
     }
 
     public func verdict(forConfigKey key: String) -> MCPStoredEraVerdict? { load()[key] }

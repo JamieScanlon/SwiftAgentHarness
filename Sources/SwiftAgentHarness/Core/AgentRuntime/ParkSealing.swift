@@ -18,7 +18,7 @@ final class ParkSealer: Sendable {
 
     static var defaultKeyProvider: any SecretStoreKeyProviding {
         DefaultSecretKeyProvider(
-            fallbackKeyURL: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".swiftAgentHarness/park-key"),
+            fallbackKeyURL: FileManager.default.sahHomeDirectory.appendingPathComponent(".swiftAgentHarness/park-key"),
             account: "park-key"
         )
     }
