@@ -361,25 +361,20 @@ extension OrchestratorRuntimeService {
     /// it. Written only when the policy-filtered catalog changes, so the cached prefix stays byte-stable.
     private func persistDeferredToolDirectoryIfChanged(_ candidates: [DeferredToolCandidate], conversation: ModelConversation) async {
         let rendered = DeferredToolDirectory.render(candidates)
-        guard rendered?.text != DeferredToolDirectory.text(from: conversation.metadata),
-              var latest = await deps.persistenceDomain.modelConversation(id: conversation.id)
-        else { return }
-        latest.metadata = DeferredToolDirectory.replacingText(rendered?.text, in: latest.metadata)
-        await persistConversationMetadata(latest)
+        guard rendered?.text != DeferredToolDirectory.text(from: conversation.metadata) else { return }
+        await mutateConversationMetadata(conversationID: conversation.id) {
+            DeferredToolDirectory.replacingText(rendered?.text, in: $0)
+        }
         if let rendered {
             deps.logger?.info("[ToolSearch] directory conversation=\(conversation.id) tier=\(rendered.tier.rawValue) tools=\(candidates.count)")
         }
     }
 
-    private func persistConversationMetadata(_ conversation: ModelConversation) async {
-        var conversation = conversation
-        conversation.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(conversation)
-        guard let metadata = conversation.metadata else { return }
+    private func mutateConversationMetadata(conversationID: UUID, _ change: @Sendable (JSON?) -> JSON?) async {
         do {
-            try await deps.persistenceDomain.persistConversationMetadataToCache(conversationID: conversation.id, metadata: metadata)
+            try await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID, change)
         } catch {
-            deps.logger?.warning("[ToolSearch] Failed to persist conversation metadata for \(conversation.id): \(error)")
+            deps.logger?.warning("[ToolSearch] Failed to persist conversation metadata for \(conversationID): \(error)")
         }
     }
 
@@ -392,7 +387,7 @@ extension OrchestratorRuntimeService {
         trigger: DeferredToolLoadTrigger,
         queries: [String] = []
     ) async {
-        guard !names.isEmpty, var conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
+        guard !names.isEmpty, let conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
         let newlyLoaded = Set(names).subtracting(DeferredToolLoading.loadedToolNames(from: conversation.metadata))
         guard !newlyLoaded.isEmpty else { return }
         do {
@@ -407,8 +402,9 @@ extension OrchestratorRuntimeService {
         deps.logger?.info(
             "[ToolSearch] loaded conversation=\(conversationID) trigger=\(trigger.rawValue) tools=\(newlyLoaded.sorted().joined(separator: ",")) queries=\(queries.joined(separator: " | "))"
         )
-        conversation.metadata = DeferredToolLoading.mergingLoadedToolNames(newlyLoaded, into: conversation.metadata)
-        await persistConversationMetadata(conversation)
+        await mutateConversationMetadata(conversationID: conversationID) {
+            DeferredToolLoading.mergingLoadedToolNames(newlyLoaded, into: $0)
+        }
     }
 
     func buildToolTurnPolicySnapshot(

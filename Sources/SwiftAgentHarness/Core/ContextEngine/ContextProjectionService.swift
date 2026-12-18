@@ -1021,19 +1021,12 @@ actor ContextProjectionService {
         let workspace = workspaceSectionContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tier1 = tier1MemorySectionContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !workspace.isEmpty || !tier1.isEmpty else { return }
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        updated.metadata = ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
-            workspaceInstructionSection: workspace,
-            tier1Content: tier1,
-            snapshotGeneration: memorySnapshotGeneration,
-            into: updated.metadata
-        )
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
+        _ = try? await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID) {
+            ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
+                workspaceInstructionSection: workspace,
+                tier1Content: tier1,
+                snapshotGeneration: memorySnapshotGeneration,
+                into: $0
             )
         }
     }
@@ -1042,17 +1035,12 @@ actor ContextProjectionService {
         conversationID: UUID,
         reason: CacheBreakEventReason
     ) async {
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        guard ConversationMetadataFrozenMemoryTier1.frozenSlice(from: updated.metadata) != nil else { return }
-        updated.metadata = ConversationMetadataFrozenMemoryTier1.clearingFrozenMemoryTier1(from: updated.metadata)
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
-            )
-        }
+        let cleared = try? await deps.persistenceDomain.mutateConversationMetadata(
+            conversationID: conversationID,
+            if: { ConversationMetadataFrozenMemoryTier1.frozenSlice(from: $0) != nil },
+            { ConversationMetadataFrozenMemoryTier1.clearingFrozenMemoryTier1(from: $0) }
+        )
+        guard cleared == true else { return }
         deps.logger?.info(
             "[ContextProjectionService] cache-breaking event \(reason.rawValue) cleared frozen memory tier1 for \(conversationID)"
         )
@@ -1067,18 +1055,8 @@ actor ContextProjectionService {
               ConversationMetadataFrozenSkillsIndex.frozenSkillsIndexXML(from: conversation.metadata) == nil else {
             return
         }
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        updated.metadata = ConversationMetadataFrozenSkillsIndex.mergingFrozenSkillsIndex(
-            xml: frozenSkillsIndexXML,
-            into: updated.metadata
-        )
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
-            )
+        _ = try? await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID) {
+            ConversationMetadataFrozenSkillsIndex.mergingFrozenSkillsIndex(xml: frozenSkillsIndexXML, into: $0)
         }
     }
 }

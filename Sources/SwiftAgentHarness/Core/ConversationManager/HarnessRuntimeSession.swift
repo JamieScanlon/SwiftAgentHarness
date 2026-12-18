@@ -862,14 +862,11 @@ public actor HarnessRuntimeSession {
     /// point, which starts a new prompt series and pays one full cache write.
     public func requestPromptRefresh(conversationID: UUID) async throws {
         let domain = runtimeDependencies.persistenceDomain
-        guard var conversation = await domain.modelConversation(id: conversationID) else {
+        guard await domain.modelConversation(id: conversationID) != nil else {
             throw ConversationServiceError.conversationNotFound
         }
-        conversation.metadata = PromptSeriesPolicy.bumpingRefreshGeneration(in: conversation.metadata)
-        conversation.updatedAt = Date()
-        await domain.replaceConversationInRegistry(conversation)
-        if let metadata = conversation.metadata {
-            try await domain.persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
+        try await domain.mutateConversationMetadata(conversationID: conversationID) {
+            PromptSeriesPolicy.bumpingRefreshGeneration(in: $0)
         }
     }
 

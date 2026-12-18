@@ -601,14 +601,15 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
         policy: ConversationExplicitToolPolicy,
         skipControlPlaneRevisionBump: Bool
     ) async throws {
-        guard var conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else {
+        guard await deps.persistenceDomain.modelConversation(id: conversationID) != nil else {
             throw ConversationServiceError.conversationNotFound
         }
-        var prefs = conversation.routingPrefs ?? ConversationRoutingPrefs()
-        prefs.explicitToolPolicy = policy
-        conversation.routingPrefs = prefs
-        await deps.persistenceDomain.replaceConversationInRegistry(conversation)
-        if let refreshed = await deps.persistenceDomain.modelConversation(id: conversationID) {
+        let refreshed = await deps.persistenceDomain.mutateConversationInRegistry(conversationID: conversationID) {
+            var prefs = $0.routingPrefs ?? ConversationRoutingPrefs()
+            prefs.explicitToolPolicy = policy
+            $0.routingPrefs = prefs
+        }
+        if let refreshed {
             try await deps.persistenceDomain.syncConversationCatalogStateToSessionBackend(conversation: refreshed)
         }
         if !skipControlPlaneRevisionBump {

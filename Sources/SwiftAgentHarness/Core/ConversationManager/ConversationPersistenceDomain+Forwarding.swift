@@ -72,6 +72,61 @@ extension ConversationPersistenceDomain {
         stack.conversationManager.replaceConversationInRegistry(conversation, transcript: transcript)
     }
 
+    /// Changes the registry's current copy of a conversation in one step, and returns the result. Reading a copy,
+    /// awaiting, and replacing the conversation with it instead undoes whatever was written in between.
+    @discardableResult
+    func mutateConversationInRegistry(
+        conversationID: UUID,
+        _ change: @Sendable (inout ModelConversation) -> Void
+    ) -> ModelConversation? {
+        guard var conversation = modelConversation(id: conversationID) else { return nil }
+        change(&conversation)
+        replaceConversationInRegistry(conversation)
+        return modelConversation(id: conversationID)
+    }
+
+    /// Changes a conversation's metadata in one step and saves it, unless `condition` turns the current metadata down.
+    @discardableResult
+    func mutateConversationMetadata(
+        conversationID: UUID,
+        if condition: @Sendable (JSON?) -> Bool = { _ in true },
+        _ change: @Sendable (JSON?) -> JSON?
+    ) throws -> Bool {
+        guard let current = modelConversation(id: conversationID), condition(current.metadata) else { return false }
+        let metadata = change(current.metadata)
+        mutateConversationInRegistry(conversationID: conversationID) {
+            $0.metadata = metadata
+            $0.updatedAt = Date()
+        }
+        if let metadata { try persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata) }
+        return true
+    }
+
+    /// Takes a run's changes from `copy`: its messages, turns, run state and activity dates. Every other field keeps
+    /// the registry's value, since it may have been written after `copy` was read.
+    @discardableResult
+    func applyRunChanges(from copy: ModelConversation) -> ModelConversation? {
+        mutateConversationInRegistry(conversationID: copy.id) { latest in
+            latest.messages = copy.messages
+            latest.turns = copy.turns
+            latest.state = copy.state
+            latest.showError = copy.showError
+            latest.errorMessage = copy.errorMessage
+            latest.agenticPhase = copy.agenticPhase
+            latest.llmRequestPhase = copy.llmRequestPhase
+            latest.resourceRunStatus = copy.resourceRunStatus
+            latest.currentRunID = copy.currentRunID
+            latest.lastActiveAt = [latest.lastActiveAt, copy.lastActiveAt].compactMap { $0 }.max()
+            latest.updatedAt = max(latest.updatedAt, copy.updatedAt)
+        }
+    }
+
+    /// Saves the metadata the registry holds now.
+    func persistCurrentConversationMetadata(conversationID: UUID) {
+        guard let metadata = modelConversation(id: conversationID)?.metadata else { return }
+        try? persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
+    }
+
     func reloadRegistryTranscriptFromActiveTip(conversationID: UUID) {
         stack.conversationManager.reloadRegistryTranscriptFromActiveTip(conversationID: conversationID)
     }

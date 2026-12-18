@@ -54,7 +54,7 @@ extension SlashCommandDispatchService {
                 convo.agenticPhase = .idle
                 convo.llmRequestPhase = nil
             }
-            await deps.persistenceDomain.replaceConversationInRegistry(convo)
+            await deps.persistenceDomain.applyRunChanges(from: convo)
             await sessionProjection.syncFromRegistry(conversationID: conversationID, conversation: convo)
         }
         let (partialStream, partialContinuation) = AsyncStream.makeStream(
@@ -149,7 +149,7 @@ extension SlashCommandDispatchService {
             convo.state = .idle
             convo.agenticPhase = .idle
             convo.llmRequestPhase = nil
-            await deps.persistenceDomain.replaceConversationInRegistry(convo)
+            await deps.persistenceDomain.applyRunChanges(from: convo)
             await sessionProjection.syncFromRegistry(conversationID: conversationID, conversation: convo)
         }
         let (partialStream, partialContinuation) = AsyncStream.makeStream(

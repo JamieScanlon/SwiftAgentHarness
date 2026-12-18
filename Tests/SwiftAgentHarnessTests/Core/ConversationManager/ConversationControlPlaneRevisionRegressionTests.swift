@@ -101,6 +101,9 @@ struct ConversationControlPlaneRevisionRegressionTests {
         stale.agenticPhase = .started
         stale.llmRequestPhase = .streaming
         await fixture.services.conversationMessagingRuntimeService.update(conversation: stale)
+        let afterUpdate = try #require(await domain.modelConversation(id: conversationID))
+        #expect(afterUpdate.controlPlaneRevision == advancedRevision + 1, "the update is saved, not refused as stale")
+        #expect(afterUpdate.budgetSnapshot?.contextBudgetRemainingTokens == 28_000)
 
         try await domain.persistBudgetSnapshot(
             conversationID: conversationID,
@@ -108,7 +111,7 @@ struct ConversationControlPlaneRevisionRegressionTests {
         )
 
         let updated = await domain.modelConversation(id: conversationID)
-        #expect(updated?.controlPlaneRevision == advancedRevision + 1)
+        #expect(updated?.controlPlaneRevision == advancedRevision + 2)
         #expect(updated?.budgetSnapshot?.contextBudgetRemainingTokens == 27_000)
         #expect(updated?.agenticPhase == .started)
         #expect(updated?.llmRequestPhase == .streaming)
