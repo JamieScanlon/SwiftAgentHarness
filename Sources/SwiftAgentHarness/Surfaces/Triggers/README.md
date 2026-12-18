@@ -281,19 +281,8 @@ and three tools join it: `schedule_update`, `schedule_pause`, `schedule_resume`.
   `ScheduledTaskCreateScanner.minimumIntervalMs` (1s) are refused — `intervalMs > 0` alone admitted a
   1 ms recurring task.
 
-Still open: `timezone` is decoded on file-event payloads but neither stored on `ScheduledTask` nor
-honored by `CronSchedule`; session-scoped rows die with the process but are not dropped on
-conversation reset (no lifecycle hook is wired); `schedule_update`'s approval gate is a hard refusal
-rather than an approval prompt, pending the phase-3 tool consolidation.
-
-### Divergence: `events/` serves two roles
-
-`file-event-triggers.md` keeps the event *queue* and the *configuration store* strictly separate. We
-keep both in `events/`, discriminated by `FileEventPayload.type`: `immediate` is a queue event,
-`periodic` / `one-shot` are registrations. The registration half now goes through
-`TriggerRegistrationService`, so those rows get creator stamping and an audit trail and are visible
-to `schedule_list` — previously they were written straight to the store with no creator and were
-both invisible and undeletable from the tools.
+Open gaps, and where `events/` departs from the spec, are in
+[SPEC_DEPARTURES.md](../../../../SPEC_DEPARTURES.md#triggers).
 
 ## Cost ceilings (`Budget/`)
 
