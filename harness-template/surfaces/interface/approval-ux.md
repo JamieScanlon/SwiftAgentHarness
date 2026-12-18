@@ -91,7 +91,7 @@ This keeps a new surface cheap: implement render + deliver + report-decision, in
 Normalize every surface's input to one set of outcomes:
 
 - `allow-once` — permit this call only.
-- `allow-always` — permit and **persist a permission rule** so future matching calls auto-approve (scope it: this exact command, this tool, this directory — the rule shape lives at the [Tool System](../../core/tool-system/permissions.md) layer). It may carry an `expiresAt` the person chose; without one it lasts until revoked.
+- `allow-always` — permit and **persist a permission rule** so future matching calls auto-approve (scope it: this exact command, this tool, this directory — the rule shape lives at the [Tool System](../../core/tool-system/permissions.md) layer). On an automation's approval, where *allow always* mints a [standing grant](../../core/tool-system/automated-approvals.md#standing-grants-approve-recurring-work-once), it may carry an `expiresAt` the person chose. Ordinary allow-always rules carry no expiry and last until revoked.
 - `deny` — reject this call; the model gets a tool error it can react to.
 - `timeout` — no answer within `timeoutMs`; resolved by `timeoutBehavior` (`allow` or `deny`, declared per request — default `deny` for anything destructive).
 - `cancelled` — the turn was cancelled out from under the request.

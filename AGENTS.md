@@ -53,3 +53,9 @@ In order to avoid flaky tests it is important that tests do not depend on shared
 ## Antipatterns
 
 - Never User `@unchecked sendable` to solve a swift 6 concurrency issue unless the object truely implements it's own thread safety guarantees. When `@unchecked sendable` is required, make sure to add code comments explaining why it's required and how it lives up to the `Sendable` guarantee
+
+## Documentation / Notes
+- Always add Date Created and Date Updated to all documentation and keep these dates updated when you make changes.
+- Classify documents as temporary or permanent. 
+  - Temporary documentation is anything that would become irrelevant in the future including but not limited to - notes on current progress, notes on historical progress, notes on decisions made, notes about future unclompleted work.
+  - Permanent documentation is anything that and external party needs to know to implement or understand this project

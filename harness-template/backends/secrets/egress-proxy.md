@@ -90,7 +90,7 @@ For each request:
 
 ### Bindings: exact hosts
 
-- **Exact hostnames only, by default.** Lowercase ASCII or punycode, no ports, no wildcards. A secret with no hosts is never substituted. It is still usable through in-process references.
+- **Exact hostnames only, by default.** Lowercase ASCII or punycode, no ports, no wildcards. HTTPS to an IP literal is never intercepted, because no leaf certificate is issued for an address, so a binding is always a name. A secret with no hosts is never substituted. It is still usable through in-process references.
 - **The agent proposes, the human decides.** Hosts come from the masked request's editable list, or from the operator's CLI or settings. A refusal message gives the exact command to add the host, so the human takes an informed step, never an automatic one.
 - **Where the value goes is part of the binding when the scheme needs it.** Most APIs take a bearer header. Some take a vendor header (`x-api-key`, `api-key`) or a query parameter (`?key=`). Substituting wherever the placeholder appears covers all of these. If you restrict substitution to declared locations to reduce reflection, declare them per binding.
 - **Hostname binding is not IP pinning.** A compromised resolver can send an allowed name to another address. The SSRF ranges below close the internal-address case. Pinning certificates or IPs is out of scope.
@@ -107,10 +107,10 @@ A binding protects the *credential*. A request without any placeholder can still
 ### TLS interception
 
 - **One CA per harness start.** Create the private key mode `0600` from its first byte, in a `0700` directory, with no symlink following, and remove it at shutdown. Never install the CA in the system trust store. Issue leaf certificates with a short lifetime (a day), renewed on demand without replacing the CA, so running children keep trusting the same issuer. Include the key identifiers strict clients require.
-- **Distribute a combined bundle.** Give the child the public roots plus the proxy CA, through the variables above. Watch for asymmetries between runtimes. Some variables *replace* the trust store (OpenSSL's `SSL_CERT_FILE`, curl's bundle) and one *adds* to it (`NODE_EXTRA_CA_CERTS`). A runtime that keeps its built-in roots can complete TLS directly on a raw socket.
+- **Distribute a combined bundle.** Give the child the public roots plus the proxy CA, through the variables above. A sandbox profile that restricts file reads must still allow the system's TLS configuration directory, or OpenSSL-based clients won't start. Watch for asymmetries between runtimes. Some variables *replace* the trust store (OpenSSL's `SSL_CERT_FILE`, curl's bundle) and one *adds* to it (`NODE_EXTRA_CA_CERTS`). A runtime that keeps its built-in roots can complete TLS directly on a raw socket.
 - **Keep destination trust current.** The proxy validates upstream certificates itself. Apply distrust decisions for compromised roots to its store, and fail closed on validation errors. Never offer "disable verification" as a fix.
 - **Report health.** Surface certificate-preparation failures and an approaching CA expiry in status and doctor output. A failed interception worker closes protected egress until restart, rather than letting traffic through without substitution.
-- **Protocol limits to document:** HTTP/1.1 upstream is enough to start with. WebSocket handshakes can be substituted, but frames pass through unchanged. Non-443 HTTPS substitution is optional.
+- **Protocol limits to document:** HTTP/1.1 upstream is enough to start with. WebSocket handshakes can be substituted, but frames pass through unchanged. Non-443 HTTPS substitution is optional. Serving one request per intercepted connection, by forcing `Connection: close` on both sides, is an acceptable first implementation. It costs a handshake per request, and it avoids tracking keep-alive framing across substitutions.
 
 ### Making the proxy mandatory
 

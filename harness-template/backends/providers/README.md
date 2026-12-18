@@ -185,6 +185,7 @@ interface ProviderPlugin {
   sessionAffinity?(model, endpoint): AffinityFormat | undefined   // wire form of the provider session ID
   continuation?(model, endpoint): "thread" | "response-chain" | "socket" | undefined
   warmable?(request): boolean                          // replayable at a one-token cap, same cache key
+  toolChoiceInCacheKey?(model, endpoint): boolean      // default true until measured
   releaseSession?(providerSessionId): void             // free per-session transport state
 
   // Failover signal — classification only; policy lives in the Pool
