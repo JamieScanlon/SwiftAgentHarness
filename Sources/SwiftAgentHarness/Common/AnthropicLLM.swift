@@ -199,6 +199,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
                         cacheReadTokens: usage?.cacheReadInputTokens,
                         cacheWriteTokens: usage?.cacheCreationInputTokens,
                         usageIsProviderReported: usage != nil,
+                        cacheWriteTier: usage?.cacheWriteTier,
                         finishReason: storedFinishReason
                     )
                     emitter.finishSuccess(
@@ -284,8 +285,14 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
 
     /// Request headers beyond the defaults: the beta header an older native computer-use tool needs.
     nonisolated static func extraHeaders(for config: LLMRequestConfig) -> [String: String] {
-        guard let beta = ComputerUseNativeDialect(additionalParameters: config.additionalParameters)?.toolset.betaHeader else { return [:] }
-        return ["anthropic-beta": beta]
+        var headers: [String: String] = [:]
+        if let beta = ComputerUseNativeDialect(additionalParameters: config.additionalParameters)?.toolset.betaHeader {
+            headers["anthropic-beta"] = beta
+        }
+        if let affinity = ProviderSessionAffinityWire.extract(from: config.additionalParameters), affinity.kind == .header {
+            headers[affinity.name] = affinity.value
+        }
+        return headers
     }
 
     private func postRequest(body: Data, extraHeaders: [String: String] = [:]) async throws -> Data {
@@ -342,6 +349,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             cacheReadTokens: reportedUsage?.cacheReadTokens,
             cacheWriteTokens: reportedUsage?.cacheWriteTokens,
             usageIsProviderReported: reportedUsage != nil,
+            cacheWriteTier: CanonicalUsageExtraction.anthropicCacheWriteTier(from: usageJSON),
             finishReason: storedFinishReason
         )
         let content = contentParts.joined()
@@ -409,7 +417,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             if let native, config.availableTools.contains(where: { nativeNames.contains($0.name) }) {
                 tools.append(native.declaration)
             }
-            body["tools"] = tools
+            body["tools"] = AnthropicPromptCacheWire.markingToolSchemasEnd(tools, additionalParameters: config.additionalParameters)
             let policy = ToolChoiceTranslation.effectivePolicy(
                 config: config,
                 features: requestFeatures,
@@ -447,7 +455,17 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         var nativeCallIDs: Set<String> = []
         var encoded: [[String: Any]] = []
         encoded.reserveCapacity(messages.count)
+        let breakpointIDs = AnthropicPromptCacheWire.conversationBreakpointMessageIDs(from: config.additionalParameters)
         for message in messages {
+            let countBefore = encoded.count
+            defer {
+                if breakpointIDs.contains(message.id), encoded.count > countBefore {
+                    encoded[encoded.count - 1] = AnthropicPromptCacheWire.markingLastBlock(
+                        of: encoded[encoded.count - 1],
+                        additionalParameters: config.additionalParameters
+                    )
+                }
+            }
             switch message.role {
             case .user:
                 encoded.append(try encodeUserMessage(message, dispositions: dispositions, config: config))
@@ -613,17 +631,20 @@ struct AnthropicUsage: Sendable {
     let outputTokens: Int?
     let cacheReadInputTokens: Int?
     let cacheCreationInputTokens: Int?
+    let cacheWriteTier: ProviderCacheWriteTier?
 
     init(
         inputTokens: Int?,
         outputTokens: Int?,
         cacheReadInputTokens: Int? = nil,
-        cacheCreationInputTokens: Int? = nil
+        cacheCreationInputTokens: Int? = nil,
+        cacheWriteTier: ProviderCacheWriteTier? = nil
     ) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cacheReadInputTokens = cacheReadInputTokens
         self.cacheCreationInputTokens = cacheCreationInputTokens
+        self.cacheWriteTier = cacheWriteTier
     }
 
     init(usageJSON: [String: Any]) {
@@ -631,6 +652,7 @@ struct AnthropicUsage: Sendable {
         self.outputTokens = usageJSON["output_tokens"] as? Int
         self.cacheReadInputTokens = usageJSON["cache_read_input_tokens"] as? Int
         self.cacheCreationInputTokens = usageJSON["cache_creation_input_tokens"] as? Int
+        self.cacheWriteTier = CanonicalUsageExtraction.anthropicCacheWriteTier(from: usageJSON)
     }
 
     var normalizedUsage: NormalizedUsage {

@@ -16,6 +16,16 @@ enum CacheExpiryInference: Sendable {
         return referenceInstant.timeIntervalSince(lastModelRequestAt) >= thresholdSeconds
     }
 
+    /// A threshold is margin past the TTL; a reported lifetime longer than the threshold (a long tier) raises it so
+    /// a live long-tier entry is never inferred dead.
+    static func effectiveThresholdSeconds(_ threshold: Double, reportedTTLSeconds: Double?) -> Double {
+        guard let ttl = reportedTTLSeconds, ttl > 0 else { return threshold }
+        return max(threshold, ttl + defaultGraceSeconds)
+    }
+
+    /// Server-side grace allowed past a reported lifetime before inferring expiry.
+    static let defaultGraceSeconds: Double = 300
+
     static func resolvedThresholdSeconds(
         config: ContextCompactionConfiguration,
         providerEligibility: ProviderCacheTTLEligibility

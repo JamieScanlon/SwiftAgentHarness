@@ -7,6 +7,8 @@ public enum TriggerSource: String, Codable, Sendable, Equatable {
     case fileEvent = "file-event"
     case api
     case delegate
+    /// Something that happened on one of the owner's enrolled devices.
+    case device
 }
 
 public enum TriggerPayloadFormat: String, Codable, Sendable, Equatable {

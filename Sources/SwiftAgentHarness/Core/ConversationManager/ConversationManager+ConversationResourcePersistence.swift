@@ -87,7 +87,7 @@ extension ConversationManager {
         let sessionHarness: any HarnessSessionPersistence = harness ?? harnessSessionPersistence
         var catalog = conversation.attachmentsCatalog
         var seen = Set(catalog.map(\.id))
-        let normalizedTrust = AttachmentInputTrustCodec.sanitizedInputTrustRaw(attachmentTrustRaw)
+        let normalizedTrust = TrustLevel.decoding(storedAttachment: attachmentTrustRaw)?.rawValue
         let now = Date()
         for resource in resources where !seen.contains(resource.id) {
             let blobId = SessionBlobImageRef.parsePath(resource.filePath)

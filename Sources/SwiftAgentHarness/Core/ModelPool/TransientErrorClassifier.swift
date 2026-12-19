@@ -246,7 +246,11 @@ public enum BindingFailoverClassifier {
             return .tryNextBinding
         case .networkError(let inner):
             return classify(inner, providerID: providerID)
-        case .invalidRequest, .quotaExceeded, .authenticationFailed, .unknown,
+        case .quotaExceeded:
+            // A binding's own failure can only mean the provider's credit. Anywhere else this may be the harness's
+            // budget refusing the call, which no other model may get around.
+            return providerID == nil ? .terminal : .tryNextBinding
+        case .invalidRequest, .authenticationFailed, .unknown,
              .queueFull, .queueTimeout:
             return .terminal
         }

@@ -11,6 +11,30 @@ struct TriggerDispatchServiceTests {
         var lastSystemReminder: String?
         var lastTrust: String?
         var lastResolvedTrustClass: TrustPolicyClass?
+        var lastAutomation: AutomationReference?
+
+        func dispatchTriggerMessage(
+            conversationID: UUID,
+            text: String,
+            systemReminder: String?,
+            inputTrustRaw: String?,
+            resolvedInputTrustClass: TrustPolicyClass?,
+            enableTools: Bool,
+            enableAgents: Bool,
+            originSurface: String?,
+            originSenderID: String?,
+            originSenderIsOwner: Bool?,
+            requestID: String?,
+            automation: AutomationReference?
+        ) async throws {
+            lastAutomation = automation
+            try await dispatchTriggerMessage(
+                conversationID: conversationID, text: text, systemReminder: systemReminder,
+                inputTrustRaw: inputTrustRaw, resolvedInputTrustClass: resolvedInputTrustClass,
+                enableTools: enableTools, enableAgents: enableAgents, originSurface: originSurface,
+                originSenderID: originSenderID, originSenderIsOwner: originSenderIsOwner
+            )
+        }
 
         func dispatchTriggerMessage(
             conversationID: UUID,
@@ -58,6 +82,24 @@ struct TriggerDispatchServiceTests {
         #expect(runtime.lastSystemReminder?.contains("[trigger-context]") == true)
         #expect(runtime.lastTrust == CommEnvelopeOriginTrust.userDeferred.rawValue)
         #expect(runtime.lastResolvedTrustClass == .lowTrust)
+    }
+
+    @Test("A fire names its automation, whichever conversation it runs in", arguments: [TriggerRoutingMode.isolated, .threaded])
+    func dispatchNamesAutomation(routing: TriggerRoutingMode) async throws {
+        let conversationID = UUID()
+        let runtime = StubRuntime()
+        let dispatch = makeDispatch(runtime: runtime, createConversation: { _ in conversationID })
+        _ = try await dispatch.ingest(HarnessTrigger(
+            id: "named-\(routing.rawValue)",
+            source: .cron,
+            sourceMetadata: ["conversationID": conversationID.uuidString, "cronJobId": "nightly"],
+            payload: "do work",
+            initiator: TriggerInitiator(kind: .user),
+            trust: .userDeferred,
+            routingMode: routing
+        ))
+        #expect(runtime.lastConversationID == conversationID)
+        #expect(runtime.lastAutomation == AutomationReference(kind: .schedule, id: "nightly"))
     }
 
     @Test("threaded routing nil after admission audits unauthorized and warns")

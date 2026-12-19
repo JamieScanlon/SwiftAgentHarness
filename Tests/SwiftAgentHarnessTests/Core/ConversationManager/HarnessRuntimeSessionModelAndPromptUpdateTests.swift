@@ -233,6 +233,34 @@ struct HarnessRuntimeSessionModelAndPromptUpdateTests {
         }
     }
 
+    @Test("a run keeps its workspace: moving it is refused until the run ends, and naming the same one isn't a move")
+    func workspaceChangeRejectsDuringActiveRun() async throws {
+        let container = try Support.makeContainer()
+        let model = Support.makeModel(name: "m:latest")
+        let runtimeSession = HarnessRuntimeSession(container: container, harnessSessionPersistenceOverride: HarnessConversationTestFixtures.sharedInMemoryHarness(for: container))
+        let id = try await runtimeSession.createConversation(with: model, userSystemPrompt: "v1", workspace: .gateway(root: "/first"))
+        let conversation = try #require(await runtimeSession.currentConversation())
+        await runtimeSession.testing_ensureOrchestratorPoolEntry(model: model, conversation: conversation)
+        let controlPlane = await runtimeSession.conversationDomainServices.controlPlane
+        let activeRunID = UUID()
+        @Sendable func move(to root: String) async throws {
+            let revision = try #require(await runtimeSession.modelConversation(id: id)).controlPlaneRevision
+            try await controlPlane.patchConversation(
+                conversationID: id,
+                patch: ConversationPatch(expectedRevision: revision, workspace: WorkspaceRequest(root: root))
+            )
+        }
+
+        try await Support.withActiveStreamingRun(runtimeSession: runtimeSession, conversationID: id, runID: activeRunID) {
+            let refusal = ConversationServiceError.conversationWorkspaceChangeRunInProgress(conversationID: id, activeRunID: activeRunID)
+            await #expect(throws: refusal) { try await move(to: "/second") }
+            let body = try #require(refusal.apiLayerRESTConflictBody)
+            #expect(try JSONDecoder().decode(ConversationRunConflictBody.self, from: body).code == "workspace_change_run_in_progress")
+            try await move(to: "/first")
+            #expect(await runtimeSession.modelConversation(id: id)?.workspace?.root == "/first")
+        }
+    }
+
     @Test("prompt change rejects while run is active")
     func promptChangeRejectsDuringActiveRun() async throws {
         let container = try Support.makeContainer()

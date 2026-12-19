@@ -1,6 +1,10 @@
 # Triggers
 
-This folder implements the harness **Surfaces/Triggers** spec: non-interactive activation (cron, webhooks, file events, channels) through a normalized `Trigger` pipeline.
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-18
+**Classification:** Permanent
+
+This folder implements the harness **Surfaces/Triggers** spec: non-interactive activation (cron, webhooks, file events, channels, events from the owner's devices) through a normalized `Trigger` pipeline.
 
 Production wiring is assembled by **`TriggersRuntimeWiring`**. The host app supplies `TriggersRuntimeWiring.Configuration` (notably `dataDirectory`, optional `eventsDirectory`, and feature toggles) and injects the returned `TriggersRuntimeBundle` into its composition root alongside the agent runtime and Communication Layer.
 
@@ -55,11 +59,13 @@ At boot, the host app typically:
 3. Calls `TriggersRuntimeWiring.resolve(...)` with runtime, dedupe, conversation-creation, and delegated sub-agent ports.
 4. Registers webhook routes and starts the file-event watcher / channel listeners when enabled.
 5. Installs channel lifecycle on the agent runtime: `orchestratorRuntime.installChannelRegistry(bundle.channelRegistry, holder: channelRegistryHolder, sessionLifecycleCoordinator: bundle.channelSessionLifecycleCoordinator)` after `installAgentRuntime`.
+6. Turns on standing grants: `session.installAutomationDefinitionLookup(bundle.automationDefinitions)`, so a person's *allow always* on an automation's run mints a grant for that exact operation, and the reviewer judges automation runs against the automation's prompt. Optionally `session.installAutomationApprovalRouter(_:)` says whether an automation's owner has an approval surface; when it says no, the automation's flagged calls are denied at once with a message naming the fix, and listed by `session.deniedAutomationOperations()` for a person to allow with `session.allowDeniedAutomationOperation(id:decidedBy:)`. Optionally `session.installAutomationApprovalAuthority(_:)` says whether the person who minted a grant still holds authority over the automation; it is asked at every use.
 
 | `Configuration` field | Purpose |
 |-----------------------|---------|
 | `dataDirectory` | Root for `channels.json`, `scheduled_tasks.json`, `webhook_subscriptions.json`, `trigger_snapshots/`, `trigger_audit.jsonl`, channel locks/status |
 | `eventsDirectory` | Override for file-event queue watch path |
+| `devices` | The host's `DeviceConnections`, to take events from enrolled devices. Without it devices are told that events are unavailable |
 | `fileEventQueueEnabled` | When true, webhooks enqueue instead of direct dispatch |
 | `channelListenersEnabled` | Starts channel listener registry (default `false`) |
 | `staticWebhookRoutes` | Boot-time webhook route table |
@@ -73,7 +79,7 @@ When `routingMode: .delegated`, triggers spawn a **constrained sub-agent** (asyn
 | `channel` | Reply on same thread via channel listener |
 | `webhook` | POST to `deliveryWebhookURL` |
 | `cron` | Per `delivery` (`none` / `announce` / `webhook`) |
-| `file-event` | Audit log only |
+| `file-event`, `device` | Audit log only |
 
 Configure on webhook routes, `channels.json`, or `ScheduledTask` rows:
 
@@ -276,19 +282,8 @@ and three tools join it: `schedule_update`, `schedule_pause`, `schedule_resume`.
   `ScheduledTaskCreateScanner.minimumIntervalMs` (1s) are refused — `intervalMs > 0` alone admitted a
   1 ms recurring task.
 
-Still open: `timezone` is decoded on file-event payloads but neither stored on `ScheduledTask` nor
-honored by `CronSchedule`; session-scoped rows die with the process but are not dropped on
-conversation reset (no lifecycle hook is wired); `schedule_update`'s approval gate is a hard refusal
-rather than an approval prompt, pending the phase-3 tool consolidation.
-
-### Divergence: `events/` serves two roles
-
-`file-event-triggers.md` keeps the event *queue* and the *configuration store* strictly separate. We
-keep both in `events/`, discriminated by `FileEventPayload.type`: `immediate` is a queue event,
-`periodic` / `one-shot` are registrations. The registration half now goes through
-`TriggerRegistrationService`, so those rows get creator stamping and an audit trail and are visible
-to `schedule_list` — previously they were written straight to the store with no creator and were
-both invisible and undeletable from the tools.
+Open gaps, and where `events/` departs from the spec, are in
+[SPEC_DEPARTURES.md](../../../../SPEC_DEPARTURES.md#triggers).
 
 ## Cost ceilings (`Budget/`)
 

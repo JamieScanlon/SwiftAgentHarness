@@ -62,6 +62,43 @@ extension AgentRuntimeSessionService {
         )
     }
 
+    /// What a decided approval does to its call: an approval runs it, anything else gives it a denied result.
+    func dispatchOutcome(
+        for resolution: ToolApprovalResolution,
+        call: ToolCallRequest,
+        toolCallID: String?,
+        toolName: String,
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        configuration: AgentRuntimeTurnConfiguration,
+        approvalConversationID: UUID,
+        route: ToolApprovalRoute,
+        provenanceObserver: ToolProvenanceObserver? = nil
+    ) async -> ToolDispatchOutcome {
+        await forgetHarnessDecidedApproval(
+            resolution,
+            call: call,
+            approvalConversationID: approvalConversationID,
+            runID: runID,
+            route: route
+        )
+        guard resolution.status == .approved else {
+            return Self.approvalDeniedOutcome(for: resolution, toolCallID: toolCallID, toolName: toolName)
+        }
+        return await redispatchApprovedToolCall(
+            call: call,
+            toolCallID: toolCallID,
+            conversationID: conversationID,
+            runID: runID,
+            orchestrator: orchestrator,
+            configuration: configuration.allowing(call, by: resolution),
+            provenance: resolution.isPersonDecision
+                ? .personDecidedNow
+                : .decidedNow(observer: provenanceObserver)
+        )
+    }
+
     func approvalContractSpec(
         toolName: String,
         route: ToolApprovalRoute,
@@ -100,7 +137,8 @@ extension AgentRuntimeSessionService {
         conversationID: UUID,
         runID: UUID?,
         orchestrator: SwiftAgentKitOrchestrator,
-        configuration: AgentRuntimeTurnConfiguration
+        configuration: AgentRuntimeTurnConfiguration,
+        provenance: ToolDispatchProvenance = .personDecidedNow
     ) async -> ToolDispatchOutcome {
         let approvalConfig = await configurationApplyingToolApprovals(
             configuration,
@@ -133,8 +171,26 @@ extension AgentRuntimeSessionService {
             parentLookup: { [deps] id in
                 await deps.persistenceDomain.modelConversation(id: id)
             },
-            spawnService: subAgentSpawnServiceForRuntime()
+            spawnService: subAgentSpawnServiceForRuntime(),
+            loadDeferredTools: deferredToolLoader(conversationID: conversationID),
+            claimAllowance: allowanceClaim(conversationID: conversationID, runID: runID),
+            programs: programParkHost(conversationID: conversationID, runID: runID),
+            provenance: provenance
         )
+    }
+
+    /// Uses up an earlier allowance as the one call it covers starts.
+    func allowanceClaim(conversationID: UUID, runID: UUID?) -> ToolAllowanceClaiming {
+        { [self] binding in
+            await toolApproval.claimAllowance(conversationID: conversationID, runID: runID, binding: binding)
+        }
+    }
+
+    /// Loads deferred tools the model called directly, so later requests offer them.
+    func deferredToolLoader(conversationID: UUID) -> @Sendable ([String]) async -> Void {
+        { [orchestratorRuntime] names in
+            await orchestratorRuntime.persistLoadedDeferredTools(names, conversationID: conversationID, trigger: .directCall, queries: [])
+        }
     }
 
     func waitForToolApprovalResolution(
@@ -341,6 +397,9 @@ extension AgentRuntimeSessionService {
             projectedMemorySelectionKeysFn: { conversationID in
                 await contextProjection.cachedProjectedMemorySelectionKeys(conversationID: conversationID)
             },
+            commitSeriesFn: { conversationID, runID, tools, pinsTools in
+                await contextProjection.commitSeries(conversationID: conversationID, runID: runID, tools: tools, pinsTools: pinsTools)
+            },
             afterTurnFn: { [self] conversationID, runID, terminal in
                 await self.afterTurnContextEngineLifecycle(
                     conversationID: conversationID,
@@ -350,7 +409,7 @@ extension AgentRuntimeSessionService {
                 )
             }
         )
-        let toolPort = SessionRuntimeToolPort(
+        var toolPort = SessionRuntimeToolPort(
             consumeApprovalTimeoutsFn: { [self] conversationID, runID, iteration, modelID, lifecycleEmitter in
                 await self.consumeTimedOutToolApprovalsForRuntime(
                     conversationID: conversationID,
@@ -380,8 +439,22 @@ extension AgentRuntimeSessionService {
                     configuration: approvalConfig
                 )
             },
-            dispatchFn: { [self] call, conversationID, runID, orchestrator, snapshot, configuration, iteration, modelID, runtimePolicy, lifecycleEmitter in
+            dispatchFn: { [self] call, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, runtimePolicy, lifecycleEmitter in
                 let conversation = await self.runtimeConversation(id: conversationID)
+                // Prior decisions are read at dispatch, so an approval given earlier in this batch counts.
+                let configuration = await self.configurationApplyingToolApprovals(
+                    turnConfiguration,
+                    conversationID: conversationID,
+                    runID: runID
+                )
+                let provenanceObserver = Self.provenanceObserver(
+                    toolApproval: await self.toolApproval,
+                    lifecycleEmitter: lifecycleEmitter,
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: iteration,
+                    modelID: modelID
+                )
                 let initial = await AgentLoopToolDispatch.dispatch(
                     call: call,
                     conversationID: conversationID,
@@ -394,158 +467,101 @@ extension AgentRuntimeSessionService {
                     parentLookup: { [deps = self.deps] id in
                         await deps.persistenceDomain.modelConversation(id: id)
                     },
-                    spawnService: self.subAgentSpawnServiceForRuntime()
+                    spawnService: self.subAgentSpawnServiceForRuntime(),
+                    loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
+                    nestedApproval: self.nestedToolApproval(
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        iteration: iteration,
+                        modelID: modelID,
+                        runtimePolicy: runtimePolicy,
+                        lifecycleEmitter: lifecycleEmitter
+                    ),
+                    nestedObserver: Self.nestedToolCallObserver(
+                        conversationID: conversationID,
+                        runID: runID,
+                        iteration: iteration,
+                        modelID: modelID,
+                        lifecycleEmitter: lifecycleEmitter,
+                        authorizedObserver: { [toolApproval = await self.toolApproval] parentToolCallID in
+                            Self.provenanceObserver(
+                                toolApproval: toolApproval,
+                                lifecycleEmitter: lifecycleEmitter,
+                                conversationID: conversationID,
+                                runID: runID,
+                                iteration: iteration,
+                                modelID: modelID,
+                                parentToolCallID: parentToolCallID
+                            )
+                        }
+                    ),
+                    claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
+                    programs: self.programParkHost(conversationID: conversationID, runID: runID),
+                    provenance: .fromMatch(observer: provenanceObserver)
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {
                     return initial
                 }
                 let evaluation = snapshot.availabilitySnapshots.first(where: { $0.entry.name == toolName })
                 let route = evaluation?.decision.approvalRoute ?? .user
-                let isElevated = evaluation?.decision.isElevated ?? false
-                let approvalConversationID = await self.toolApproval.approvalConversationID(
-                    for: conversationID,
-                    toolName: toolName
-                )
-                // Rules already resolved this call to *ask* (deny rules and the killswitch won earlier), so the
-                // classifier can only turn it into allow-once before the human is asked or the run parks.
-                if await self.toolApproval.classifierAutoApproval(
-                    conversationID: approvalConversationID,
-                    runID: runID,
+                let (wait, approvalConversationID) = await self.awaitToolApproval(ToolApprovalWaitRequest(
                     call: call,
+                    entry: evaluation?.entry,
+                    parkCall: call,
+                    conversationID: conversationID,
+                    runID: runID,
                     route: route,
-                    isElevated: isElevated,
-                    transcript: conversation?.messages ?? [],
+                    isElevated: evaluation?.decision.isElevated ?? false,
+                    isHumanOnly: evaluation?.entry.policyTags.contains(.humanOnly) ?? false,
+                    transcript: Self.reviewableTranscript(of: conversation),
                     iteration: iteration,
                     modelID: modelID,
+                    runtimePolicy: runtimePolicy,
                     lifecycleEmitter: lifecycleEmitter
-                ) {
+                ))
+                switch wait {
+                case .autoApproved:
                     return await self.redispatchApprovedToolCall(
                         call: call,
                         toolCallID: toolCallID,
                         conversationID: conversationID,
                         runID: runID,
                         orchestrator: orchestrator,
-                        configuration: configuration
+                        configuration: configuration,
+                        provenance: .decidedNow(observer: provenanceObserver)
                     )
-                }
-                if runtimePolicy.stopOnApprovalRequest == true {
+                case .stopRequested:
                     return initial
-                }
-                _ = await self.registerPendingToolApproval(
-                    conversationID: approvalConversationID,
-                    runID: runID,
-                    call: call,
-                    route: route,
-                    isElevated: isElevated
-                )
-                let spec = await self.approvalContractSpec(
-                    toolName: toolName,
-                    route: route,
-                    isElevated: isElevated,
-                    arguments: call.arguments
-                )
-                await lifecycleEmitter.emit(
-                    .toolApprovalRequired(
-                        ToolApprovalRequiredInfo(
-                            iteration: iteration,
-                            modelID: modelID,
-                            toolName: toolName,
-                            toolCallID: toolCallID,
-                            route: route,
-                            title: spec.title,
-                            description: spec.description,
-                            severity: spec.severity,
-                            timeoutMs: spec.timeoutMs,
-                            timeoutBehavior: spec.timeoutBehavior.rawValue,
-                            resolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
-                            presentation: spec.presentation,
-                            source: "runtime.toolDispatch"
-                        )
-                    ),
-                    conversationID: approvalConversationID,
-                    runID: runID
-                )
-                let binding = ToolCallApprovalBinding.from(call: call)
-                let resolution: ToolApprovalResolution
-                do {
-                    resolution = try await self.waitForToolApprovalResolution(
-                        conversationID: approvalConversationID,
-                        runID: runID,
-                        binding: binding,
-                        route: route
-                    )
-                } catch {
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: "Tool dispatch denied: denied-cancelled."
-                        )
-                    )
-                }
-                if resolution.kind == .timeoutDefault {
-                    let approvalState: RuntimeLifecycleApprovalState = resolution.status == .approved ? .approved : .denied
-                    await lifecycleEmitter.emit(
-                        .toolApprovalResolved(
-                            ToolApprovalResolvedInfo(
-                                iteration: iteration,
-                                modelID: modelID,
-                                toolName: toolName,
-                                toolCallID: toolCallID,
-                                approvalState: approvalState,
-                                policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
-                                approvalSource: resolution.source,
-                                approvalReason: resolution.reason,
-                                route: route,
-                                title: spec.title,
-                                description: spec.description,
-                                severity: spec.severity,
-                                timeoutMs: spec.timeoutMs,
-                                timeoutBehavior: spec.timeoutBehavior.rawValue,
-                                resolutionKind: resolution.kind.rawValue,
-                                presentation: spec.presentation,
-                                source: "runtime.approvalTimeout"
-                            )
-                        ),
-                        conversationID: approvalConversationID,
-                        runID: runID
-                    )
-                }
-                switch resolution.status {
-                case .approved:
-                    return await self.redispatchApprovedToolCall(
+                case .ended(let content):
+                    return .denied(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content))
+                case .abandoned(let content, let metadata):
+                    return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content), metadata)
+                case .decided(let resolution):
+                    return await self.dispatchOutcome(
+                        for: resolution,
                         call: call,
                         toolCallID: toolCallID,
+                        toolName: toolName,
                         conversationID: conversationID,
                         runID: runID,
                         orchestrator: orchestrator,
-                        configuration: configuration
-                    )
-                case .denied:
-                    let denyContent: String
-                    if ToolNamePolicyNormalization.canonical(toolName)
-                        == ModeTransitionToolProvider.exitPlanModeToolName
-                    {
-                        denyContent = PlanApprovalFeedback.deniedToolResultContent(reason: resolution.reason)
-                    } else {
-                        denyContent = "Tool dispatch denied."
-                    }
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: denyContent
-                        )
-                    )
-                case .pending:
-                    return .denied(
-                        AgentLoopToolDispatch.toolResultMessage(
-                            toolCallId: toolCallID,
-                            content: "Tool dispatch denied: approval pending."
-                        )
+                        configuration: configuration,
+                        approvalConversationID: approvalConversationID,
+                        route: route,
+                        provenanceObserver: provenanceObserver
                     )
                 }
             },
-            dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, configuration, _, _, _, _ in
+            dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, _, lifecycleEmitter in
                 let conversation = await self.runtimeConversation(id: conversationID)
+                let configuration = await self.configurationApplyingToolApprovals(
+                    turnConfiguration,
+                    conversationID: conversationID,
+                    runID: runID
+                )
                 return await AgentLoopToolDispatch.dispatchBatch(
                     calls: calls,
                     conversationID: conversationID,
@@ -558,7 +574,17 @@ extension AgentRuntimeSessionService {
                     parentLookup: { [deps = self.deps] id in
                         await deps.persistenceDomain.modelConversation(id: id)
                     },
-                    spawnService: self.subAgentSpawnServiceForRuntime()
+                    spawnService: self.subAgentSpawnServiceForRuntime(),
+                    loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
+                    claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
+                    provenanceObserver: Self.provenanceObserver(
+                    toolApproval: await self.toolApproval,
+                    lifecycleEmitter: lifecycleEmitter,
+                        conversationID: conversationID,
+                        runID: runID,
+                        iteration: iteration,
+                        modelID: modelID
+                    )
                 )
             },
             dispatchApprovalFn: { [self] call, snapshot, conversationID, runID, iteration, modelID, lifecycleEmitter in
@@ -571,6 +597,10 @@ extension AgentRuntimeSessionService {
                     for: conversationID,
                     toolName: toolName
                 )
+                let placed = await self.toolApproval.placeCall(
+                    call, entry: evaluation?.entry, isElevated: isElevated, known: nil,
+                    conversationID: conversationID, approvalConversationID: approvalConversationID, runID: runID, route: route
+                )
                 _ = await self.registerPendingToolApproval(
                     conversationID: approvalConversationID,
                     runID: runID,
@@ -578,12 +608,13 @@ extension AgentRuntimeSessionService {
                     route: route,
                     isElevated: isElevated
                 )
-                let spec = await self.approvalContractSpec(
+                var spec = await self.approvalContractSpec(
                     toolName: toolName,
                     route: route,
                     isElevated: isElevated,
                     arguments: call.arguments
                 )
+                spec.place(placed)
                 await lifecycleEmitter.emit(
                     .toolApprovalRequired(
                         ToolApprovalRequiredInfo(
@@ -599,11 +630,16 @@ extension AgentRuntimeSessionService {
                             timeoutBehavior: spec.timeoutBehavior.rawValue,
                             resolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
                             presentation: spec.presentation,
-                            source: "runtime.toolDispatch"
+                            source: "runtime.toolDispatch",
+                            approvalID: spec.approvalID,
+                            placement: spec.placement
                         )
                     ),
                     conversationID: approvalConversationID,
                     runID: runID
+                )
+                await self.toolApproval.showOnDevices(
+                    spec, conversationID: approvalConversationID, runID: runID, toolCallID: toolCallID, requestedAt: Date()
                 )
             },
             isHaltingFn: { [self] toolName, entries in
@@ -616,21 +652,12 @@ extension AgentRuntimeSessionService {
         let conversationPort = SessionRuntimeConversationPort(
             conversationFn: { [self] id in await self.runtimeConversation(id: id) },
             appendFn: { [self] (message: Message, conversationID: UUID, runID: UUID?) in
-                // TurnLoop is the sole transcript writer during a run; optimistic tail checks are intentionally skipped.
-                _ = try await self.messaging.saveMessageToCache(
-                    message,
-                    for: conversationID,
-                    expectedPreviousTailHarnessMessageID: nil,
-                    transcriptRunID: runID
-                )
-                await self.messaging.refreshProjectedConversationMessages(
-                    conversationID: conversationID,
-                    baseMessagesOverride: nil
-                )
-                await self.messaging.syncProjectionFromRegistry(conversationID: conversationID)
+                try await self.appendAgentLoopMessage(message, conversationID: conversationID, runID: runID, metadata: nil)
             },
             markerFn: { [self] (conversationID: UUID, runID: UUID?, iteration: Int) in
                 guard let runID else { return }
+                // A graceful shutdown aborts the run without ending it: restart recovery continues it.
+                if await self.isAbortedByShutdown(conversationID: conversationID, runID: runID) { return }
                 await self.subAgentSpawnServiceForRuntime()?.cancelActiveInvocationsForParent(
                     parentConversationID: conversationID
                 )
@@ -667,6 +694,9 @@ extension AgentRuntimeSessionService {
             },
             stopRequestedFn: { [self] conversationID in
                 await self.turnLoopStopRequested(for: conversationID)
+            },
+            appendWithMetadataFn: { [self] message, conversationID, runID, metadata in
+                try await self.appendAgentLoopMessage(message, conversationID: conversationID, runID: runID, metadata: metadata)
             }
         )
         let memoryPort = SessionRuntimeMemoryPort(
@@ -699,6 +729,21 @@ extension AgentRuntimeSessionService {
                 )
             }
         )
+        toolPort.parkAndWaitFn = { [self] call, park, conversationID, runID in
+            await self.parkToolCallAndWait(call: call, park: park, conversationID: conversationID, runID: runID)
+        }
+        toolPort.takeResumedWakeFn = { [self] conversationID, runID, toolCallID in
+            await self.takeResumedWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID)
+        }
+        toolPort.waitForStoredParkFn = { [self] call, conversationID, runID in
+            await self.waitForStoredToolPark(call: call, conversationID: conversationID, runID: runID)
+        }
+        toolPort.storedParkToolCallIDsFn = { [self] conversationID, runID in
+            await self.storedToolParkCallIDs(conversationID: conversationID, runID: runID)
+        }
+        toolPort.takeRunFailureFn = { [self] _, runID in
+            await self.takeRunFailure(runID: runID)
+        }
         return AgentLoopPorts(
             model: modelPort,
             context: contextPort,
@@ -710,7 +755,17 @@ extension AgentRuntimeSessionService {
             modeRegistry: deps.modeRegistry,
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
-            skillShortlist: makeSkillShortlistPort()
+            skillShortlist: makeSkillShortlistPort(),
+            deviceNote: { [deps] conversation in
+                await deps.deviceConnections.turnNote(
+                    principal: InputSubmitter.ownerPrincipal(accountID: conversation.ownerAccountID),
+                    includesAttention: conversation.parentConversationID == nil
+                )
+            },
+            prepareCodeMode: { [self] conversation, runID, isResuming in
+                await self.prepareCodeMode(conversation: conversation, runID: runID, isResuming: isResuming)
+            },
+            steering: InputAdmissionSteeringPort(runtime: self)
         )
     }
 

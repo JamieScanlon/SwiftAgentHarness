@@ -42,18 +42,18 @@ extension SlashCommandDispatchService {
                 try control.setEnabled(false)
                 return try await deliverSyntheticSlashAssistantResponse(
                     conversationID: conversationID,
-                    content: "Active memory disabled globally. Use /active-memory on --global to re-enable."
+                    content: "Active memory disabled globally. Use /recall on --global to re-enable."
                 )
             }
             try await setSessionActiveMemoryEnabled(false, conversationID: conversationID)
             return try await deliverSyntheticSlashAssistantResponse(
                 conversationID: conversationID,
-                content: "Active memory disabled for this session. Use /active-memory on to re-enable."
+                content: "Active memory disabled for this session. Use /recall on to re-enable."
             )
         default:
             return try await deliverSyntheticSlashAssistantResponse(
                 conversationID: conversationID,
-                content: "Usage: /active-memory status|on|off [--global]"
+                content: "Usage: /recall status|on|off [--global]"
             )
         }
     }

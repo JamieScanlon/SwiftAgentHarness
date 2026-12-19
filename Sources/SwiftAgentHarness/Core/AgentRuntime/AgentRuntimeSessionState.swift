@@ -17,4 +17,6 @@ struct AgentRuntimeSessionState {
     /// conversations with live delegate activity and drains as they finish.
     var lastPublishedSubAgentActivityPhaseByConversationID: [UUID: ConversationSubAgentActivityPhase] = [:]
     var messageStreamContinuation: AsyncStream<[Message]>.Continuation?
+    /// Images of queued inputs, kept until delivery so a followup does not reload them from disk.
+    var pendingInputImagesByInputID: [UUID: [Message.Image]] = [:]
 }

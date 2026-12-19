@@ -21,8 +21,11 @@ public struct SurfacePresentationCapabilities: Sendable, Equatable {
     public var divider: Bool
     /// Inline images. Without it an image block degrades to its alt text as context.
     public var images: Bool
+    /// A masked field with transport straight to the harness. Without it a secret-input block degrades to a link.
+    public var secretInput: Bool
 
-    public init(supported: Bool, buttons: Bool, selects: Bool, context: Bool, divider: Bool, images: Bool = false) {
+    public init(supported: Bool, buttons: Bool, selects: Bool, context: Bool, divider: Bool, images: Bool = false, secretInput: Bool = false) {
+        self.secretInput = secretInput
         self.supported = supported
         self.buttons = buttons
         self.selects = selects
@@ -136,6 +139,8 @@ public enum SurfacePresentationFilter {
                 return capabilities.buttons ? block : nil
             case .select:
                 return capabilities.selects ? block : nil
+            case .secretInput(let input):
+                return capabilities.secretInput ? block : .text(input.textFallback)
             }
         }
     }

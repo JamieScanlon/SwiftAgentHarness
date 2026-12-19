@@ -96,7 +96,7 @@ private enum SlashCommandMemorySupport {
             let conversationID = try await manager.createConversation(
                 with: model,
                 userSystemPrompt: "sys",
-                cwd: workRoot.path
+                workspace: .gateway(root: workRoot.path)
             )
             return try await body(manager, conversationID, workRoot, memoryDir)
         }

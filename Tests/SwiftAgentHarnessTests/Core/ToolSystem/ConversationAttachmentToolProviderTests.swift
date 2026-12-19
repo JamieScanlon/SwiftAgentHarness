@@ -55,7 +55,7 @@ struct ConversationAttachmentToolProviderTests {
             durability: .durable,
             originalName: "sample.txt",
             mimeType: mimeType,
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         ).id
@@ -74,7 +74,7 @@ struct ConversationAttachmentToolProviderTests {
             name: "notes.txt",
             mimeType: "text/plain",
             byteSize: 16,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let conversation = makeConversation(id: conversationID, attachments: [descriptor])
         let provider = makeProvider(conversation: conversation, harness: harness)
@@ -113,7 +113,7 @@ struct ConversationAttachmentToolProviderTests {
             name: "orphan.txt",
             mimeType: "text/plain",
             byteSize: 10,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let conversation = makeConversation(attachments: [descriptor])
         let provider = makeProvider(conversation: conversation, harness: harness)
@@ -140,7 +140,7 @@ struct ConversationAttachmentToolProviderTests {
             name: "large.txt",
             mimeType: "text/plain",
             byteSize: Int64(largeText.utf8.count),
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let conversation = makeConversation(attachments: [descriptor])
         let provider = makeProvider(conversation: conversation, harness: harness)
@@ -166,7 +166,7 @@ struct ConversationAttachmentToolProviderTests {
             name: "fetched.txt",
             mimeType: "text/plain",
             byteSize: 9,
-            trustRaw: AttachmentInputTrust.scripted.rawValue
+            trustRaw: TrustLevel.unknownParty.rawValue
         )
         let conversation = makeConversation(attachments: [descriptor])
         let provider = makeProvider(conversation: conversation, harness: harness)
@@ -251,7 +251,7 @@ struct ConversationAttachmentToolProviderTests {
             name: "data.bin",
             mimeType: "application/octet-stream",
             byteSize: 4,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let conversation = makeConversation(attachments: [descriptor])
         let provider = makeProvider(conversation: conversation, harness: harness)

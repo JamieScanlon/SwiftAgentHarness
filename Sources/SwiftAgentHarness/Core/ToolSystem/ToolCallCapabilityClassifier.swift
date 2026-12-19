@@ -47,9 +47,12 @@ enum ToolCallCapabilityClassifier {
         guard let command = ToolPolicyArgumentExtractor.stringValue(arguments, keys: ["command"]) else {
             return mutatingCapability
         }
-        let segments = ShellCommandChainParser.segments(in: command)
-        guard !segments.isEmpty else { return mutatingCapability }
-        let allReadOnly = segments.allSatisfy(isReadOnlyBashSegment(_:))
+        let chain = ShellCommandChain(command)
+        // `test -v` runs a substitution even between single quotes, and the checks below don't read escapes.
+        guard !chain.segments.isEmpty, !chain.hidesCommand, !chain.hasEscapes, !command.contains("$("), !command.contains("`") else {
+            return mutatingCapability
+        }
+        let allReadOnly = chain.segments.allSatisfy(isReadOnlyBashSegment(_:))
         return allReadOnly ? readOnlyParallelSafeCapability : mutatingCapability
     }
 
@@ -78,7 +81,29 @@ enum ToolCallCapabilityClassifier {
         }
 
         let commandName = basenameOfCommandToken(commandToken)
-        return readOnlyCommandNames.contains(commandName)
+        return readOnlyCommandNames.contains(commandName) && !writesOrRuns(commandName, Array(tokens.dropFirst()))
+    }
+
+    /// The commands that run another program or change something when a certain argument asks for it.
+    private static let commandsWithSideDoors: Set<String> = ["date", "env", "file", "find", "git", "rg"]
+
+    private static func writesOrRuns(_ command: String, _ arguments: [String]) -> Bool {
+        guard commandsWithSideDoors.contains(command) else { return false }
+        let plain = arguments.map { $0.filter { !"'\"".contains($0) } }
+        func has(_ prefixes: String...) -> Bool {
+            plain.contains { argument in prefixes.contains { argument.hasPrefix($0) } }
+        }
+        // The shell may turn these into other arguments than the ones written here.
+        if arguments.contains(where: { $0.contains("$") || $0.contains("{") && !$0.contains("'") && !$0.contains("\"") }) { return true }
+        return switch command {
+        case "date": plain.contains { !$0.hasPrefix("+") && !["-u", "--utc", "--universal"].contains($0) }
+        case "env": !arguments.isEmpty
+        case "file": has("-C", "--c")
+        case "find": has("-exec", "-ok", "-delete", "-fprint", "-fls")
+        case "git": has("--output", "--ext")
+        case "rg": plain.contains { $0.hasPrefix("--pre") && $0 != "--pretty" || $0.hasPrefix("--hostname-bin") }
+        default: false
+        }
     }
 
     private static func containsWriteRedirect(_ segment: String) -> Bool {
@@ -166,7 +191,7 @@ enum ToolCallCapabilityClassifier {
     private static func isReadOnlyGitInvocation(_ tokens: [String]) -> Bool {
         guard tokens.count >= 2 else { return false }
         let subcommand = tokens[1].lowercased()
-        return readOnlyGitSubcommands.contains(subcommand)
+        return readOnlyGitSubcommands.contains(subcommand) && !writesOrRuns("git", Array(tokens.dropFirst(2)))
     }
 
     /// Conservative read-only command allowlist. Unknown commands fail closed (mutating).

@@ -25,7 +25,7 @@ struct ComputerUseDelegateToolProvider: ToolProvider, ToolDescriptorHinting {
     /// Deferred: the parent sees `tool_search` first, so a cheaper channel for the job wins.
     static var policyTags: [ToolPolicyTag] {
         InProcessLocalAgentToolProvider.policyTags(for: specialistDefinition(ComputerUseSpecialistProfile()))
-            + [DeferredToolLoading.deferLoadingTag, DeferredToolLoading.searchHintTag(searchHint)]
+            + [DeferredToolLoading.loadingTag(.deferred), DeferredToolLoading.searchHintTag(searchHint)]
     }
 
     /// The computer-use family: everything the specialist may call.

@@ -286,5 +286,47 @@ struct ContextCacheTTLPruningTests {
         let toolMessage = assembled.messages.first { $0.role == .tool && $0.toolCallId == toolCallID }
         #expect(toolMessage?.content == placeholder)
         #expect(assembled.messages.contains { $0.role == .user && $0.content == "user words" })
+        #expect(assembled.cacheTTLPruningTrim?.trimmedToolCallIDs == [toolCallID])
+
+        let checkpoint = CachedConversationEvent(
+            conversationID: conversationID,
+            eventID: 1,
+            kind: ConversationEventKind.toolResultTrimCheckpoint.rawValue,
+            payloadJSON: ConversationEventCodec.encode(ToolResultTrimCheckpointWire(
+                schemaVersion: ToolResultTrimCheckpointWire.currentSchemaVersion,
+                basedOnEventID: 0,
+                coveredMessageIDs: assembled.cacheTTLPruningTrim?.coveredMessageIDs ?? [],
+                trimmedToolCallIds: [toolCallID],
+                configFingerprint: ContextCacheTTLPruning.checkpointConfigFingerprint,
+                createdAt: referenceInstant
+            )),
+            createdAt: referenceInstant
+        )
+        let warmRequest = ContextEngineAssembleRequest(
+            messages: messages,
+            conversation: conversation,
+            phase: .initial,
+            gatingOverride: nil,
+            compactionCustomInstructionsOverride: nil,
+            enableContextTransform: false,
+            compactionConfig: compactionConfig,
+            transformMetadata: request.transformMetadata,
+            lastContextLimitTokens: nil,
+            lastPromptTokens: nil,
+            events: [checkpoint],
+            eventLogFrontier: 1,
+            lastModelRequestAtByConversationID: [conversationID: referenceInstant.addingTimeInterval(-5)],
+            lastCompactionLLMDateByConversationID: [:],
+            persistCompactionCheckpoint: false,
+            allowProactiveCompactionTriggers: false,
+            compactionLockAlreadyHeldByCaller: false,
+            derivedTailAtProjectionStart: 0,
+            projectionPolicy: ContextEngineProjectionPolicyInput(contextPruningPolicy: pruningPolicy)
+        )
+        let warm = await engine.assemble(request: warmRequest) { input in
+            ContextTransformOutput(messages: input.messages, diagnostics: nil, messageProvenance: nil)
+        }
+        #expect(warm.messages.first { $0.role == .tool && $0.toolCallId == toolCallID }?.content == placeholder)
+        #expect(warm.cacheTTLPruningTrim == nil)
     }
 }

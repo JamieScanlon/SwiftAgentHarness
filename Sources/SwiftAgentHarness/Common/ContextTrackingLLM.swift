@@ -1,16 +1,20 @@
 import Foundation
 import SwiftAgentKit
 
-/// Wraps an ``LLMProtocol`` to observe completed ``LLMResponse``s (for context token UI).
+/// Wraps an ``LLMProtocol`` to observe completed ``LLMResponse``s (context token UI, cache touches), with the instant
+/// each request started.
 struct ContextTrackingLLM: LLMProtocol {
     private let baseLLM: any LLMProtocol
-    private let onCompleteResponse: @Sendable (LLMResponse, LLMRequestConfig) async -> Void
+    private let onCompleteResponse: @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void
+    private let cacheWarmObserver: CacheWarmRequestObserver?
 
     init(
         baseLLM: any LLMProtocol,
-        onCompleteResponse: @escaping @Sendable (LLMResponse, LLMRequestConfig) async -> Void
+        cacheWarmObserver: CacheWarmRequestObserver? = nil,
+        onCompleteResponse: @escaping @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void
     ) {
         self.baseLLM = baseLLM
+        self.cacheWarmObserver = cacheWarmObserver
         self.onCompleteResponse = onCompleteResponse
     }
 
@@ -31,19 +35,25 @@ struct ContextTrackingLLM: LLMProtocol {
     }
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
+        let startedAt = Date()
+        await cacheWarmObserver?.started()
         let response = try await baseLLM.send(messages, config: config)
-        await onCompleteResponse(response, config)
+        await onCompleteResponse(response, config, startedAt)
+        await cacheWarmObserver?.completed(baseLLM, messages, config, response, startedAt)
         return response
     }
 
     func stream(_ messages: [Message], config: LLMRequestConfig) -> AsyncThrowingStream<StreamResult<LLMResponse, LLMResponse>, Error> {
+        let startedAt = Date()
         let upstream = baseLLM.stream(messages, config: config)
         return AsyncThrowingStream { continuation in
-            Task {
+            Task { [baseLLM, cacheWarmObserver] in
+                await cacheWarmObserver?.started()
                 do {
                     for try await result in upstream {
                         if case .complete(let final) = result {
-                            await onCompleteResponse(final, config)
+                            await onCompleteResponse(final, config, startedAt)
+                            await cacheWarmObserver?.completed(baseLLM, messages, config, final, startedAt)
                         }
                         continuation.yield(result)
                     }

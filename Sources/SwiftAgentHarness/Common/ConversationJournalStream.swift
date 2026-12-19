@@ -25,11 +25,11 @@ public enum ConversationJournalStream: String, Sendable, Codable {
     /// ``CachedConversationEvent.journalStreamRaw`` is absent or needs to be derived.
     ///
     /// Kinds that represent transcript progression map to ``raw`` (`message_appended`,
-    /// `interaction_mode_changed`). All other kinds map to ``derived``.
+    /// `interaction_mode_changed`, `workspace_changed`). All other kinds map to ``derived``.
     ///
     /// - Parameter kind: Persisted event kind string from ``CachedConversationEvent.kind``.
     public init(persistedEventKind kind: String) {
-        if kind == "message_appended" || kind == "interaction_mode_changed" {
+        if kind == "message_appended" || kind == "interaction_mode_changed" || kind == "workspace_changed" {
             self = .raw
         } else {
             self = .derived

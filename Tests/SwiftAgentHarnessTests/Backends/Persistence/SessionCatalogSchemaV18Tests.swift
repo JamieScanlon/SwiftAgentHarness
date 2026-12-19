@@ -98,7 +98,7 @@ struct SessionCatalogSchemaV18Tests {
 
         let local = try LocalHarnessSessionPersistence(root: root)
         #expect(try local.catalogSchemaVersion() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
-        #expect(try local.catalogSchemaVersion() == 18)
+        #expect(try local.catalogSchemaVersion() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
 
         let catalogURL = root.appendingPathComponent("catalog.sqlite")
         var db: OpaquePointer?
@@ -120,7 +120,7 @@ struct SessionCatalogSchemaV18Tests {
         #expect(conversationsHasColumn(db: db, name: "title_version"))
 
         let catalog = try SQLiteSessionCatalog(fileURL: url)
-        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == 18)
+        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
 
         var reopened: OpaquePointer?
         #expect(sqlite3_open(url.path, &reopened) == SQLITE_OK)

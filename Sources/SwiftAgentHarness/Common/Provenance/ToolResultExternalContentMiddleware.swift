@@ -13,7 +13,7 @@ enum ToolResultExternalContentMiddleware {
         guard !content.isEmpty else { return result }
         guard !ExternalContentEnvelope.isAlreadyWrapped(result.content) else { return result }
 
-        let decision = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry)
+        let decision = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry, result: result)
         guard decision.shouldWrap, !decision.selfEnveloping else { return result }
 
         let wrapped = ExternalContentEnvelope.wrap(

@@ -10,7 +10,7 @@ enum ToolPolicyArgumentExtractor {
         switch canonical {
         case "bash":
             guard let command = stringValue(arguments, keys: ["command"]) else { return [] }
-            return ShellCommandChainParser.segments(in: command)
+            return ShellCommandChain(command).segments
         case "read_file", "write_file", "edit":
             if let path = stringValue(arguments, keys: ["path", "file_path", "filePath"]) {
                 return [canonicalizePath(path)]

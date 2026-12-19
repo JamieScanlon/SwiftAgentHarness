@@ -102,13 +102,15 @@ public enum DefaultProviderFailoverClassifier {
 }
 
 public enum ProviderFailoverBridge {
+    /// An authentication failure is never a reason to switch binding or model. Trying the binding's next credential is
+    /// the binding's own business, and it has already done so by the time the error gets here.
     public static func bindingDecision(for classification: ProviderFailoverClassification) -> BindingFailoverDecision {
         switch classification {
         case .transient, .rateLimited, .modelNotFound:
             return .tryNextBinding
-        case .credentialExhausted, .authError:
+        case .credentialExhausted:
             return .tryNextBinding
-        case .contextOverflow, .policyBlocked, .permanent:
+        case .authError, .contextOverflow, .policyBlocked, .permanent:
             return .terminal
         }
     }

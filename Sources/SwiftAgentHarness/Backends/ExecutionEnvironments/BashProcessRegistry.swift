@@ -61,6 +61,8 @@ public actor BashProcessRegistry {
     private var sessions: [String: ProcessSession] = [:]
     private var handles: [String: SupervisedHandle] = [:]
     private var completionWaiters: [String: [CheckedContinuation<ShellProcessRunner.RunResult?, Never>]] = [:]
+    /// Egress grants owned with their processes: revoked before a kill, and when the process exits.
+    private var grantRevokers: [String: @Sendable () async -> Void] = [:]
 
     public func register(
         sessionSlug: String,
@@ -69,7 +71,8 @@ public actor BashProcessRegistry {
         cwd: String?,
         usePty: Bool = false,
         inheritHostEnvironment: Bool = true,
-        maxLiveBufferBytes: Int = BashProcessRegistry.maxLiveBufferBytes
+        maxLiveBufferBytes: Int = BashProcessRegistry.maxLiveBufferBytes,
+        revokeEgress: (@Sendable () async -> Void)? = nil
     ) async throws -> String {
         try await start(
             sessionSlug: sessionSlug,
@@ -78,7 +81,8 @@ public actor BashProcessRegistry {
             cwd: cwd,
             usePty: usePty,
             inheritHostEnvironment: inheritHostEnvironment,
-            maxLiveBufferBytes: maxLiveBufferBytes
+            maxLiveBufferBytes: maxLiveBufferBytes,
+            revokeEgress: revokeEgress
         ).taskID
     }
 
@@ -93,22 +97,31 @@ public actor BashProcessRegistry {
         cwd: String?,
         usePty: Bool = false,
         inheritHostEnvironment: Bool = true,
-        maxLiveBufferBytes: Int = BashProcessRegistry.maxLiveBufferBytes
+        maxLiveBufferBytes: Int = BashProcessRegistry.maxLiveBufferBytes,
+        revokeEgress: (@Sendable () async -> Void)? = nil
     ) async throws -> StartedProcess {
-        reapExpired()
+        await reapExpired()
         let id = UUID().uuidString
-        let handle = try ShellProcessRunner.startSupervised(
-            argv: argv,
-            env: env,
-            cwd: cwd,
-            keepStdinOpen: true,
-            usePty: usePty,
-            inheritHostEnvironment: inheritHostEnvironment,
-            maxLiveBufferBytes: maxLiveBufferBytes
-        )
+        let handle: SupervisedHandle
+        do {
+            handle = try ShellProcessRunner.startSupervised(
+                argv: argv,
+                env: env,
+                cwd: cwd,
+                keepStdinOpen: true,
+                usePty: usePty,
+                inheritHostEnvironment: inheritHostEnvironment,
+                maxLiveBufferBytes: maxLiveBufferBytes
+            )
+        } catch {
+            await revokeEgress?()
+            throw error
+        }
         handles[id] = handle
+        if let revokeEgress { grantRevokers[id] = revokeEgress }
         Task {
             let result = try? await handle.wait(timeoutSeconds: nil)
+            await self.revokeGrant(id: id)
             self.complete(id: id, result: result)
         }
         sessions[id] = ProcessSession(
@@ -143,7 +156,8 @@ public actor BashProcessRegistry {
         budgetSeconds: TimeInterval,
         usePty: Bool = false,
         inheritHostEnvironment: Bool = true,
-        timeoutSeconds: TimeInterval? = nil
+        timeoutSeconds: TimeInterval? = nil,
+        revokeEgress: (@Sendable () async -> Void)? = nil
     ) async throws -> ForegroundBudgetRunResult {
         let started = try await start(
             sessionSlug: sessionSlug,
@@ -151,14 +165,15 @@ public actor BashProcessRegistry {
             env: env,
             cwd: cwd,
             usePty: usePty,
-            inheritHostEnvironment: inheritHostEnvironment
+            inheritHostEnvironment: inheritHostEnvironment,
+            revokeEgress: revokeEgress
         )
         let id = started.taskID
         let deadline = Date().addingTimeInterval(budgetSeconds)
         let hardDeadline = timeoutSeconds.map { Date().addingTimeInterval($0) }
         while Date() < deadline {
             if let hardDeadline, Date() >= hardDeadline {
-                killUnchecked(id: id)
+                await killUnchecked(id: id)
                 return ForegroundBudgetRunResult(outcome: .timedOut)
             }
             if let completed = completedResult(id: id) {
@@ -168,6 +183,11 @@ public actor BashProcessRegistry {
                     stderr: String(decoding: completed.stderr, as: UTF8.self),
                     exitCode: completed.exitCode
                 ))
+            }
+            // Killed, expired or lost: there is no result to wait for.
+            guard handles[id] != nil else {
+                removeSession(id: id)
+                throw SandboxBackendError.commandFailed("the process was stopped before it finished")
             }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -225,8 +245,8 @@ public actor BashProcessRegistry {
 
     /// Consuming poll: returns the output delta since the last poll and advances the surfaced
     /// offset. Used by the model `process` tool for incremental delivery.
-    public func poll(id: String, sessionSlug: String) -> ProcessSession? {
-        reapExpired()
+    public func poll(id: String, sessionSlug: String) async -> ProcessSession? {
+        await reapExpired()
         guard var session = authorizedSession(id: id, sessionSlug: sessionSlug) else { return nil }
         if let handle = handles[id] {
             let stdoutDelta = Self.pollDelta(buffer: handle.liveStdoutBuffer, surfacedBytes: &session.surfacedStdoutBytes)
@@ -280,9 +300,9 @@ public actor BashProcessRegistry {
     }
 
     @discardableResult
-    public func kill(id: String, sessionSlug: String) -> Bool {
+    public func kill(id: String, sessionSlug: String) async -> Bool {
         guard authorizedSession(id: id, sessionSlug: sessionSlug) != nil else { return false }
-        killUnchecked(id: id)
+        await killUnchecked(id: id)
         return true
     }
 
@@ -301,7 +321,9 @@ public actor BashProcessRegistry {
         return session
     }
 
-    private func killUnchecked(id: String) {
+    /// Revokes the grant first, so a process that ignores the signal can't send another request.
+    private func killUnchecked(id: String) async {
+        await revokeGrant(id: id)
         handles.removeValue(forKey: id)?.terminate()
         sessions.removeValue(forKey: id)
         resumeCompletionWaiters(id: id, result: nil)
@@ -333,26 +355,29 @@ public actor BashProcessRegistry {
         resumeCompletionWaiters(id: id, result: result)
     }
 
-    private func reapExpired() {
+    private func revokeGrant(id: String) async {
+        if let revoke = grantRevokers.removeValue(forKey: id) { await revoke() }
+    }
+
+    func hasLiveGrant(id: String) -> Bool { grantRevokers[id] != nil }
+
+    private func reapExpired() async {
         let expired = sessions.filter { $0.value.isExpired }.keys
-        for id in expired { handles.removeValue(forKey: id)?.terminate() }
+        for id in expired {
+            await revokeGrant(id: id)
+            handles.removeValue(forKey: id)?.terminate()
+        }
         sessions = sessions.filter { !$0.value.isExpired }
         for id in expired { resumeCompletionWaiters(id: id, result: nil) }
+    }
+
+    func killAllForTesting() async {
+        for id in sessions.keys { await killUnchecked(id: id) }
     }
 
     func markSessionExpiredForTesting(id: String) {
         guard var session = sessions[id] else { return }
         session.createdAt = Date.distantPast
         sessions[id] = session
-    }
-
-    public func resetForTesting() {
-        handles.values.forEach { $0.terminate() }
-        handles = [:]
-        sessions = [:]
-        completionWaiters.values.forEach { waiters in
-            waiters.forEach { $0.resume(returning: nil) }
-        }
-        completionWaiters = [:]
     }
 }

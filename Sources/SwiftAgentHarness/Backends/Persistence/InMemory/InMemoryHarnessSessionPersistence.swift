@@ -27,6 +27,12 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
 
     private var pendingTasks: [PendingHarnessTask] = []
     private var stateMeta: [String: String] = [:]
+    private var projectLocationRecords: [ProjectLocationRecord] = []
+    private var deviceRecords: [String: DeviceRecord] = [:]
+    private var deviceSessionRecords: [String: DeviceSessionRecord] = [:]
+    private var deviceCapabilitiesRecords: [String: DeviceCapabilitiesRecord] = [:]
+    private var storedDeviceCallRecords: [String: DeviceCallRecord] = [:]
+    private var deviceInstructionRecords: [String: DeviceInstructionRecord] = [:]
     private struct ScheduledDefinition: Sendable {
         var agentId: String?
         var payload: Data
@@ -984,6 +990,72 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
         sync { stateMeta[key] = value }
     }
 
+    func removeStateMetaValue(key: String) throws {
+        sync { stateMeta[key] = nil }
+    }
+
+    func devices() throws -> [DeviceRecord] {
+        sync { Array(deviceRecords.values) }
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        sync { deviceRecords[device.deviceId] = device }
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        sync { Array(deviceSessionRecords.values) }
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        sync { deviceSessionRecords[session.sessionId] = session }
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        sync { deviceInstructionRecords[key] }
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        sync { deviceInstructionRecords[record.key] = record }
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        sync { Array(deviceCapabilitiesRecords.values) }
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        sync { deviceCapabilitiesRecords[capabilities.deviceId] = capabilities }
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        sync { Array(storedDeviceCallRecords.values) }
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        sync { storedDeviceCallRecords[record.callId] = record }
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        sync { storedDeviceCallRecords[callId] = nil }
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        sync { projectLocationRecords }
+    }
+
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws {
+        sync {
+            if let index = projectLocationRecords.firstIndex(where: {
+                $0.deviceID == location.deviceID && $0.root == location.root
+            }) {
+                let firstSeen = projectLocationRecords[index].firstSeenAt
+                projectLocationRecords[index] = location
+                projectLocationRecords[index].firstSeenAt = firstSeen
+            } else {
+                projectLocationRecords.append(location)
+            }
+        }
+    }
+
     func sessionAgentDirectory(agentId: String) throws -> URL {
         let url = SessionPersistenceLayout.agentRootDirectory(root: layoutRoot, agentId: agentId)
         try SessionPersistenceLayout.ensureDirectory(url)
@@ -1096,14 +1168,14 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
         switch patch.interactionModeRaw { case .unchanged: break; case .set(let v): record.interactionModeRaw = v }
         switch patch.modeProfileID { case .unchanged: break; case .set(let v): record.modeProfileID = v }
         switch patch.source { case .unchanged: break; case .set(let v): record.source = v }
-        switch patch.trustClass { case .unchanged: break; case .set(let v): record.trustClass = v }
+        switch patch.originTrust { case .unchanged: break; case .set(let v): record.originTrust = v }
         switch patch.parentConversationID { case .unchanged: break; case .set(let v): record.parentConversationID = v }
         switch patch.forkAnchorEntryID { case .unchanged: break; case .set(let v): record.forkAnchorEntryID = v }
         switch patch.headEntryId { case .unchanged: break; case .set(let v): record.headEntryId = v }
         switch patch.userID { case .unchanged: break; case .set(let v): record.userID = v }
         switch patch.lifecycleStateRaw { case .unchanged: break; case .set(let v): record.lifecycleStateRaw = v }
         switch patch.title { case .unchanged: break; case .set(let v): record.title = SessionTitleResolution.normalizedStoredTitle(v) }
-        switch patch.cwd { case .unchanged: break; case .set(let v): record.cwd = v }
+        switch patch.workspace { case .unchanged: break; case .set(let v): record.workspace = v }
         switch patch.endedAt { case .unchanged: break; case .set(let v): record.endedAt = v }
         switch patch.endReason { case .unchanged: break; case .set(let v): record.endReason = v }
         switch patch.toolCallCount { case .unchanged: break; case .set(let v): record.toolCallCount = v }

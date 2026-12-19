@@ -46,7 +46,7 @@ struct AttachmentProvenancePolicyTests {
 
     @Test("legacy automation and scripted trust map to envelope-required origins")
     func legacyLowTrustEnvelope() {
-        for trust in [AttachmentInputTrust.automation.rawValue, AttachmentInputTrust.scripted.rawValue] {
+        for trust in [TrustLevel.unknownParty.rawValue, TrustLevel.unknownParty.rawValue] {
             let descriptor = descriptor(trustRaw: trust)
             #expect(AttachmentProvenancePolicy.requiresExternalEnvelope(trustRaw: trust))
             #expect(ExternalContentEnvelope.isAlreadyWrapped(

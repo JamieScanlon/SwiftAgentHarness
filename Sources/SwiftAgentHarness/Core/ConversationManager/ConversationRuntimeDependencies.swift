@@ -19,6 +19,29 @@ struct ConversationRuntimeDependencies {
     let callScheduler: any ModelCallScheduling
     let invocationCoordinator: any ModelInvocationLifecycleTracking
     let runtimeLaneCoordinator: RuntimeLaneCoordinator
+    /// Keeps idle cache entries alive between requests; off unless the operator turns it on.
+    let cacheWarmer: CacheWarmer
+    /// Each conversation's last real request, for cache-sharing internal calls.
+    let cacheSharingBook: CacheSharingRequestBook = .shared
+    let precomputedSummaries: PrecomputedSummaryStore = .shared
+    /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
+    /// installs a durable store.
+    let secrets = SecretsService(store: InMemorySecretStore())
+    /// The owner's enrolled devices and their sign-ins.
+    let devices: DeviceService
+    /// The devices connected now.
+    let deviceConnections: DeviceConnections
+    /// Shows open approvals on the owner's devices.
+    let deviceApprovals: DeviceApprovals
+    /// Tool calls that run on a device, and their answers.
+    let deviceCalls: DeviceCalls
+    /// Workspaces whose files are on a device.
+    let deviceWorkspaces: DeviceWorkspaces
+    /// Computes compaction summaries while idle caches are still warm.
+    let compactionPrecomputer = CompactionPrecomputer(
+        summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
+        store: .shared
+    )
     /// Full PromptConfig snapshot for the session (parsed once at composition root).
     let configurationSet: HarnessConfigurationSet
     let toolPolicy: ToolPolicyConfiguration
@@ -38,12 +61,26 @@ struct ConversationRuntimeDependencies {
     let computerUse: ComputerUseInstallation
     /// Each conversation's deferred tools `tool_search` can load, refreshed with every turn snapshot.
     let deferredTools = DeferredToolCatalog()
+    /// The code-mode engine and its durable state.
+    var codeMode: CodeModeInstallation {
+        let journals = PersistedCodeModeJournalStore(domain: persistenceDomain)
+        if let codeModeEngine = agentHarness.codeModeEngine {
+            return CodeModeInstallation(engine: codeModeEngine.load, journals: journals, store: persistenceDomain)
+        }
+        return .bundled(journals: journals, store: persistenceDomain)
+    }
     /// Classifier-assisted gating between the rules and the human. `nil` means the layer is off.
     let toolApprovalClassifierGate: ToolApprovalClassifierGate?
+    /// Where standing grants are kept; in memory when the host gives none.
+    let standingGrantStore: any StandingGrantStoring
     /// Optional `decide` consumers (memory gate, skill filter, guardrails, injection probe, router). `.none` = all off.
     let decisionConsumers: DecisionConsumers
     /// Model Pool per-turn selection for the `main` role. `nil` = every turn uses the conversation's model.
     let turnModelSelector: ModelPoolTurnSelector?
+    /// Admission, the pending-input queue, and end-of-run dispositions for every conversation in the session.
+    let inputAdmission: InputAdmissionCoordinator
+    /// This process's lifetime, the shutdown fence, and the policy and authority check restart recovery uses.
+    let restartRecovery: RestartRecoveryEnvironment
     let logger: Logger?
 
     init(
@@ -57,6 +94,7 @@ struct ConversationRuntimeDependencies {
         callScheduler: any ModelCallScheduling,
         invocationCoordinator: any ModelInvocationLifecycleTracking,
         runtimeLaneCoordinator: RuntimeLaneCoordinator,
+        cacheWarmer: CacheWarmer = CacheWarmer(),
         configurationSet: HarnessConfigurationSet = .lockedDownBaseline,
         toolPolicy: ToolPolicyConfiguration,
         trustPolicyConfiguration: TrustPolicyConfiguration,
@@ -72,20 +110,38 @@ struct ConversationRuntimeDependencies {
         visibilityGrants: ToolVisibilityGrantStore = ToolVisibilityGrantStore(),
         computerUse: ComputerUseInstallation = ComputerUseInstallation(),
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil,
+        inputAdmission: InputAdmissionCoordinator = InputAdmissionCoordinator(),
+        restartRecovery: RestartRecoveryEnvironment = RestartRecoveryEnvironment(),
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
+        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
+        let devices = DeviceService(store: persistenceDomain, logger: logger)
+        self.devices = devices
+        let deviceCalls = DeviceCalls(store: persistenceDomain, logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
+        self.deviceCalls = deviceCalls
+        (self.llmFactory as? StandardModelLLMFactory)?.deviceModels.install(DeviceModels(devices: devices, calls: deviceCalls))
+        let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
+        self.deviceWorkspaces = deviceWorkspaces
+        persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
+        (contextEngine as? DefaultContextEngine)?.memoryService?.deviceWorkspaces.install(deviceWorkspaces)
+        let deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
+        self.deviceConnections = deviceConnections
+        let deviceApprovals = DeviceApprovals(devices: devices, connections: deviceConnections)
+        self.deviceApprovals = deviceApprovals
+        deviceConnections.onJoin.install { [weak deviceApprovals] in await deviceApprovals?.joined($0) }
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime
         self.modeRegistry = modeRegistry
-        self.llmFactory = llmFactory
         self.modelCompletionSettlementSink = modelCompletionSettlementSink
         self.callScheduler = callScheduler
         self.invocationCoordinator = invocationCoordinator
         self.runtimeLaneCoordinator = runtimeLaneCoordinator
+        self.cacheWarmer = cacheWarmer
         self.configurationSet = configurationSet
         self.toolPolicy = toolPolicy
         self.trustPolicyConfiguration = trustPolicyConfiguration
@@ -101,8 +157,33 @@ struct ConversationRuntimeDependencies {
         self.visibilityGrants = visibilityGrants
         self.computerUse = computerUse
         self.toolApprovalClassifierGate = toolApprovalClassifierGate
+        self.standingGrantStore = standingGrantStore ?? InMemoryStandingGrantStore()
         self.decisionConsumers = decisionConsumers
         self.turnModelSelector = turnModelSelector
+        self.inputAdmission = inputAdmission
+        self.restartRecovery = restartRecovery
         self.logger = logger
+    }
+}
+
+extension ConversationRuntimeDependencies {
+    /// The standard factory's auth store gets a snapshot of its own unless a host gave it one.
+    static func attachingAuthSecretSnapshot(to factory: any ModelLLMFactoring) -> any ModelLLMFactoring {
+        guard var standard = factory as? StandardModelLLMFactory, standard.authProfileStore.secretSnapshot == nil else { return factory }
+        standard.authProfileStore.secretSnapshot = AuthSecretSnapshot()
+        return standard
+    }
+
+    /// Resolves the auth profiles' secret references into their snapshot. Unresolved ones are logged by name and
+    /// their profiles aren't offered, so the failure is visible now instead of mid-turn.
+    func activateAuthSecretReferences() async {
+        guard let standard = llmFactory as? StandardModelLLMFactory, let snapshot = standard.authProfileStore.secretSnapshot else { return }
+        let refs = standard.authProfileStore.secretReferences()
+        guard !refs.isEmpty else { return }
+        let secrets = self.secrets
+        await snapshot.activate(refs) { ref in try await secrets.resolveReference(ref, owner: .local) }
+        for (ref, reason) in snapshot.unresolvedReferences.sorted(by: { $0.key.id < $1.key.id }) {
+            logger?.warning("auth_profile_secret_unresolved", metadata: ["secret": .string(ref.id), "reason": .string(reason)])
+        }
     }
 }

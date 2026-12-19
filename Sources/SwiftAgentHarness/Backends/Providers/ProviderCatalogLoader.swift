@@ -6,6 +6,7 @@ struct BundledCatalogCost: Codable, Sendable {
     var inputPer1MUSD: Double?
     var outputPer1MUSD: Double?
     var cachedInputPer1MUSD: Double?
+    var cacheWritePer1MUSD: Double?
 
     func toModelCostBudget() -> ModelCostBudget? {
         guard inputPer1MUSD != nil || outputPer1MUSD != nil || cachedInputPer1MUSD != nil else {
@@ -14,7 +15,8 @@ struct BundledCatalogCost: Codable, Sendable {
         return ModelCostBudget(
             inputPer1MUSD: inputPer1MUSD,
             outputPer1MUSD: outputPer1MUSD,
-            cachedInputPer1MUSD: cachedInputPer1MUSD
+            cachedInputPer1MUSD: cachedInputPer1MUSD,
+            cacheWritePer1MUSD: cacheWritePer1MUSD
         )
     }
 }

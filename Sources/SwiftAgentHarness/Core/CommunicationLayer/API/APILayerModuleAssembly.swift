@@ -9,7 +9,11 @@ enum APILayerModuleAssembly {
             APILayerMessagesModule(),
             APILayerUploadModule(),
             APILayerExecApprovalsModule(),
+            APILayerStandingGrantsModule(),
             APILayerComputerUseModule(),
+            APILayerSecretsModule(),
+            APILayerProjectsModule(),
+            APILayerDevicesModule(),
         ]
     }
 }

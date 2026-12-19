@@ -1,8 +1,30 @@
 import Foundation
 
-public enum ElevatedExecPath: String, Sendable, Codable, Equatable {
+/// Where a command runs that is let out of the sandbox.
+public enum ElevatedExecPath: RawRepresentable, Sendable, Codable, Equatable {
+    /// The machine the Gateway runs on.
     case gateway
-    case node
+    /// An enrolled device, which must offer to run commands.
+    case device(String)
+
+    public init?(rawValue: String) {
+        if rawValue == "gateway" {
+            self = .gateway
+        } else if rawValue.hasPrefix("device:"), rawValue.count > 7 {
+            self = .device(String(rawValue.dropFirst(7)))
+        } else {
+            return nil
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .gateway: "gateway"
+        case .device(let id): "device:\(id)"
+        }
+    }
+
+    var deviceID: String? { if case .device(let id) = self { id } else { nil } }
 }
 
 public enum ElevatedMode: String, Sendable, Codable, Equatable {
@@ -133,8 +155,9 @@ public enum ElevatedExecHost {
                 timedOut: false,
                 backgroundTaskID: nil
             )
-        case .node:
-            throw SandboxBackendError.commandFailed("node escape path not configured")
+        case .device:
+            // Such a command is a device call, made over the device's session.
+            throw SandboxBackendError.commandFailed("this command belongs on a device and can't run here")
         }
     }
 }

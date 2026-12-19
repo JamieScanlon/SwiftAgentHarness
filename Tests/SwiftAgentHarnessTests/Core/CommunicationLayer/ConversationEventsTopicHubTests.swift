@@ -185,7 +185,7 @@ struct ConversationEventsTopicHubTests {
             conversationID: cid,
             runID: UUID(),
             toolName: "delegate",
-            originTrustLevel: SubAgentTrustLevel.system.rawValue,
+            originTrustLevel: TrustLevel.system.rawValue,
             toolCallID: "tool-1",
             source: "tests"
         )

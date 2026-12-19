@@ -88,6 +88,13 @@ extension AgentRuntimeSessionService {
         let stagedContentStreamingActive = runtimeLifecycle.isContentStreamingActive
         let stagedActiveAnchorUserMessageID = runtimeLifecycle.activeAnchorUserMessageID
         let stagedActiveStreamingConversationID = runtimeLifecycle.activeStreamingConversationID
+        if let capturedRunID {
+            await registerRunWithInputAdmission(
+                conversationID: sendingConversationID,
+                runID: capturedRunID,
+                configuration: AgentRuntimeTurnConfiguration(managerConfiguration: configuration)
+            )
+        }
         let generationTask: Task<Void, Error> = Task { [weak self, logger, orchestrator, sendingConversationID, turnLoopAnchorUserMessageID, configuration, capturedRunID, generationToken] in
             guard let self else { return }
             let streamTransportAdapter = RuntimeTurnStreamTransportAdapter(logger: logger) { [self] payload in
@@ -157,6 +164,17 @@ extension AgentRuntimeSessionService {
                 runtimeExecution.result.cancel()
             }
             _ = await consumeRuntimeEventsTask.value
+            if let runID = capturedRunID, await self.isAbortedByShutdown(conversationID: sendingConversationID, runID: runID) {
+                // Nobody asked for this work to stop: no terminal entry, no tail strip, no queue disposition.
+                // The in-flight record stays, and the next process continues the run.
+                await finishAgentLoopPartialStream(runID: capturedRunID)
+                await clearActiveTurnConfiguration(runID: capturedRunID)
+                await finishOrchestrationStateStream()
+                await self.releaseRunOrchestrator(runID: runID)
+                await self.releaseRunLane(runID: runID)
+                await self.releaseRecoveryLane(runID: runID)
+                return
+            }
             let activeAnchor = turnLoopAnchorUserMessageID
             let terminal = await RuntimeTurnTerminalHandler.resolve(
                 result: runtimeResult,
@@ -210,8 +228,17 @@ extension AgentRuntimeSessionService {
             }
             // Primary turn-config cleanup on normal generation completion (defer Task is backstop only).
             await clearActiveTurnConfiguration(runID: capturedRunID)
+            if let kind = DeviceNotification.kind(forRunFrom: configuration.runLaneOrigin, ending: runtimeResult.terminalReason) {
+                await notifyOwner(kind, conversationID: sendingConversationID, runID: capturedRunID)
+            }
             if let runID = capturedRunID {
                 await self.releaseRunOrchestrator(runID: runID)
+                await self.releaseRecoveryLane(runID: runID)
+                await self.inputAdmissionRunDidEnd(
+                    conversationID: sendingConversationID,
+                    runID: runID,
+                    result: runtimeResult
+                )
             }
         }
         runtimeLifecycle.generationTask = generationTask

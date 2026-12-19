@@ -1,3 +1,4 @@
+import EasyJSON
 import Foundation
 import SwiftAgentKit
 
@@ -42,37 +43,17 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
         originSenderID: String? = nil,
         originSenderIsOwner: Bool? = nil
     ) async throws -> ChatStreamResponse {
-        let harness = AgentHarnessConfiguration.default
-        let runLaneOrigin = RunLaneResolver.runLaneOrigin(originSurface: originSurface)
-        let base = AgentRuntimeTurnConfiguration(
+        let configuration = MessageOutputTurnConfiguration.forAPISend(
             enableTools: enableTools,
             enableAgents: enableAgents,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
             inputTrustRaw: inputTrustRaw,
             resolvedInputTrustClass: resolvedInputTrustClass,
-            ephemeralSystemReminder: systemReminder,
+            systemReminder: systemReminder,
             originSurface: originSurface,
             originSenderID: originSenderID,
-            originSenderIsOwner: originSenderIsOwner,
-            runLaneOrigin: runLaneOrigin
+            originSenderIsOwner: originSenderIsOwner
         )
-        let configuration: AgentRuntimeTurnConfiguration
-        if let originSurface, !originSurface.isEmpty {
-            configuration = MessageOutputTurnConfiguration.applyingDirectUserEntryTrustWhenEligible(
-                to: MessageOutputTurnConfiguration.forInteractiveSend(
-                    base: base,
-                    originSurface: originSurface,
-                    originSenderID: originSenderID ?? "*",
-                    harness: harness
-                )
-            )
-        } else {
-            configuration = MessageOutputTurnConfiguration.forCLISend(
-                base: base,
-                originSenderID: originSenderID,
-                harness: harness
-            )
-        }
         return try await agentRuntime.serviceRuntimeSendMessageAndStreamResponse(
             text,
             images: images,
@@ -144,6 +125,86 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
 
     public func apiRequestTurnLoopStop(conversationID: UUID) async {
         await agentRuntime.requestTurnLoopStop(conversationID: conversationID)
+    }
+
+    public func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else {
+            throw APILayerConversationAPIError.unsupported
+        }
+        let base = command.configuration
+        var resolved = command
+        resolved.configuration = MessageOutputTurnConfiguration.forAPISend(
+            enableTools: base.enableTools,
+            enableAgents: base.enableAgents,
+            expectedPreviousTailHarnessMessageID: base.expectedPreviousTailHarnessMessageID,
+            inputTrustRaw: base.inputTrustRaw,
+            resolvedInputTrustClass: base.resolvedInputTrustClass,
+            systemReminder: base.ephemeralSystemReminder,
+            originSurface: base.originSurface,
+            originSenderID: base.originSenderID,
+            originSenderIsOwner: base.originSenderIsOwner
+        )
+        return try await admission.appendInput(resolved)
+    }
+
+    public func apiListPendingInputs(conversationID: UUID) async -> [PendingInput] {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return [] }
+        return await admission.pendingInputsForAPI(conversationID: conversationID)
+    }
+
+    public func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else {
+            throw InputAdmissionError.inputNotFound(inputID: inputID)
+        }
+        return try await admission.withdrawPendingInputForAPI(conversationID: conversationID, inputID: inputID, requester: requester)
+    }
+
+    public func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else {
+            try await apiCancelRun(conversationID: conversationID, runID: runID)
+            return []
+        }
+        return try await admission.cancelActiveRunForAPI(
+            conversationID: conversationID,
+            runID: runID,
+            canceller: canceller,
+            pending: pending
+        )
+    }
+
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return .notFound }
+        return await admission.signalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
+    }
+
+    public func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return [] }
+        return await admission.pendingElicitations(conversationID: conversationID)
+    }
+
+    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { throw RunControlError.runNotInFlight }
+        return try await admission.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
+    }
+
+    public func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { throw RunControlError.runNotInFlight }
+        return try await admission.resumeRun(conversationID: conversationID, runID: runID, requester: requester, requestId: requestId)
+    }
+
+    public func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return nil }
+        return await admission.runRecordsRetryAfterSeconds(conversationID: conversationID)
+    }
+
+    public func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return .empty }
+        return await admission.runControlSnapshotForAPI(conversationID: conversationID)
     }
 
     public func apiCancelRun(conversationID: UUID, runID: UUID) async throws {

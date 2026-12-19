@@ -27,7 +27,8 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
         path: String,
         session: EmbeddedHarnessAPISession,
         headers additionalHeaders: HTTPHeaders = [:],
-        body: ByteBuffer? = nil
+        body: ByteBuffer? = nil,
+        source: InProcessInputSource? = nil
     ) async throws -> EmbeddedLoopbackHTTPResponse {
         let normalizedPath = Self.normalizeAPIPath(path)
         var headers = additionalHeaders
@@ -42,7 +43,8 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             method: method,
             path: normalizedPath,
             headers: headers,
-            body: body ?? ByteBufferAllocator().buffer(capacity: 0)
+            body: body ?? ByteBufferAllocator().buffer(capacity: 0),
+            source: source
         )
     }
 
@@ -97,7 +99,15 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
         if let ifMatch {
             headers.replaceOrAdd(name: .ifMatch, value: ifMatch)
         }
-        let effectiveInputTrust = request.inputTrust ?? MessageInputTrust.directUserEntry.rawValue
+        if let idempotencyKey = request.idempotencyKey {
+            headers.replaceOrAdd(name: APIInputAdmissionHTTP.idempotencyKeyHeader, value: idempotencyKey)
+        }
+        let source = InProcessInputSource(
+            trust: TrustLevel.decoding(stored: request.inputTrust) ?? .userDirect,
+            surface: request.originSurface ?? InteractiveSurfaceID.cli,
+            senderID: request.originSenderID,
+            automation: request.automation
+        )
         let chatRequest = ChatRequest(
             conversationID: conversationID.uuidString,
             message: request.message,
@@ -105,10 +115,13 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             includeTools: request.includeTools,
             includeAgents: request.includeAgents,
             expectedPreviousTailHarnessMessageID: request.expectedPreviousTailHarnessMessageID,
-            inputTrust: effectiveInputTrust,
-            originSurface: request.originSurface ?? InteractiveSurfaceID.cli,
-            originSenderID: request.originSenderID,
-            originSenderIsNonOwner: request.originSenderIsNonOwner
+            inputTrust: source.trust?.rawValue,
+            originSurface: source.surface,
+            originSenderID: source.senderID,
+            originSenderIsNonOwner: request.originSenderIsNonOwner,
+            kind: request.kind == .message ? nil : request.kind,
+            delivery: request.delivery,
+            inputOrigin: request.inputOrigin
         )
         let encoder = JSONEncoder()
         let data = try encoder.encode(chatRequest)
@@ -117,12 +130,23 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             path: "/api/conversations/\(conversationID.uuidString)/messages",
             session: session,
             headers: headers,
-            body: ByteBuffer(data: data)
+            body: ByteBuffer(data: data),
+            source: source
         )
-        guard response.status == .created || response.status == .ok else {
+        guard response.status == .created || response.status == .ok || response.status == .accepted else {
             throw HarnessMutationTransportError.unexpectedStatus(response.status)
         }
         let body = Data(response.body.readableBytesView)
+        if let decoded = try? JSONDecoder().decode(AppendInputResponseBody.self, from: body) {
+            switch decoded.appendInputDisposition {
+            case let .started(inputID, runID, messageID)?:
+                return EmbeddedSendMessageResult(runID: runID, messageID: messageID, inputID: inputID)
+            case let .queued(delivery, inputID, targetRunID, position)?:
+                return EmbeddedSendMessageResult(queued: delivery, inputID: inputID, targetRunID: targetRunID, position: position)
+            case nil:
+                break
+            }
+        }
         guard let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
               let runString = json["runId"] as? String ?? json["runID"] as? String,
               let messageString = json["messageId"] as? String ?? json["messageID"] as? String,

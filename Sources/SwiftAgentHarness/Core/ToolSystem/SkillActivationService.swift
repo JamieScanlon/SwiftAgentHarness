@@ -42,14 +42,11 @@ actor SkillActivationService {
     }
 
     func persistActivatedSkillNamesToConversation(conversationID: UUID, names: Set<String>) async throws {
-        guard var c = await deps.persistenceDomain.modelConversation(id: conversationID) else {
+        guard await deps.persistenceDomain.modelConversation(id: conversationID) != nil else {
             throw ConversationServiceError.conversationNotFound
         }
-        c.metadata = ConversationMetadataActivatedSkills.mergingActivatedAgentSkillNames(names, into: c.metadata)
-        c.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(c)
-        if let metadata = c.metadata {
-            try await deps.persistenceDomain.persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
+        try await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID) {
+            ConversationMetadataActivatedSkills.mergingActivatedAgentSkillNames(names, into: $0)
         }
     }
 

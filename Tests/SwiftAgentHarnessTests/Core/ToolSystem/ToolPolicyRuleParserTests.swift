@@ -76,6 +76,7 @@ struct ToolPolicyRuleParserTests {
             ("mcp_*", .nameGlob("mcp_*")),
             ("group:fs", .groupAlias("fs")),
             ("bash(npm run *)", .argumentMatcher(toolName: "bash", pattern: "npm run *")),
+            (#"bash(echo \\; \(a\))"#, .argumentMatcher(toolName: "bash", pattern: #"echo \; (a)"#)),
         ]
         for (raw, rule) in samples {
             let parsed = try ToolPolicyRuleParser.parse(raw)

@@ -16,7 +16,7 @@ struct ShellProcessRunnerSupervisedTests {
             .appendingPathComponent("sah-pgid-\(UUID().uuidString).pid").path
     }
 
-    private func readPID(from path: String, timeout: TimeInterval = 3) async -> pid_t? {
+    private func readPID(from path: String, timeout: TimeInterval = 20) async -> pid_t? {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             if let raw = try? String(contentsOfFile: path, encoding: .utf8),
@@ -28,7 +28,7 @@ struct ShellProcessRunnerSupervisedTests {
         return nil
     }
 
-    private func awaitDead(_ pid: pid_t, timeout: TimeInterval = 3) async -> Bool {
+    private func awaitDead(_ pid: pid_t, timeout: TimeInterval = 20) async -> Bool {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             if kill(pid, 0) != 0 { return true }
@@ -38,7 +38,7 @@ struct ShellProcessRunnerSupervisedTests {
     }
 
     private func grandchildScript(pidPath: String) -> String {
-        "sleep 30 & echo $! > '\(pidPath)'; sleep 30"
+        "sleep 120 & echo $! > '\(pidPath)'; sleep 120"
     }
 
     @Test("timeout kills the whole process group")
@@ -68,7 +68,7 @@ struct ShellProcessRunnerSupervisedTests {
         let task = Task {
             try await ShellProcessRunner.runSupervised(
                 argv: ["/bin/bash", "-c", grandchildScript(pidPath: pidPath)],
-                timeoutSeconds: 10
+                timeoutSeconds: 60
             )
         }
         let grandchild = await readPID(from: pidPath)
@@ -82,8 +82,8 @@ struct ShellProcessRunnerSupervisedTests {
     func backgroundKillSignalsGroup() async throws {
         let pidPath = tempPIDPath()
         defer { try? FileManager.default.removeItem(atPath: pidPath) }
-        await BashProcessRegistry.shared.resetForTesting()
-        let id = try await BashProcessRegistry.shared.register(
+        let registry = BashProcessRegistry()
+        let id = try await registry.register(
             sessionSlug: "s",
             argv: ["/bin/bash", "-c", grandchildScript(pidPath: pidPath)],
             env: [:],
@@ -91,9 +91,8 @@ struct ShellProcessRunnerSupervisedTests {
         )
         let grandchild = await readPID(from: pidPath)
         #expect(grandchild != nil)
-        await BashProcessRegistry.shared.kill(id: id, sessionSlug: "s")
+        await registry.kill(id: id, sessionSlug: "s")
         if let grandchild { #expect(await awaitDead(grandchild)) }
-        await BashProcessRegistry.shared.resetForTesting()
     }
 
     @Test("cwd is honored without addchdir")

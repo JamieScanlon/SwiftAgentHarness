@@ -529,17 +529,7 @@ public struct ComputerUseToolProvider: ToolProvider, ToolDescriptorHinting {
                 return await finish(result: result, keepFiles: try arguments.strings("keep_files"), toolCall)
             case Self.scratchpadToolName:
                 guard let notes = arguments.rawString("notes") else { throw Error.missingParameter("notes") }
-                do {
-                    try await session.setScratchpad(notes)
-                } catch ComputerUseSessionError.scratchpadTooLong(let limit) {
-                    return failure(toolCall, "notes are limited to \(limit) characters; keep only what later steps need")
-                }
-                return ToolResult(
-                    success: true,
-                    content: await session.scratchpad == nil ? "Notes cleared." : "Notes saved.",
-                    metadata: .object(["source": .string("computer_use"), "action": .string("scratchpad")]),
-                    toolCallId: toolCall.id
-                )
+                return try await saveNotes(notes, toolCall)
             default:
                 throw Error.unknownTool(toolCall.name)
             }
@@ -639,6 +629,27 @@ public struct ComputerUseToolProvider: ToolProvider, ToolDescriptorHinting {
             lines.append("Your notes: \(notes)")
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func saveNotes(_ notes: String, _ toolCall: ToolCall) async throws -> ToolResult {
+        // Swift 6.3 crashes on a catch that matches one case of a typed error and rethrows the rest, so the error is
+        // kept first and looked at after.
+        var refusal: ComputerUseSessionError?
+        do {
+            try await session.setScratchpad(notes)
+        } catch {
+            refusal = error
+        }
+        if case .scratchpadTooLong(let limit)? = refusal {
+            return failure(toolCall, "notes are limited to \(limit) characters; keep only what later steps need")
+        }
+        if let refusal { throw refusal }
+        return ToolResult(
+            success: true,
+            content: await session.scratchpad == nil ? "Notes cleared." : "Notes saved.",
+            metadata: .object(["source": .string("computer_use"), "action": .string("scratchpad")]),
+            toolCallId: toolCall.id
+        )
     }
 
     private func verify(_ arguments: Arguments, _ toolCall: ToolCall) async throws -> ToolResult {

@@ -2,7 +2,7 @@
 
 This folder documents how this harnes maps to the harness **Agent Runtime** spec (inner imperative loop: assemble → model → stream → tools → append → stop). Runtime API ownership is exposed via `RuntimeStreamingOrchestrationService` (`APILayerChatRuntimeManaging`), wired directly to `AgentRuntimeSessionService` + `ConversationReplayService`.
 
-**Loop implementation:** runtime-owned `TurnLoop` with four narrow ports (`RuntimeModelPort`, `RuntimeContextPort`, `RuntimeToolPort`, `RuntimeConversationPort`). `AgentRuntimeCoordinator` always routes through this path. See [`ARCHITECTURAL_EVALUATION.md`](ARCHITECTURAL_EVALUATION.md) for migration status.
+**Loop implementation:** runtime-owned `TurnLoop` with four narrow ports (`RuntimeModelPort`, `RuntimeContextPort`, `RuntimeToolPort`, `RuntimeConversationPort`). `AgentRuntimeCoordinator` always routes through this path.
 
 ## Boundary: SwiftAgentKit vs Runtime service host
 
@@ -133,4 +133,4 @@ This keeps status mapping explicit while preserving existing transport-level ter
 
 Context-window reactive retry is handled inside `TurnLoop` via `ContextWindowRecoveryCoordinator`; the orchestrator no longer runs the agent loop.
 
-Architectural evaluation: [`ARCHITECTURAL_EVALUATION.md`](ARCHITECTURAL_EVALUATION.md). Migration history and residual out-of-scope items: [`AGENT_RUNTIME_MIGRATION.md`](../../../../../Documentation/AGENT_RUNTIME_MIGRATION.md).
+Where the runtime departs from the spec: [SPEC_DEPARTURES.md](../../../../SPEC_DEPARTURES.md#agent-runtime).

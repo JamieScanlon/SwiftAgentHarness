@@ -349,16 +349,20 @@ struct PromptCachePlanningTests {
                 await collector.record(observation)
             }
         )
-        try await ModelInvocationTaskContext.$promptCacheExpectsRead.withValue(true) {
-            _ = try await wrapper.send(
-                [
-                    Message(id: UUID(), role: .system, content: String(repeating: "a", count: 5000), timestamp: Date(), toolCalls: []),
-                    Message(id: UUID(), role: .user, content: "user request", timestamp: Date(), toolCalls: []),
-                    Message(id: UUID(), role: .user, content: "stable context", timestamp: Date(), toolCalls: []),
-                ],
-                config: LLMRequestConfig()
-            )
-        }
+        ProviderTestManifestSupport.prepareRegistry()
+        // The read prediction comes from the gate: a prior turn, inside the binding's TTL.
+        let lastRequest = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-30))
+        _ = try await wrapper.send(
+            [
+                Message(id: UUID(), role: .system, content: String(repeating: "a", count: 5000), timestamp: Date(), toolCalls: []),
+                Message(id: UUID(), role: .user, content: "user request", timestamp: Date(), toolCalls: []),
+                Message(id: UUID(), role: .assistant, content: "earlier reply", timestamp: Date(), toolCalls: []),
+                Message(id: UUID(), role: .user, content: "stable context", timestamp: Date(), toolCalls: []),
+            ],
+            config: LLMRequestConfig(additionalParameters: .object([
+                PromptCacheDispatchMetadataKeys.lastLLMDateISO: .string(lastRequest),
+            ]))
+        )
         let row = try #require(await collector.rows.first { $0.kind == .promptCache })
         #expect(row.promptCacheUnexpectedCacheWrite == true)
     }

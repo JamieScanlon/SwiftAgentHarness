@@ -184,6 +184,8 @@ struct SystemPromptAssemblyRenderProduct: Sendable, Equatable {
     let sectionProvenance: [SystemPromptSectionName: String]
     let skillSnapshot: SystemPromptSkillRenderSnapshot
     let frozenSkillsIndexXML: String?
+    /// Each section's rendered text, for the pinned-series diff.
+    var sections: [SystemPromptSectionName: String] = [:]
 }
 
 public enum SystemPromptAssemblyCheckpointMode: String, Sendable, Codable, Equatable {

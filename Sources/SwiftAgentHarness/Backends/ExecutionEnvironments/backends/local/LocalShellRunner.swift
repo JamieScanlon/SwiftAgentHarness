@@ -63,7 +63,7 @@ public enum ShellProcessRunner {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
         } catch {
-            terminateImmediateChild(process)
+            await terminateImmediateChild(process)
             _ = await stdoutDrain
             _ = await stderrDrain
             throw error
@@ -197,9 +197,20 @@ public enum ShellProcessRunner {
 
     #if os(macOS) || os(Linux)
     /// Terminates the direct child only; does not signal a process group or remote/container work.
-    private static func terminateImmediateChild(_ process: Process) {
+    ///
+    /// Polls instead of calling `waitUntilExit()`, which waits on the calling thread's run loop and can miss the exit
+    /// of a process that was started on another thread, as happens across an `await`.
+    private static func terminateImmediateChild(_ process: Process) async {
         process.terminate()
-        process.waitUntilExit()
+        // Detached, so the caller's own cancellation doesn't cut the wait short.
+        await Task.detached {
+            var polls = 0
+            while process.isRunning {
+                if polls == 200 { kill(process.processIdentifier, SIGKILL) }
+                polls += 1
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }.value
     }
     #endif
 
@@ -430,7 +441,7 @@ import CryptoKit
 import Logging
 
 enum LocalSeatbelt {
-    static func profile(workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String) -> String {
+    static func profile(workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String, egress: SandboxExecEgress? = nil) -> String {
         var lines = [
             "(version 1)",
             "(import \"dyld-support.sb\")",
@@ -455,6 +466,13 @@ enum LocalSeatbelt {
             "(allow file-read-metadata)",
             "(deny network*)",
         ]
+        // Later rules win: with a grant, the proxy's loopback port is the only network the child can reach.
+        if let egress {
+            lines.append("(allow network-outbound (remote ip \"localhost:\(egress.proxyPort)\"))")
+            // TLS clients (LibreSSL's curl, git) abort without the system's public TLS configuration.
+            lines.append("(allow file-read* (subpath \"/private/etc/ssl\"))")
+            for path in egress.readablePaths { lines.append("(allow file-read* (literal \(q(path))))") }
+        }
         if let memoryDirectory {
             lines.insert("(allow file-read* (subpath \(q(memoryDirectory))))", at: 3)
             lines.insert("(allow file-write* (subpath \(q(memoryDirectory))))", at: 5)
@@ -462,8 +480,8 @@ enum LocalSeatbelt {
         return lines.joined(separator: "\n")
     }
 
-    static func wrapExecArgv(command: String, workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String) -> [String] {
-        let profile = profile(workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, tmpDirectory: tmpDirectory)
+    static func wrapExecArgv(command: String, workspaceRoot: String, memoryDirectory: String?, tmpDirectory: String, egress: SandboxExecEgress? = nil) -> [String] {
+        let profile = profile(workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, tmpDirectory: tmpDirectory, egress: egress)
         return ["/usr/bin/sandbox-exec", "-p", profile, "/bin/bash", "-c", command]
     }
 
@@ -524,14 +542,16 @@ public enum LocalExecArgv {
         workspaceRoot: String,
         memoryDirectory: String?,
         tmpDirectory: String,
-        env: [String: String]
+        env: [String: String],
+        egress: SandboxExecEgress? = nil
     ) -> [String] {
         #if os(macOS)
         return LocalSeatbelt.wrapExecArgv(
             command: command,
             workspaceRoot: workspaceRoot,
             memoryDirectory: memoryDirectory,
-            tmpDirectory: tmpDirectory
+            tmpDirectory: tmpDirectory,
+            egress: egress
         )
         #elseif os(Linux)
         return LinuxBwrap.wrapExecArgv(command: command, workspaceRoot: workspaceRoot, memoryDirectory: memoryDirectory, env: env)

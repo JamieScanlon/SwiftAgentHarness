@@ -91,7 +91,8 @@ struct MacLiveViewTests {
             excludedBundleIDs: [Desktop.harness.identity.bundleID],
             permissionProbe: FakePermissionProbe(granted: [.screenCapture, .accessibility, .postEvents]),
             eventPoster: poster,
-            workspace: FakeMacWorkspace(state)
+            workspace: FakeMacWorkspace(state),
+            displayPower: FakeDisplayPower()
         )
         configuration.liveFrames = mode
         configuration.remoteTakeoverBundleIDs = remoteTakeoverBundleIDs

@@ -41,7 +41,8 @@ struct MacLiveInputTests {
     func target() async throws {
         let poster = RecordingEventPoster()
         var configuration = MacHostDisplayTarget.Configuration(
-            excludedBundleIDs: [], permissionProbe: FakePermissionProbe(granted: [.screenCapture, .accessibility, .postEvents]), eventPoster: poster
+            excludedBundleIDs: [], permissionProbe: FakePermissionProbe(granted: [.screenCapture, .accessibility, .postEvents]), eventPoster: poster,
+            displayPower: FakeDisplayPower()
         )
         #expect(MacHostDisplayTarget(configuration: configuration).manifest.observerAccess == .none)
         configuration.liveFrames = .wholeDisplay
@@ -65,7 +66,8 @@ struct MacLiveInputTests {
     @Test("A target that doesn't serve live frames gives none out")
     func noFrames() async throws {
         let target = MacHostDisplayTarget(configuration: MacHostDisplayTarget.Configuration(
-            excludedBundleIDs: [], permissionProbe: FakePermissionProbe(granted: []), eventPoster: RecordingEventPoster()
+            excludedBundleIDs: [], permissionProbe: FakePermissionProbe(granted: []), eventPoster: RecordingEventPoster(),
+            displayPower: FakeDisplayPower()
         ))
         let lease = try await target.lease(LeaseRequest(
             target: MacHostDisplayTarget.defaultID, agentID: "agent", grants: [],

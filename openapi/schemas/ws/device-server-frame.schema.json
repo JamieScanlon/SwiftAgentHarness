@@ -1,0 +1,428 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/device-server-frame.json",
+  "title": "DeviceServerFrame",
+  "description": "Gateway → device frames that aren't topic messages.",
+  "oneOf": [
+    {
+      "description": "The Gateway is about to close the connection (WebSocket close code 4401 for revoked).",
+      "type": "object",
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "closing"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "revoked"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The offer wasn't accepted, so this connection gets no calls.",
+      "type": "object",
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "host_refused"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Every call the Gateway still waits for from this device. The device reports on each, and stops and forgets any other. New calls follow only after its answer.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callIds"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reconcile"
+        },
+        "callIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Run this.",
+      "type": "object",
+      "required": [
+        "kind",
+        "call"
+      ],
+      "properties": {
+        "kind": {
+          "const": "invoke"
+        },
+        "call": {
+          "type": "object",
+          "required": [
+            "callId",
+            "kind",
+            "name",
+            "arguments"
+          ],
+          "properties": {
+            "callId": {
+              "type": "string",
+              "description": "Stays the same across reconnects. A call with a known id is never run twice."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "tool",
+                "workspace",
+                "command",
+                "agent",
+                "model"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "arguments": {},
+            "deadline": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Nobody waits for this call any more: stop it and forget it.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "cancel"
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "These results are stored, so the device may forget the calls.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callIds"
+      ],
+      "properties": {
+        "kind": {
+          "const": "settled"
+        },
+        "callIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Every open approval this device should show. It replaces the list sent before, and a new connection starts with none. The device in use gets a new approval first; the others that may decide it get it shortly after. An approval that is gone from the list was answered or is no longer waited for.",
+      "type": "object",
+      "required": [
+        "kind",
+        "approvals"
+      ],
+      "properties": {
+        "kind": {
+          "const": "approvals"
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "approvalId",
+              "conversationId",
+              "title",
+              "placement",
+              "requestedAt",
+              "authority"
+            ],
+            "properties": {
+              "approvalId": {
+                "type": "string",
+                "description": "Answer with `POST /api/approvals/{id}`, percent-encoded. The same on every device; the first answer wins."
+              },
+              "conversationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "toolCallId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "presentation": {
+                "$ref": "approval-presentation.schema.json"
+              },
+              "placement": {
+                "type": "object",
+                "description": "Where the call runs and how much it can change.",
+                "required": [
+                  "risk"
+                ],
+                "properties": {
+                  "risk": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "execute",
+                      "elevated"
+                    ]
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "description": "The device it runs on. Absent for the Gateway."
+                  },
+                  "deviceName": {
+                    "type": "string"
+                  },
+                  "agent": {
+                    "type": "object",
+                    "description": "The agent that gets the work, when the call delegates.",
+                    "required": [
+                      "name",
+                      "transport"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "transport": {
+                        "type": "string",
+                        "enum": [
+                          "a2a",
+                          "acp-stdio",
+                          "custom-endpoint",
+                          "device",
+                          "in-process",
+                          "unknown"
+                        ]
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "description": "Where the work is sent, without credentials or a query. Only for an agent reached over the network."
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "requestedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "authority": {
+                "type": "string",
+                "enum": [
+                  "allowed",
+                  "needsVerification",
+                  "denied"
+                ],
+                "description": "What this device may do about it. `needsVerification`: approving takes a `verification` with the answer. `denied`: it can't approve."
+              },
+              "nonce": {
+                "type": "string",
+                "description": "With `needsVerification`: what the device signs along with the answer. It works once, for this approval on this device."
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Something happened while the person was elsewhere. The device in use gets it; with none in use, every connected one does. It isn't sent again.",
+      "type": "object",
+      "required": [
+        "kind",
+        "notification"
+      ],
+      "properties": {
+        "kind": {
+          "const": "notification"
+        },
+        "notification": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "conversationId",
+            "title",
+            "createdAt",
+            "quiet"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The same notification sent to several devices has one id."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "finished",
+                "failed",
+                "woken"
+              ],
+              "description": "`finished` and `failed`: a run nobody started in person is over. `woken`: a run that waited carries on."
+            },
+            "conversationId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "runId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "title": {
+              "type": "string",
+              "description": "The conversation's title."
+            },
+            "createdAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "quiet": {
+              "type": "boolean",
+              "description": "The device is in a focus mode: show it without a sound."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "What became of an event. `unavailable`: nothing takes events now, so send it again later. Any other answer is final.",
+      "type": "object",
+      "required": [
+        "kind",
+        "eventId",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "event_outcome"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "duplicate",
+            "refused",
+            "unavailable"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Connect to one of the device's displays. The channel carries display-host messages both ways until either side closes it or the connection ends.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "display"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_open"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "display": {
+          "type": "string",
+          "description": "The display's id in the device's offer."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "A message on an open channel.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "data"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_data"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "description": "One display-host message."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The channel is over.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_close"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

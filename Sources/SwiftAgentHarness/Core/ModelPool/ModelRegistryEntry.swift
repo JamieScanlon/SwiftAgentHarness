@@ -81,6 +81,8 @@ public struct ModelRegistryEntry: Sendable, Hashable {
     public var locality: ModelLocality?
     /// Roles this entry is catalogued for (spec: `routing.roles`); informs default role bindings.
     public var roles: [String]
+    /// Whether this model has been evaluated as a reliable writer of code-mode programs. Unset means not evaluated.
+    public var codeMode: CodeModeSuitability?
 
     public init(
         id: UUID,
@@ -102,8 +104,10 @@ public struct ModelRegistryEntry: Sendable, Hashable {
         lifecycle: ModelLifecycle = .active,
         prices: PriceVector = [],
         locality: ModelLocality? = nil,
-        roles: [String] = []
+        roles: [String] = [],
+        codeMode: CodeModeSuitability? = nil
     ) {
+        self.codeMode = codeMode
         self.id = id
         self.family = family
         self.displayName = displayName

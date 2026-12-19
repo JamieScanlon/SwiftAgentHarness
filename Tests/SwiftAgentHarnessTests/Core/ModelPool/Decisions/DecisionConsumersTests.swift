@@ -238,7 +238,7 @@ struct SkillFilterDecisionGateTests {
                 ),
                 lifecycleEmitter: AgentRuntimeLifecycleEmitter { _, _ in }
             )
-            let injected = await capture.messages().contains { $0.content.hasPrefix(HarnessInjectedMessagePrefixes.skillShortlist) }
+            let injected = await capture.messages().contains { TurnContextCarrier.isCarrier($0) && $0.content.contains(HarnessInjectedMessagePrefixes.skillShortlist) }
             #expect(injected == (note != nil))
         }
     }

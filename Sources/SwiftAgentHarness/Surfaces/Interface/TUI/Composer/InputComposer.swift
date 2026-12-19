@@ -146,7 +146,7 @@ public final class InputComposerComponent: TUIComponent, Focusable {
 
     public func makeSubmission(
         originSurface: String = "tui",
-        inputTrustRaw: String? = MessageInputTrust.directUserEntry.rawValue
+        inputTrustRaw: String? = TrustLevel.userDirect.rawValue
     ) -> ComposerSubmission {
         ComposerSubmission(
             text: expandedText,

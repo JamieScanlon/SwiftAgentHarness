@@ -107,6 +107,12 @@ actor SubAgentRemoteTransportSessionStore {
         )
     }
 
+    /// Whether this very session is still under way, not cancelled and not replaced by a later one of the same name.
+    func isRunning(lifecycleID: String, sessionHandleID: String) -> Bool {
+        guard let session = sessionsByLifecycleID[lifecycleID] else { return false }
+        return session.status == .running && session.correlation.sessionHandleID == sessionHandleID
+    }
+
     func executionStarted(lifecycleID: String) -> Bool {
         sessionsByLifecycleID[lifecycleID]?.executionStarted ?? false
     }

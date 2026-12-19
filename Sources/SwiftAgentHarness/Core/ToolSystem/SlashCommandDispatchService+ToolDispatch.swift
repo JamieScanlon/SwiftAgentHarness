@@ -54,7 +54,7 @@ extension SlashCommandDispatchService {
                 convo.agenticPhase = .idle
                 convo.llmRequestPhase = nil
             }
-            await deps.persistenceDomain.replaceConversationInRegistry(convo)
+            await deps.persistenceDomain.applyRunChanges(from: convo)
             await sessionProjection.syncFromRegistry(conversationID: conversationID, conversation: convo)
         }
         let (partialStream, partialContinuation) = AsyncStream.makeStream(
@@ -149,7 +149,7 @@ extension SlashCommandDispatchService {
             convo.state = .idle
             convo.agenticPhase = .idle
             convo.llmRequestPhase = nil
-            await deps.persistenceDomain.replaceConversationInRegistry(convo)
+            await deps.persistenceDomain.applyRunChanges(from: convo)
             await sessionProjection.syncFromRegistry(conversationID: conversationID, conversation: convo)
         }
         let (partialStream, partialContinuation) = AsyncStream.makeStream(
@@ -288,7 +288,7 @@ extension SlashCommandDispatchService {
             invocationRequest: invocationRequest,
             rawText: rawText
         )
-        let spec = toolApproval.approvalContractSpec(
+        var spec = toolApproval.approvalContractSpec(
             toolName: toolName,
             route: route,
             isElevated: decision.isElevated,
@@ -299,6 +299,10 @@ extension SlashCommandDispatchService {
             name: toolName,
             arguments: ToolCallApprovalBinding.orchestratorPolicyArguments(for: invocationRequest)
         )
+        spec.place(await toolApproval.placeCall(
+            approvalCall, entry: entry, isElevated: decision.isElevated, known: nil,
+            conversationID: conversationID, approvalConversationID: conversationID, runID: conversation.currentRunID, route: route
+        ))
         _ = await toolApproval.registerPendingToolApproval(
             conversationID: conversationID,
             runID: conversation.currentRunID,
@@ -328,8 +332,13 @@ extension SlashCommandDispatchService {
                 executionEnvironmentKind: dispatchContext.executionEnvironmentKind,
                 executionEnvironmentAdapterID: dispatchContext.executionEnvironmentAdapterID,
                 executionIsolationLevel: dispatchContext.executionIsolationLevel,
-                source: "slash.toolDispatch"
+                source: "slash.toolDispatch",
+                approvalID: spec.approvalID,
+                approvalPlacement: spec.placement
             )
+        )
+        await toolApproval.showOnDevices(
+            spec, conversationID: conversationID, runID: conversation.currentRunID, toolCallID: invocationRequest.toolCallID, requestedAt: Date()
         )
         let binding = ToolCallApprovalBinding.from(call: approvalCall)
         let resolution: ToolApprovalResolution
@@ -378,6 +387,14 @@ extension SlashCommandDispatchService {
                 runID: conversation.currentRunID
             )
             let approvedRuntimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: approvedConfiguration)
+            if resolution.isSingleUse, !(await toolApproval.claimAllowance(
+                conversationID: conversationID, runID: conversation.currentRunID, binding: binding
+            )) {
+                return try await deliverSyntheticSlashAssistantResponse(
+                    conversationID: conversationID,
+                    content: "Tool dispatch denied: that approval covered one call, which already ran."
+                )
+            }
             guard let refreshedConversation = await deps.persistenceDomain.modelConversation(id: conversationID) else {
                 return try await deliverSyntheticSlashAssistantResponse(
                     conversationID: conversationID,
@@ -405,22 +422,24 @@ extension SlashCommandDispatchService {
                     content: "Tool dispatch blocked after approval (`\(reason)`)."
                 )
             }
-            return try await executeSlashToolInvocation(
-                conversationID: conversationID,
-                conversation: conversation,
-                command: command,
-                parsed: parsed,
-                rawText: rawText,
-                argMode: argMode,
-                toolName: toolName,
-                entry: entry,
-                decision: refreshedDecision,
-                dispatchContext: dispatchContext,
-                orchestrator: orchestrator,
-                runtimeConfiguration: approvedRuntimeConfiguration,
-                invocationRequest: invocationRequest,
-                argumentProvenance: argumentProvenance
-            )
+            return try await ToolCallClearance.clearing(approvalCall, when: true) {
+                try await executeSlashToolInvocation(
+                    conversationID: conversationID,
+                    conversation: conversation,
+                    command: command,
+                    parsed: parsed,
+                    rawText: rawText,
+                    argMode: argMode,
+                    toolName: toolName,
+                    entry: entry,
+                    decision: refreshedDecision,
+                    dispatchContext: dispatchContext,
+                    orchestrator: orchestrator,
+                    runtimeConfiguration: approvedRuntimeConfiguration,
+                    invocationRequest: invocationRequest,
+                    argumentProvenance: argumentProvenance
+                )
+            }
         case .denied, .pending:
             let denyContent: String
             if ToolNamePolicyNormalization.canonical(toolName)
@@ -626,7 +645,7 @@ extension SlashCommandDispatchService {
         decision: ToolAvailabilityDecision
     ) async throws -> ChatStreamResponse {
         switch outcome {
-        case .completed(let message):
+        case .completed(let message), .completedWithDetails(let message, _):
             let resultProvenance = HarnessRuntimeSession.toolPayloadProvenance(
                 text: message.content,
                 redaction: "resultDigestOnly"
@@ -688,7 +707,7 @@ extension SlashCommandDispatchService {
                 conversationID: conversationID,
                 content: message.content
             )
-        case .denied(let message):
+        case .denied(let message), .abandoned(let message, _):
             await publishSlashRuntimeLifecycle(
                 RuntimeLifecycleEventPayload(
                     name: .toolCallCompleted,
@@ -714,6 +733,12 @@ extension SlashCommandDispatchService {
             return try await deliverSyntheticSlashAssistantResponse(
                 conversationID: conversationID,
                 content: "Tool dispatch requires approval before execution."
+            )
+        case .parked:
+            // A slash command runs outside any run, so there is nothing to park.
+            return try await deliverSyntheticSlashAssistantResponse(
+                conversationID: conversationID,
+                content: AgentLoopToolDispatch.parkUnsupportedText
             )
         }
     }

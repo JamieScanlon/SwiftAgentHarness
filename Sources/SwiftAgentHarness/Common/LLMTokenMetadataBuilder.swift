@@ -12,6 +12,7 @@ enum LLMMetadataKeys {
     static let remainingContextTokens = "remainingContextTokens"
     static let cacheReadTokens = "cacheReadTokens"
     static let cacheWriteTokens = "cacheWriteTokens"
+    static let cacheWriteTier = "cacheWriteTier"
     static let usageIsProviderReported = "usageIsProviderReported"
 }
 
@@ -38,6 +39,7 @@ enum LLMTokenMetadataBuilder {
         cacheReadTokens: Int? = nil,
         cacheWriteTokens: Int? = nil,
         usageIsProviderReported: Bool = false,
+        cacheWriteTier: ProviderCacheWriteTier? = nil,
         finishReason: String? = nil
     ) -> LLMMetadata {
         var merged: [String: JSON] = [:]
@@ -55,6 +57,9 @@ enum LLMTokenMetadataBuilder {
         }
         if usageIsProviderReported {
             merged[LLMMetadataKeys.usageIsProviderReported] = .boolean(true)
+        }
+        if let cacheWriteTier {
+            merged[LLMMetadataKeys.cacheWriteTier] = .string(cacheWriteTier.rawValue)
         }
         let modelMeta: JSON? = merged.isEmpty ? nil : .object(merged)
         return LLMMetadata(

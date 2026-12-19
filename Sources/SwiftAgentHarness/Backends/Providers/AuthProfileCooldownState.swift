@@ -47,6 +47,10 @@ public actor AuthProfileCooldownRegistry {
         states[key] ?? AuthProfileCooldownState()
     }
 
+    func states(for profiles: [AuthProfile]) -> [String: AuthProfileCooldownState] {
+        Dictionary(profiles.map { ($0.id, state(forKey: $0.id)) }, uniquingKeysWith: { first, _ in first })
+    }
+
     public func isAvailable(key: String, at now: Date = Date()) -> Bool {
         state(forKey: key).isAvailable(at: now)
     }

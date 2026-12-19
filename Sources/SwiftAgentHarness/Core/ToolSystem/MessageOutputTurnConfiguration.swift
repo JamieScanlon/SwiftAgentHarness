@@ -30,21 +30,62 @@ enum MessageOutputTurnConfiguration {
         return configuration
     }
 
-    /// Stamps first-party interactive surfaces with direct-user-entry trust when input trust is omitted.
+    /// Stamps first-party interactive surfaces as the user typing, when nothing has decided the input's trust yet.
+    /// A policy class without a trust level is a decision: the API's, about a caller that only claims a surface.
     static func applyingDirectUserEntryTrustWhenEligible(
         to configuration: AgentRuntimeTurnConfiguration
     ) -> AgentRuntimeTurnConfiguration {
         var out = configuration
-        guard MessageInputTrustCodec.sanitizedInputTrustRaw(out.inputTrustRaw) == nil else {
+        guard MessageInputTrustCodec.sanitizedInputTrustRaw(out.inputTrustRaw) == nil,
+              out.resolvedInputTrustClass == nil else {
             return out
         }
         guard let surface = out.originSurface,
               surface == InteractiveSurfaceID.tui || surface == InteractiveSurfaceID.cli else {
             return out
         }
-        out.inputTrustRaw = MessageInputTrust.directUserEntry.rawValue
+        out.inputTrustRaw = TrustLevel.userDirect.rawValue
         out.resolvedInputTrustClass = .trusted
         return out
+    }
+
+    /// The configuration the API runtime boundary hands the session service for one append: interactive
+    /// surfaces get output-verb guidance and first-party trust stamping, surface-less callers get CLI defaults.
+    static func forAPISend(
+        enableTools: Bool,
+        enableAgents: Bool,
+        expectedPreviousTailHarnessMessageID: UUID?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        systemReminder: String?,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        harness: AgentHarnessConfiguration = AgentHarnessConfiguration.default
+    ) -> AgentRuntimeTurnConfiguration {
+        let base = AgentRuntimeTurnConfiguration(
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            ephemeralSystemReminder: systemReminder,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            runLaneOrigin: RunLaneResolver.runLaneOrigin(originSurface: originSurface)
+        )
+        if let originSurface, !originSurface.isEmpty {
+            return applyingDirectUserEntryTrustWhenEligible(
+                to: forInteractiveSend(
+                    base: base,
+                    originSurface: originSurface,
+                    originSenderID: originSenderID ?? "*",
+                    harness: harness
+                )
+            )
+        }
+        return forCLISend(base: base, originSenderID: originSenderID, harness: harness)
     }
 
     /// REST append-message defaults.
@@ -153,15 +194,15 @@ extension ComposerSubmission {
     ) -> AgentRuntimeTurnConfiguration {
         var baseWithProvenance = base
         baseWithProvenance.inputTrustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(provenance.inputTrustRaw)
-        if baseWithProvenance.resolvedInputTrustClass == nil {
-            baseWithProvenance.resolvedInputTrustClass = MessageInputTrustCodec.safePolicyClass(
-                raw: baseWithProvenance.inputTrustRaw
+        var configuration = MessageOutputTurnConfiguration.applyingDirectUserEntryTrustWhenEligible(
+            to: MessageOutputTurnConfiguration.forInteractiveSend(
+                base: baseWithProvenance,
+                originSurface: provenance.originSurface,
+                harness: harness
             )
-        }
-        return MessageOutputTurnConfiguration.applyingDirectUserEntryTrustWhenEligible(to: MessageOutputTurnConfiguration.forInteractiveSend(
-            base: baseWithProvenance,
-            originSurface: provenance.originSurface,
-            harness: harness
-        ))
+        )
+        configuration.resolvedInputTrustClass = configuration.resolvedInputTrustClass
+            ?? MessageInputTrustCodec.safePolicyClass(raw: configuration.inputTrustRaw)
+        return configuration
     }
 }

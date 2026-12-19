@@ -11,7 +11,8 @@
       "type": "string",
       "enum": [
         "openFileForEdit", "execApprovalRequired", "execApprovalCleared",
-        "computerUseRequest", "computerUseRequestCleared", "computerUseActivity"
+        "computerUseRequest", "computerUseRequestCleared", "computerUseActivity",
+        "elicitationRequired", "elicitationCleared"
       ]
     },
     "filePath": { "type": "string" },
@@ -51,6 +52,54 @@
         }
       },
       "additionalProperties": false
+    },
+    "elicitation": {
+      "type": "object",
+      "description": "On elicitationRequired: a question an MCP server asks the person. Answer with POST /conversations/{conversationID}/runs/{runID}/signals/{id} and a value of {\"action\": \"accept\" | \"decline\" | \"cancel\", \"content\": {field: value}}. Everything but heading, notice and serverName is the server's own text: show it as untrusted.",
+      "required": ["id", "serverName", "heading", "untrustedMessage", "fields"],
+      "properties": {
+        "id": { "type": "string" },
+        "serverName": { "type": "string" },
+        "heading": { "type": "string" },
+        "untrustedMessage": { "type": "string" },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "label", "type", "required"],
+            "properties": {
+              "name": { "type": "string" },
+              "label": { "type": "string" },
+              "description": { "type": "string" },
+              "type": { "type": "string", "enum": ["string", "number", "integer", "boolean", "multiselect"] },
+              "required": { "type": "boolean" },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["value", "label"],
+                  "properties": { "value": { "type": "string" }, "label": { "type": "string" } },
+                  "additionalProperties": false
+                }
+              },
+              "format": { "type": "string" },
+              "defaultValue": {}
+            },
+            "additionalProperties": false
+          }
+        },
+        "url": { "type": "string", "description": "A link to open instead of a form, such as a sign-in." },
+        "notice": { "type": "string" },
+        "conversationID": { "type": "string", "format": "uuid" },
+        "runID": { "type": "string", "format": "uuid" },
+        "expiresAtMs": { "type": "integer", "description": "When the question lapses, in Unix milliseconds." }
+      },
+      "additionalProperties": false
+    },
+    "elicitationOutcome": {
+      "type": "string",
+      "enum": ["answered", "declined", "expired", "superseded", "cancelled"],
+      "description": "On elicitationCleared, which names the question in approvalID."
     }
   },
   "additionalProperties": false

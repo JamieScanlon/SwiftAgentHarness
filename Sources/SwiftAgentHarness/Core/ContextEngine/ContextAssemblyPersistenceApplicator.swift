@@ -80,6 +80,16 @@ enum ContextAssemblyPersistenceApplicator {
                 persistence: persistence,
                 logger: logger
             )
+            if let trim = result.cacheTTLPruningTrim {
+                ContextCheckpointWriter.persistToolResultTrimCheckpointIfNeeded(
+                    conversationID: assembleRequest.conversation.id,
+                    coveredMessageIDs: trim.coveredMessageIDs,
+                    trimmedToolCallIDs: trim.trimmedToolCallIDs,
+                    configFingerprint: ContextCacheTTLPruning.checkpointConfigFingerprint,
+                    persistence: persistence,
+                    logger: logger
+                )
+            }
             let attachmentCache = result.projectionArtifact?.attachmentProjection
             let systemPromptCache = result.projectionArtifact?.systemPromptAssembly
             let persistedCompaction = ContextCheckpointWriter.persistCompactionCheckpointIfNeeded(

@@ -1,0 +1,516 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/device-client-frame.json",
+  "title": "DeviceClientFrame",
+  "description": "Device → Gateway frames on a connection opened with a device token. The `device_` kinds are ignored on any other connection.",
+  "oneOf": [
+    {
+      "description": "What the surface says about itself. Used to choose where things are shown, never to allow anything.",
+      "type": "object",
+      "required": [
+        "kind",
+        "foreground"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_state"
+        },
+        "foreground": {
+          "type": "boolean"
+        },
+        "idleSeconds": {
+          "type": "number"
+        },
+        "screenLocked": {
+          "type": "boolean"
+        },
+        "quiet": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "This connection takes calls, for what the device offers. Answered with `reconcile` or `host_refused`.",
+      "type": "object",
+      "required": [
+        "kind",
+        "capabilities"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_host"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Answers `reconcile`, one entry for each listed call.",
+      "type": "object",
+      "required": [
+        "kind",
+        "calls"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_reconcile"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "callId",
+              "state"
+            ],
+            "properties": {
+              "callId": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "completed",
+                  "running",
+                  "interrupted",
+                  "unknown"
+                ]
+              },
+              "result": {
+                "$ref": "#/$defs/result"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The call is in the device's journal and about to run. Sent before the work starts.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_received"
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The call ended. The device keeps the result until it is settled.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId",
+        "result"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_result"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/result"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Something happened on the device. It passes the same gates as any other trigger, and is never read as the owner's words. Answered with `event_outcome`; send it again with the next connection until it is.",
+      "type": "object",
+      "required": [
+        "kind",
+        "event"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_event"
+        },
+        "event": {
+          "type": "object",
+          "required": [
+            "eventId",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "eventId": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "description": "The device's name for this event. The same id again has no effect."
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "description": "Such as `file`, `location` or `focus`. Events of one kind share a conversation."
+            },
+            "text": {
+              "type": "string",
+              "description": "At most 64 KiB."
+            },
+            "occurredAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "workspace": {
+              "type": "string",
+              "description": "The folder the event is about."
+            },
+            "conversationId": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The conversation to tell, which must be the owner's."
+            },
+            "fromStranger": {
+              "type": "boolean",
+              "description": "The text comes from somewhere the owner didn't vouch for."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "A message on a channel the Gateway opened.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "data"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_channel_data"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "description": "One display-host message."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The channel is over, or the display it asked for isn't served here.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_channel_close"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "result": {
+      "description": "A value, or why there is none.",
+      "type": "object",
+      "required": [],
+      "properties": {
+        "value": {
+          "description": "What the call returned."
+        },
+        "error": {
+          "type": "string",
+          "description": "The call ran and failed."
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "inputSchema"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": "object"
+        },
+        "outputSchema": {},
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "execute",
+            "elevated"
+          ],
+          "description": "Taken as execute when absent."
+        },
+        "hostGraceSeconds": {
+          "type": "number",
+          "description": "How long a call waits for the device after its connection drops. 30 when absent."
+        },
+        "timeoutSeconds": {
+          "type": "number"
+        },
+        "replay": {
+          "type": "string",
+          "enum": [
+            "safe",
+            "never"
+          ],
+          "description": "Whether a call the device never recorded may be sent again. never when absent."
+        },
+        "onInput": {
+          "type": "string",
+          "enum": [
+            "wait",
+            "supersede"
+          ],
+          "description": "What a new message does to a call waiting for the device."
+        },
+        "interchangeable": {
+          "type": "boolean",
+          "description": "Any device offering this tool gives the same answer."
+        }
+      },
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/tool"
+          }
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "root"
+            ],
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "Absolute path on the device."
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "runsCommands": {
+          "type": "boolean",
+          "description": "The device runs shell commands outside any sandbox, when the owner chose it for that and approves each one."
+        },
+        "displays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/display"
+          }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agent"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/model"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "display": {
+      "description": "A screen of the device, as a target for computer use.",
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "platform",
+        "isolation",
+        "perception",
+        "delivery",
+        "humanPresence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The device's own name for the display."
+        },
+        "label": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "display-target"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "isolation": {
+          "type": "string"
+        },
+        "perception": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delivery": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "semanticActions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "multiDisplay": {
+          "type": "boolean"
+        },
+        "observerAccess": {
+          "type": "string"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "humanPresence": {
+          "type": "string"
+        },
+        "scripting": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "agent": {
+      "description": "An agent that runs on the device. Its names share one space with the tools'.",
+      "type": "object",
+      "required": [
+        "name",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "execute",
+            "elevated"
+          ]
+        },
+        "hostGraceSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How long a task waits for a device whose connection dropped. Ten minutes when absent."
+        },
+        "timeoutSeconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "model": {
+      "description": "A model that runs on the device.",
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The device's own name for the model."
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`completion` when absent."
+        },
+        "responseFormats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "text",
+              "jsonObject",
+              "jsonSchema"
+            ]
+          }
+        },
+        "contextTokens": {
+          "type": "integer"
+        },
+        "maxOutputTokens": {
+          "type": "integer"
+        },
+        "useClasses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

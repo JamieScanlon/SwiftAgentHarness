@@ -36,7 +36,8 @@ struct MacForegroundDeliveryTests {
             permissionProbe: FakePermissionProbe(granted: [.screenCapture, .accessibility, .postEvents]),
             eventPoster: poster,
             workspace: FakeMacWorkspace(state),
-            deliveryProbe: probe
+            deliveryProbe: probe,
+            displayPower: FakeDisplayPower()
         ))
     }
 

@@ -28,7 +28,8 @@ struct MacHostDisplayTargetTests {
         MacHostDisplayTarget(configuration: MacHostDisplayTarget.Configuration(
             excludedBundleIDs: excluded,
             permissionProbe: FakePermissionProbe(granted: granted),
-            eventPoster: poster
+            eventPoster: poster,
+            displayPower: FakeDisplayPower()
         ))
     }
 

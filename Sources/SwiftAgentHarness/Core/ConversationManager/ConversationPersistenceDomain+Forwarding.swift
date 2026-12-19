@@ -17,6 +17,15 @@ extension ConversationPersistenceDomain {
         stack.conversationManager.modelConversation(id: id)
     }
 
+    func ensureProviderSessionID(conversationID: UUID) -> UUID? {
+        stack.conversationManager.ensureProviderSessionID(conversationID: conversationID)
+    }
+
+    @discardableResult
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) -> CacheTouch? {
+        stack.conversationManager.recordCacheTouch(conversationID: conversationID, touch: touch)
+    }
+
     func listConversationInfo() -> [ModelConversation] {
         stack.conversationManager.listConversationInfo()
     }
@@ -61,6 +70,61 @@ extension ConversationPersistenceDomain {
         transcript: RegistryTranscriptPolicy = .concurrentUnion
     ) {
         stack.conversationManager.replaceConversationInRegistry(conversation, transcript: transcript)
+    }
+
+    /// Changes the registry's current copy of a conversation in one step, and returns the result. Reading a copy,
+    /// awaiting, and replacing the conversation with it instead undoes whatever was written in between.
+    @discardableResult
+    func mutateConversationInRegistry(
+        conversationID: UUID,
+        _ change: @Sendable (inout ModelConversation) -> Void
+    ) -> ModelConversation? {
+        guard var conversation = modelConversation(id: conversationID) else { return nil }
+        change(&conversation)
+        replaceConversationInRegistry(conversation)
+        return modelConversation(id: conversationID)
+    }
+
+    /// Changes a conversation's metadata in one step and saves it, unless `condition` turns the current metadata down.
+    @discardableResult
+    func mutateConversationMetadata(
+        conversationID: UUID,
+        if condition: @Sendable (JSON?) -> Bool = { _ in true },
+        _ change: @Sendable (JSON?) -> JSON?
+    ) throws -> Bool {
+        guard let current = modelConversation(id: conversationID), condition(current.metadata) else { return false }
+        let metadata = change(current.metadata)
+        mutateConversationInRegistry(conversationID: conversationID) {
+            $0.metadata = metadata
+            $0.updatedAt = Date()
+        }
+        if let metadata { try persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata) }
+        return true
+    }
+
+    /// Takes a run's changes from `copy`: its messages, turns, run state and activity dates. Every other field keeps
+    /// the registry's value, since it may have been written after `copy` was read.
+    @discardableResult
+    func applyRunChanges(from copy: ModelConversation) -> ModelConversation? {
+        mutateConversationInRegistry(conversationID: copy.id) { latest in
+            latest.messages = copy.messages
+            latest.turns = copy.turns
+            latest.state = copy.state
+            latest.showError = copy.showError
+            latest.errorMessage = copy.errorMessage
+            latest.agenticPhase = copy.agenticPhase
+            latest.llmRequestPhase = copy.llmRequestPhase
+            latest.resourceRunStatus = copy.resourceRunStatus
+            latest.currentRunID = copy.currentRunID
+            latest.lastActiveAt = [latest.lastActiveAt, copy.lastActiveAt].compactMap { $0 }.max()
+            latest.updatedAt = max(latest.updatedAt, copy.updatedAt)
+        }
+    }
+
+    /// Saves the metadata the registry holds now.
+    func persistCurrentConversationMetadata(conversationID: UUID) {
+        guard let metadata = modelConversation(id: conversationID)?.metadata else { return }
+        try? persistConversationMetadataToCache(conversationID: conversationID, metadata: metadata)
     }
 
     func reloadRegistryTranscriptFromActiveTip(conversationID: UUID) {
@@ -278,7 +342,8 @@ extension ConversationPersistenceDomain {
         interactionMode: InteractionMode,
         modeProfileID: String? = nil,
         ownerAccountID: UUID? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> ModelConversation {
@@ -291,7 +356,8 @@ extension ConversationPersistenceDomain {
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
             ownerAccountID: ownerAccountID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -506,6 +572,58 @@ extension ConversationPersistenceDomain {
         )
     }
 
+    func devices() throws -> [DeviceRecord] {
+        try stack.conversationManager.harnessSessionPersistence.devices()
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDevice(device)
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceSessions()
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceSession(session)
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCapabilities()
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCapabilities(capabilities)
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCallRecords()
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCallRecord(record)
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        try stack.conversationManager.harnessSessionPersistence.deleteDeviceCallRecord(callId)
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        try stack.conversationManager.harnessSessionPersistence.deviceInstructions(key: key)
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceInstructions(record)
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        try stack.conversationManager.harnessSessionPersistence.projectLocations()
+    }
+
+    func assignProject(projectID: String?, deviceID: String, root: String) throws -> ProjectsService.Assignment {
+        try stack.conversationManager.assignProject(projectID: projectID, deviceID: deviceID, root: root)
+    }
+
     func bumpControlPlaneRevision(conversationID: UUID) throws {
         try stack.conversationManager.bumpControlPlaneRevision(conversationID: conversationID)
     }
@@ -548,18 +666,30 @@ extension ConversationPersistenceDomain {
         )
     }
 
-    func recordHarnessPersistenceCwd(conversationID: UUID, cwd: String) throws -> ModelConversation {
-        try stack.conversationManager.recordHarnessPersistenceCwd(conversationID: conversationID, cwd: cwd)
+    @discardableResult
+    func recordWorkspace(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        initiatedBy: String
+    ) throws -> ModelConversation {
+        try stack.recordWorkspace(conversationID: conversationID, workspace: workspace, initiatedBy: initiatedBy)
     }
 
-    func resolveHarnessPersistenceCwdForSideEffects(
-        conversationID: UUID,
-        policy: HarnessWorkspacePolicy
-    ) throws -> String {
-        try stack.conversationManager.resolveHarnessPersistenceCwdForSideEffects(
-            conversationID: conversationID,
-            policy: policy
-        )
+    /// The conversation's workspace with its project id filled in.
+    ///
+    /// Only the device that holds a workspace can say which project it is, so one on a device that is away keeps no id
+    /// for now and is asked about again next time.
+    func attachedWorkspace(conversationID: UUID) async throws -> WorkspaceRef? {
+        let workspace = stack.conversationManager.modelConversation(id: conversationID)?.workspace
+        var checkout: DeviceCheckout?
+        if let workspace, !workspace.isOnGateway, workspace.projectId == nil {
+            checkout = await deviceWorkspaces.value?.checkout(of: workspace)
+        }
+        return try stack.conversationManager.ensureWorkspaceAttached(conversationID: conversationID, checkout: checkout)
+    }
+
+    func resolveGatewayWorkspaceRoot(conversationID: UUID, policy: HarnessWorkspacePolicy) throws -> String {
+        try stack.resolveGatewayWorkspaceRoot(conversationID: conversationID, policy: policy)
     }
 
     func createIsolatedSubAgent(
@@ -612,7 +742,7 @@ extension ConversationPersistenceDomain {
     }
 
     func sessionTreeTranscriptEntries(conversationID: UUID) throws -> [SessionTranscriptEntry] {
-        try ConversationTranscriptLineage.activeLineageEntries(
+        try ConversationTranscriptLineage.activeLineageEntriesWithRestartMarkers(
             conversationID: conversationID,
             harness: stack.conversationManager.harnessSessionPersistence
         )

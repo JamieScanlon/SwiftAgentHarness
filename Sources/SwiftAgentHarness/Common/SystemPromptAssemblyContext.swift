@@ -21,6 +21,10 @@ public struct SystemPromptAssemblyContext: Sendable, Equatable {
     public var assembledPromptDigest: String?
     /// Canonical workspace root for filesystem tool path resolution.
     public var workspaceRoot: String?
+    /// The device that holds the workspace, when it isn't the machine the harness runs on.
+    public var workspaceDeviceID: String?
+    /// The listing of deferred tools the model can load, rendered into the stable Capabilities section.
+    public var deferredToolDirectory: String?
 
     public init(
         conversationID: String,
@@ -38,7 +42,9 @@ public struct SystemPromptAssemblyContext: Sendable, Equatable {
         modeCompactionLevel: String? = nil,
         frozenSkillsIndexXML: String? = nil,
         assembledPromptDigest: String? = nil,
-        workspaceRoot: String? = nil
+        workspaceRoot: String? = nil,
+        workspaceDeviceID: String? = nil,
+        deferredToolDirectory: String? = nil
     ) {
         self.conversationID = conversationID
         self.conversationStartDate = conversationStartDate
@@ -56,5 +62,7 @@ public struct SystemPromptAssemblyContext: Sendable, Equatable {
         self.frozenSkillsIndexXML = frozenSkillsIndexXML
         self.assembledPromptDigest = assembledPromptDigest
         self.workspaceRoot = workspaceRoot
+        self.workspaceDeviceID = workspaceDeviceID
+        self.deferredToolDirectory = deferredToolDirectory
     }
 }

@@ -68,6 +68,10 @@ struct ScheduledTask: Codable, Sendable, Equatable, Identifiable {
     /// Only meaningful for `cron`. `at` carries its own offset in the ISO-8601 string and `every` is
     /// a pure duration, so neither has a wall-clock to interpret.
     var timezone: String?
+    /// Bumped on every substantive edit (prompt or payload, delegate or model pin, routing, target, trust), never on
+    /// pause, resume, firing or renames. Standing grants bind to it, so an edit that later restores the earlier
+    /// definition doesn't revive them.
+    var definitionGeneration: Int
 
     /// Resolved zone for schedule evaluation, or `nil` for the process zone.
     ///
@@ -115,7 +119,8 @@ struct ScheduledTask: Codable, Sendable, Equatable, Identifiable {
         updatedAt: Int64? = nil,
         origin: TriggerOriginRef? = nil,
         enabled: Bool = true,
-        timezone: String? = nil
+        timezone: String? = nil,
+        definitionGeneration: Int = 0
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -141,6 +146,18 @@ struct ScheduledTask: Codable, Sendable, Equatable, Identifiable {
         self.origin = origin
         self.enabled = enabled
         self.timezone = timezone
+        self.definitionGeneration = definitionGeneration
+    }
+
+    /// Whether `other` differs from this task in a way that changes what its runs do or under whose authority.
+    func isSubstantivelyDifferent(from other: ScheduledTask) -> Bool {
+        payloadKind != other.payloadKind
+            || payloadText != other.payloadText
+            || routingMode != other.routingMode
+            || delegate != other.delegate
+            || conversationID != other.conversationID
+            || trust != other.trust
+            || createdBy != other.createdBy
     }
 
     /// Hand-written so that a task file written by an older build still decodes: every field is
@@ -180,5 +197,6 @@ struct ScheduledTask: Codable, Sendable, Equatable, Identifiable {
         // Absent on rows written before the pause knob existed — those were all running.
         self.enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         self.timezone = try container.decodeIfPresent(String.self, forKey: .timezone)
+        self.definitionGeneration = try container.decodeIfPresent(Int.self, forKey: .definitionGeneration) ?? 0
     }
 }

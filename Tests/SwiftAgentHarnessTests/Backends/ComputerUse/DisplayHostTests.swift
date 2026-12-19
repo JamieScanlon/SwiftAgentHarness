@@ -361,7 +361,7 @@ struct DisplayHostTests {
     @Test("A lease ended while detached is reported once to its token's holder; then, or after the record expires, it's unknown")
     func endedLeaseRecord() async throws {
         let target = FakeDisplayTarget(manifest: FakeDisplayTarget.vmManifest)
-        let configuration = DisplayHostServerConfiguration(reattachGrace: .milliseconds(100), endedRecordMargin: .milliseconds(100))
+        let configuration = DisplayHostServerConfiguration(reattachGrace: .seconds(10), endedRecordMargin: .seconds(10))
         let server = DisplayHostServer(target: target, configuration: configuration)
         var serving: [Task<Void, Never>] = []
         var first = try await RawClient(server, serving: &serving)

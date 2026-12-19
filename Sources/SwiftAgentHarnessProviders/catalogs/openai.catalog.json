@@ -13,9 +13,12 @@
       "cost": {
         "inputPer1MUSD": 2.5,
         "outputPer1MUSD": 10.0,
-        "cachedInputPer1MUSD": 1.25
+        "cachedInputPer1MUSD": 1.25,
+        "cacheWritePer1MUSD": 2.5
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -31,9 +34,12 @@
       "cost": {
         "inputPer1MUSD": 2.0,
         "outputPer1MUSD": 8.0,
-        "cachedInputPer1MUSD": 0.5
+        "cachedInputPer1MUSD": 0.5,
+        "cacheWritePer1MUSD": 2.0
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -49,9 +55,12 @@
       "cost": {
         "inputPer1MUSD": 0.4,
         "outputPer1MUSD": 1.6,
-        "cachedInputPer1MUSD": 0.1
+        "cachedInputPer1MUSD": 0.1,
+        "cacheWritePer1MUSD": 0.4
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -67,12 +76,15 @@
       "cost": {
         "inputPer1MUSD": 10.0,
         "outputPer1MUSD": 40.0,
-        "cachedInputPer1MUSD": 2.5
+        "cachedInputPer1MUSD": 2.5,
+        "cacheWritePer1MUSD": 10.0
       },
       "requestFeatures": {
         "reasoningEfforts": ["low", "medium", "high"]
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -88,12 +100,15 @@
       "cost": {
         "inputPer1MUSD": 1.1,
         "outputPer1MUSD": 4.4,
-        "cachedInputPer1MUSD": 0.275
+        "cachedInputPer1MUSD": 0.275,
+        "cacheWritePer1MUSD": 1.1
       },
       "requestFeatures": {
         "reasoningEfforts": ["low", "medium", "high"]
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": true,
         "toolSchemaProfile": { "toolSchemaMode": "openAIStrict" }
       }
@@ -109,7 +124,8 @@
       "cost": {
         "inputPer1MUSD": 2.0,
         "outputPer1MUSD": 10.0,
-        "cachedInputPer1MUSD": 0.1
+        "cachedInputPer1MUSD": 0.1,
+        "cacheWritePer1MUSD": 2.0
       },
       "requestFeatures": {
         "reasoningEfforts": ["low", "medium", "high"]
@@ -122,6 +138,8 @@
         }
       },
       "compat": {
+        "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
+        "sessionAffinity": { "kind": "cache-key", "name": "prompt_cache_key", "maxLength": 64 },
         "supportsEagerToolInputStreaming": false
       }
     }

@@ -13,7 +13,7 @@ struct TriggerPromptBuilder: Sendable {
             let sourceLabel: ExternalContentSourceLabel = switch trigger.source {
             case .webhook: .webhook
             case .channel: .channelMetadata
-            case .fileEvent: .api
+            case .fileEvent, .device: .api
             default: .unknown
             }
             body = ExternalContentEnvelope.wrap(

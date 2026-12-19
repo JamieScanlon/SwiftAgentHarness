@@ -70,7 +70,11 @@ struct RetryingLLM: LLMProtocol, AdapterAuthProbing {
     }
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
-        try await runWithBackoff(label: "send") {
+        // A cache-warming refresh has no retries: a retried warm lands late and pays a full write.
+        if ModelInvocationTaskContext.isCacheWarm {
+            return try await base.send(messages, config: config)
+        }
+        return try await runWithBackoff(label: "send") {
             try await base.send(messages, config: config)
         }
     }

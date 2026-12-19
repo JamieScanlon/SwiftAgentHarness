@@ -1,44 +1,19 @@
 import Foundation
 
 enum AttachmentProvenancePolicy {
-    static func originTrust(from trustRaw: String?) -> CommEnvelopeOriginTrust? {
-        guard let sanitized = AttachmentInputTrustCodec.sanitizedInputTrustRaw(trustRaw) else {
-            return nil
-        }
-        if let origin = CommEnvelopeOriginTrust(rawValue: sanitized) {
-            return origin
-        }
-        switch AttachmentInputTrust(rawValue: sanitized) {
-        case .directUserEntry:
-            return .userDirect
-        case .automation, .scripted:
-            return .unknownParty
-        case nil:
-            return nil
-        }
-    }
-
     static func requiresExternalEnvelope(trustRaw: String?) -> Bool {
-        if let origin = originTrust(from: trustRaw) {
-            return TriggerTrustCodec.requiresExternalEnvelope(for: origin)
-        }
-        guard AttachmentInputTrustCodec.sanitizedInputTrustRaw(trustRaw) != nil else {
-            return false
-        }
-        return AttachmentInputTrustCodec.safePolicyClass(raw: trustRaw) == .lowTrust
+        TrustLevel.decoding(storedAttachment: trustRaw).map(TriggerTrustCodec.requiresExternalEnvelope) ?? false
     }
 
     static func includeSecurityPreamble(
         trustRaw: String?,
         metadata: [String: String] = [:]
     ) -> Bool {
-        if let origin = originTrust(from: trustRaw) {
-            return TriggerTrustCodec.includeSecurityPreamble(
-                for: origin,
-                knownPartyOverride: TriggerTrustCodec.parseKnownPartyPreambleOverride(from: metadata)
-            )
-        }
-        return AttachmentInputTrustCodec.safePolicyClass(raw: trustRaw) == .lowTrust
+        guard let trust = TrustLevel.decoding(storedAttachment: trustRaw) else { return true }
+        return TriggerTrustCodec.includeSecurityPreamble(
+            for: trust,
+            knownPartyOverride: TriggerTrustCodec.parseKnownPartyPreambleOverride(from: metadata)
+        )
     }
 
     static func externalContentSource(
@@ -50,17 +25,6 @@ enum AttachmentProvenancePolicy {
         }
         if descriptor.addedBy == .agent {
             return .webFetch
-        }
-        if let origin = originTrust(from: descriptor.trustRaw) {
-            switch origin {
-            case .knownParty, .unknownParty:
-                return .unknown
-            default:
-                break
-            }
-        }
-        if AttachmentInputTrustCodec.safePolicyClass(raw: descriptor.trustRaw) == .lowTrust {
-            return .unknown
         }
         return .unknown
     }

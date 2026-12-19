@@ -62,7 +62,7 @@ struct A2ASubAgentTransportAdapterTests {
             ),
             parentConversationID: UUID(),
             delegateToolName: "delegate_agent",
-            defaultTrustLevel: SubAgentTrustLevel.knownParty.rawValue,
+            defaultTrustLevel: TrustLevel.knownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.auto.rawValue,
             status: .running
         )
@@ -86,7 +86,7 @@ struct A2ASubAgentTransportAdapterTests {
             ),
             parentConversationID: UUID(),
             delegateToolName: "delegate_agent",
-            defaultTrustLevel: SubAgentTrustLevel.knownParty.rawValue,
+            defaultTrustLevel: TrustLevel.knownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.auto.rawValue,
             status: .running
         )
@@ -110,7 +110,7 @@ struct A2ASubAgentTransportAdapterTests {
             ),
             parentConversationID: UUID(),
             delegateToolName: "delegate_agent",
-            defaultTrustLevel: SubAgentTrustLevel.knownParty.rawValue,
+            defaultTrustLevel: TrustLevel.knownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.auto.rawValue,
             status: .running
         )

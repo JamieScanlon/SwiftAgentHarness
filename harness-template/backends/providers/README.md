@@ -174,8 +174,19 @@ interface ProviderPlugin {
   }
   transformSystemPrompt?(ctx): string                  // late mutation; rarely needed
 
-  // Cache awareness
+  // Cache awareness — see context-engine/cache-aware-operations.md
   cacheTtlEligibility?(ctx): "none" | "short" | "long"
+  cacheLifetimes?(model): { short?: Seconds; long?: Seconds; slidingOnRead: boolean }
+  inHistoryUpdates?(model): {                          // how mid-series changes are encoded
+    prompt: "native" | "note" | "collapse"
+    tools:  "inline" | "additional" | "search" | "pin"
+    effort: "marker" | "config-item" | "break"
+  }
+  sessionAffinity?(model, endpoint): AffinityFormat | undefined   // wire form of the provider session ID
+  continuation?(model, endpoint): "thread" | "response-chain" | "socket" | undefined
+  warmable?(request): boolean                          // replayable at a one-token cap, same cache key
+  toolChoiceInCacheKey?(model, endpoint): boolean      // default true until measured
+  releaseSession?(providerSessionId): void             // free per-session transport state
 
   // Failover signal — classification only; policy lives in the Pool
   failoverError?(err: Error): "transient" | "credential-exhausted" | "permanent"
@@ -193,6 +204,8 @@ interface ProviderPlugin {
 The shape is a deliberate inversion of the conventional "`AnthropicProvider extends BaseProvider` with virtual methods" layout. Provider plugins answer questions; they don't run the loop. The Pool calls into the contract; the plugin produces a piece of information or a stream chunk and returns. Stateless except for the dynamic-catalog cache (which the Pool may also own).
 
 What is **not** on this contract, by design: scheduling, queue, budget, retry policy, model selection. Those are the Pool's job.
+
+The one deliberate exception to "stateless" is **per-session transport state** — server-side continuation records, pooled persistent connections, per-session downgrades learned from a rejection. It is keyed by the conversation's provider session ID *and* the credential, bounded, released by `releaseSession`, and cheap to lose: the next request is sent in full. It is never a source of truth for history ([cache-aware-operations § server-side continuation](../../core/context-engine/cache-aware-operations.md#server-side-continuation)).
 
 ---
 
@@ -230,7 +243,7 @@ The user-facing UI string can display fancier text (e.g., `"claude-sonnet-4-6 ·
 
 ### Auth: profiles + cooldown rotation, not env vars
 
-Single-env-var auth is fine for "I have one OpenAI key on my laptop" and breaks the moment you have two. The right primitive is an **auth profile**: a named credential record bound to a provider, with state (last_status, last_error_reset_at, priority), and a rotation policy.
+Single-env-var auth is fine for "I have one OpenAI key on my laptop" and breaks the moment you have two. The right primitive is an **auth profile**: a named credential record bound to a provider, with state (last_status, last_error_reset_at, priority), and a rotation policy. The profile holds a **reference** into the [secret store](../secrets/README.md), not the key itself. The value is resolved into the runtime snapshot at activation, and travels through the call chain as a placeholder until the final request ([secrets § Delivery path 1](../secrets/README.md#delivery-path-1-references-resolved-in-process)).
 
 The reference shape (`PooledCredential`):
 
@@ -320,7 +333,7 @@ Two design choices that pull in opposite directions and need to be reconciled at
 Plugin contributions go in two places:
 
 - **Stable prefix** (above the boundary): contributed at *load time*, never changes per-turn. Cached. Use for model-family persona, tool-call style, output contract.
-- **Dynamic suffix** (below the boundary): contributed at *turn time*, may change. Not cached. Use for working-set-dependent context.
+- **Dynamic suffix** (below the boundary): contributed when the prompt series starts, may differ between series. Not part of the shared system checkpoint. Use for working-set-dependent context. It still sits *before* the conversation, so a per-turn change here invalidates every cached message; per-turn contributions ride after the current user message, and mid-series changes go as in-history updates ([cache-aware-operations](../../core/context-engine/cache-aware-operations.md#pinned-prompt-series-and-in-history-updates)).
 
 Plugins that try to mutate the stable prefix per-turn invalidate the cache and waste money. Make this an architectural invariant — contribution helpers enforce it.
 
@@ -395,7 +408,7 @@ The provider exposes `failoverError(err)` returning a classification; the Pool d
 
 Cheap-summarizer, classifier, embedder, recall-sub-agent — all of these are Pool-level routing decisions implemented via the Pool's capability query (Recommendation: [Model Pool capability query](../../core/model-pool/#capability-query-as-the-routing-surface)). They're not provider-plugin concerns.
 
-The places `agents.defaults.compaction.model`, `agents.defaults.subagents.model`, and `active-memory.model` accept `provider/model-id` overrides is *configuration* — the user names a model; the Pool resolves it through the same provider plugins as the primary; nothing provider-specific kicks in.
+The places the compaction model, the sub-agent default model and the pre-reply recall model accept `provider/model-id` overrides is *configuration* — the user names a model; the Pool resolves it through the same provider plugins as the primary; nothing provider-specific kicks in.
 
 A useful pattern for the Pool's "any cheap text model" fallback: an explicit auxiliary-client fallback chain (e.g., OpenRouter → custom portal → direct API-key providers). On the Model Pool side this is a role binding's `fallback` list — see [model-classes § Roles](../../core/model-pool/model-classes.md#roles-the-selection-surface-for-internal-callers), where the cheap-summarizer slot is the `background-small` role.
 

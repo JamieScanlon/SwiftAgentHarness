@@ -36,6 +36,7 @@ public actor TUIApp {
     private var activeApprovalID: String?
     /// Computer-use requests that arrived while another dialog was open, shown in order once it closes.
     private var queuedComputerUseRequests: [ComputerUseSurfaceIntentPayload] = []
+    private var queuedElicitations: [ElicitationCard] = []
     /// Runs with a link request in flight, so a burst of takeover activity mints one link.
     private var mintingLiveViews: Set<String> = []
     /// Set while a share or stop-sharing request is in flight, so a repeated Ctrl-G doesn't undo it.
@@ -606,6 +607,12 @@ public actor TUIApp {
             dismissOverlay()
             return
         }
+        if let dialog = overlayHost.overlay as? ElicitationDialogComponent,
+           let answer = dialog.takeAnswer() {
+            await host?.answerElicitation(dialog.card, answer: answer)
+            dismissOverlay()
+            return
+        }
         if let dialog = overlayHost.overlay as? ModeDialogComponent,
            let option = dialog.takeSelection() {
             onModeSelected?(option)
@@ -664,6 +671,8 @@ public actor TUIApp {
         overlayHost.dismissOverlay()
         if !queuedComputerUseRequests.isEmpty {
             showComputerUseRequest(queuedComputerUseRequests.removeFirst())
+        } else if !queuedElicitations.isEmpty {
+            showElicitation(queuedElicitations.removeFirst())
         }
     }
 
@@ -693,6 +702,9 @@ public actor TUIApp {
         // Same reasoning: a closed question or handoff would otherwise leave the specialist waiting.
         if let dialog = overlayHost.overlay as? ComputerUseRequestDialogComponent {
             await host?.resolveComputerUseRequest(requestID: dialog.requestID, resolution: .declined)
+        }
+        if let dialog = overlayHost.overlay as? ElicitationDialogComponent {
+            await host?.answerElicitation(dialog.card, answer: ElicitationAnswer(action: .decline))
         }
         dismissOverlay()
         renderFrame()
@@ -754,9 +766,36 @@ public actor TUIApp {
                computerUseIndicator.liveView(for: lifecycleID) == nil {
                 await showComputerUseLiveView(lifecycleID)
             }
-        case .openFileForEdit:
+        case .secretInputRequired:
+            // The value is entered on the trusted link or in the settings page; the TUI never takes it in its composer.
+            guard let block = intent.secretInput else { return }
+            transcript.appendMessage(TUIMessage(role: .system, content: TUITextSanitizer.sanitizeSingleLine(block.textFallback)))
+        case .elicitationRequired:
+            guard let card = intent.elicitation else { return }
+            // A card is shown again after a restart; the one on screen stays.
+            guard (overlayHost.overlay as? ElicitationDialogComponent)?.card.id != card.id,
+                  !queuedElicitations.contains(where: { $0.id == card.id })
+            else { return }
+            if overlayHost.hasOverlay {
+                queuedElicitations.append(card)
+            } else {
+                showElicitation(card)
+            }
+        case .elicitationCleared:
+            queuedElicitations.removeAll { $0.id == intent.approvalID }
+            if let dialog = overlayHost.overlay as? ElicitationDialogComponent, dialog.card.id == intent.approvalID {
+                dismissOverlay()
+            }
+        case .secretInputCleared, .openFileForEdit:
             break
         }
+    }
+
+    private func showElicitation(_ card: ElicitationCard) {
+        installOverlayDismissHandler()
+        composer.isFocused = false
+        overlayHost.show(ElicitationDialogComponent(card: card))
+        renderFrame()
     }
 
     private func showComputerUseRequest(_ request: ComputerUseSurfaceIntentPayload) {

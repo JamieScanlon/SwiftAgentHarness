@@ -3,6 +3,9 @@ import Logging
 
 /// A `decide` provider that speaks SystemOne or OpenAI Decisions over HTTP. The surface on each binding's
 /// `decide` profile selects the codec, and per-server quirks come from that profile's features and limits.
+///
+/// Keys come from the auth store unless `credential` names one. When a binding has several, a key that is refused,
+/// rate-limited or out of credit gives way to the next one within the call's time budget.
 public struct HTTPDecisionProvider: DecisionProviding {
     public typealias CredentialResolver = @Sendable (ProviderBinding) throws -> String?
 
@@ -10,7 +13,23 @@ public struct HTTPDecisionProvider: DecisionProviding {
     private let entries: [ModelRegistryEntry]
     private let transport: any DecisionHTTPTransport
     private let retryExecutor: DecisionRetryExecutor
-    private let credential: CredentialResolver
+    private let keyPool: KeyPoolResolver
+    private let cooldowns: AuthProfileCooldownRegistry
+
+    typealias KeyPoolResolver = @Sendable (ProviderBinding) throws -> KeyPool
+
+    enum KeyPool: Sendable {
+        case single(String?)
+        /// At least two usable keys, in the order to try them.
+        case rotating([AuthProfile])
+
+        var first: String? {
+            switch self {
+            case .single(let bearer): bearer
+            case .rotating(let keys): keys.first?.bearer
+            }
+        }
+    }
 
     public init(
         manifest: ProviderManifest,
@@ -20,17 +39,35 @@ public struct HTTPDecisionProvider: DecisionProviding {
         credential: CredentialResolver? = nil,
         authStore: AuthProfileStore = .production()
     ) {
+        self.init(
+            manifest: manifest, entries: entries, transport: transport, retryExecutor: retryExecutor,
+            keyPool: { binding in
+                if let credential { return .single(try credential(binding)) }
+                let ready = try authStore.resolveCredentialPool(
+                    providerID: binding.providerId, authProfileLabel: binding.authProfile
+                ).filter(\.isDispatchReady)
+                if ready.count > 1 { return .rotating(ready) }
+                return .single(try authStore.resolveCredential(
+                    providerID: binding.providerId, authProfileLabel: binding.authProfile
+                ).profile.bearer)
+            }
+        )
+    }
+
+    init(
+        manifest: ProviderManifest,
+        entries: [ModelRegistryEntry],
+        transport: any DecisionHTTPTransport,
+        retryExecutor: DecisionRetryExecutor,
+        cooldowns: AuthProfileCooldownRegistry = AuthProfileCooldownRegistry(),
+        keyPool: @escaping KeyPoolResolver
+    ) {
         self.manifest = manifest
         self.entries = entries
         self.transport = transport
         self.retryExecutor = retryExecutor
-        self.credential = credential ?? { binding in
-            let resolved = try authStore.resolveCredential(
-                providerID: binding.providerId,
-                authProfileLabel: binding.authProfile
-            )
-            return resolved.bearerToken.isEmpty ? nil : resolved.bearerToken
-        }
+        self.cooldowns = cooldowns
+        self.keyPool = keyPool
     }
 
     public func discoverEntries(logger: Logger?) async -> [ModelRegistryEntry] {
@@ -44,22 +81,12 @@ public struct HTTPDecisionProvider: DecisionProviding {
         if let kind = request.questionKinds.subtracting(options.questionKinds).sorted(by: { $0.rawValue < $1.rawValue }).first {
             throw DecisionProviderError.unsupportedQuestionKind(kind, surface: target.profile.surface)
         }
-        let bearer = try credential(target.binding)
+        let keys = try keyPool(target.binding)
         let prepared = try Self.normalizingImages(request, options: options)
         let chunks = Self.split(prepared, maxQuestions: options.maxQuestionsPerCall)
 
-        let responses = try await withThrowingTaskGroup(of: (Int, [ChunkResponse]).self) { group in
-            for (index, chunk) in chunks.enumerated() {
-                group.addTask {
-                    let response = try await send(
-                        chunk, codec: codec, options: options, target: target, bearer: bearer, allowRecovery: true
-                    )
-                    return (index, response)
-                }
-            }
-            var ordered: [(Int, [ChunkResponse])] = []
-            for try await item in group { ordered.append(item) }
-            return ordered.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        let responses = try await withKeys(keys, target: target) { target, bearer in
+            try await send(chunks, codec: codec, options: options, target: target, bearer: bearer)
         }
 
         let versions = Set(responses.compactMap(\.decoded.modelVersion))
@@ -89,7 +116,7 @@ public struct HTTPDecisionProvider: DecisionProviding {
     public func warmConnections(target: DecisionDispatchTarget) async {
         var request = URLRequest(url: DecisionEndpoint.url(base: target.binding.serverURL, path: "v1/models"))
         request.httpMethod = "GET"
-        if let bearer = try? credential(target.binding) {
+        if let bearer = try? keyPool(target.binding).first {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         _ = try? await transport.send(request)
@@ -178,6 +205,69 @@ public struct HTTPDecisionProvider: DecisionProviding {
         return normalized
     }
 
+    /// Runs `body` with each of the binding's keys in turn until one is accepted. A binding with one key has nothing to
+    /// rotate to, so that key is always tried and never put on cooldown.
+    private func withKeys<T: Sendable>(
+        _ keys: KeyPool,
+        target: DecisionDispatchTarget,
+        _ body: (DecisionDispatchTarget, String?) async throws -> T
+    ) async throws -> T {
+        guard case .rotating(let pool) = keys else { return try await body(target, keys.first) }
+        let start = retryExecutor.now()
+        let totalBudget = retryExecutor.totalBudget(within: target.timeBudget)
+        var tried: Set<String> = []
+        var lastError: Error?
+        while true {
+            let states = await cooldowns.states(for: pool)
+            guard let key = AuthProfileSelector.selectNext(
+                .init(pool: pool, cooldownStates: states, excludeIDs: tried)
+            )?.credential else {
+                if let lastError, failoverError(lastError) != .authError { throw lastError }
+                if let reason = AuthProfileSelector.coolingDownReason(pool: pool, cooldownStates: states) {
+                    throw DecisionProviderError.keysCoolingDown(reason)
+                }
+                throw lastError ?? DecisionProviderError.missingCredential(target.binding.providerId)
+            }
+            let remaining = totalBudget - (retryExecutor.now() - start)
+            if let lastError, remaining <= .zero { throw lastError }
+            var attempt = target
+            attempt.timeBudget = remaining
+            do {
+                return try await body(attempt, key.bearer)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let classification = failoverError(error)
+                guard ProviderFailoverRecoveryHints.hints(for: classification).shouldRotateCredential else { throw error }
+                await cooldowns.mark(key: key.id, classification: classification)
+                tried.insert(key.id)
+                lastError = error
+            }
+        }
+    }
+
+    private func send(
+        _ chunks: [DecisionRequest],
+        codec: any DecisionWireCodec,
+        options: DecisionSurfaceOptions,
+        target: DecisionDispatchTarget,
+        bearer: String?
+    ) async throws -> [ChunkResponse] {
+        try await withThrowingTaskGroup(of: (Int, [ChunkResponse]).self) { group in
+            for (index, chunk) in chunks.enumerated() {
+                group.addTask {
+                    let response = try await send(
+                        chunk, codec: codec, options: options, target: target, bearer: bearer, allowRecovery: true
+                    )
+                    return (index, response)
+                }
+            }
+            var ordered: [(Int, [ChunkResponse])] = []
+            for try await item in group { ordered.append(item) }
+            return ordered.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+    }
+
     private func send(
         _ chunk: DecisionRequest,
         codec: any DecisionWireCodec,
@@ -222,5 +312,12 @@ public struct HTTPDecisionProvider: DecisionProviding {
             }
             return responses
         }
+    }
+}
+
+private extension AuthProfile {
+    var bearer: String? {
+        guard authType != .local, let apiKey, !apiKey.isEmpty else { return nil }
+        return apiKey
     }
 }

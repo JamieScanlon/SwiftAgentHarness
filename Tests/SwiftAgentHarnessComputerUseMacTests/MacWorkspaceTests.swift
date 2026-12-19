@@ -105,7 +105,8 @@ struct MacHostDisplayTargetFocusTests {
             excludedBundleIDs: [F.harness.identity.bundleID],
             permissionProbe: FakePermissionProbe(granted: [.screenCapture, .accessibility, .postEvents]),
             eventPoster: poster,
-            workspace: FakeMacWorkspace(desktop)
+            workspace: FakeMacWorkspace(desktop),
+            displayPower: FakeDisplayPower()
         ))
     }
 

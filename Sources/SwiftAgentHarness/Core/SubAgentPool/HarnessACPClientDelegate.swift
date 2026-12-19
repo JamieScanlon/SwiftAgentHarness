@@ -79,7 +79,7 @@ struct HarnessACPClientDelegate: ACPClientDelegate {
             parentConversationID: context.conversation.id,
             runID: context.conversation.currentRunID,
             delegateToolName: context.delegateToolName,
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: context.permissionPolicy.rawValue,
             request: request,
             policy: context.permissionPolicy
@@ -153,7 +153,7 @@ struct HarnessACPClientDelegate: ACPClientDelegate {
             throw JSONRPCConnectionError.methodNotFound(toolName)
         }
         var childConfiguration = context.runtimeConfiguration
-        childConfiguration.inputTrustRaw = SubAgentTrustLevel.unknownParty.rawValue
+        childConfiguration.inputTrustRaw = TrustLevel.unknownParty.rawValue
         let decision = context.gateway.evaluateAvailability(
             entry: entry,
             conversation: context.conversation,

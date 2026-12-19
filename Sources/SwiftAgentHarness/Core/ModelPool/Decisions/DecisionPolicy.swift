@@ -138,39 +138,31 @@ public indirect enum DeferralCondition: Sendable, Codable, Hashable {
 
     /// Whether `result` should escalate. A missing or non-finite signal counts as a match (the conservative reading).
     /// Without an explicit question the condition applies to `defaultQuestion`; with neither, to every question.
-    public func matches(_ result: DecisionResult, defaultQuestion: String? = nil) -> Bool {
+    ///
+    /// `policy` is the consuming policy. Only one that accepts uncalibrated answers and has bands for the version that
+    /// answered gives an uncalibrated answer usable signals; without it every uncalibrated answer is unavailable.
+    public func matches(_ result: DecisionResult, defaultQuestion: String? = nil, policy: DecisionPolicy? = nil) -> Bool {
         switch self {
         case .any(let conditions):
-            return conditions.contains { $0.matches(result, defaultQuestion: defaultQuestion) }
+            return conditions.contains { $0.matches(result, defaultQuestion: defaultQuestion, policy: policy) }
         case .all(let conditions):
-            return !conditions.isEmpty && conditions.allSatisfy { $0.matches(result, defaultQuestion: defaultQuestion) }
+            return !conditions.isEmpty
+                && conditions.allSatisfy { $0.matches(result, defaultQuestion: defaultQuestion, policy: policy) }
         case .pBelow(let threshold, let question):
-            return test(result, question ?? defaultQuestion) { signals in
-                signals.p.map { $0 < threshold }
-            }
+            return signals(result, question ?? defaultQuestion, policy).contains { Self.test($0.p) { $0 < threshold } }
         case .marginBelow(let threshold, let question):
-            return test(result, question ?? defaultQuestion) { signals in
-                signals.margin.map { $0 < threshold }
-            }
+            return signals(result, question ?? defaultQuestion, policy).contains { Self.test($0.margin) { $0 < threshold } }
         case .pBetween(let low, let high, let question):
-            return test(result, question ?? defaultQuestion) { signals in
-                signals.p.map { $0 >= low && $0 <= high }
-            }
+            return signals(result, question ?? defaultQuestion, policy).contains { Self.test($0.p) { $0 >= low && $0 <= high } }
         case .spreadAbove(let threshold, let question):
-            return test(result, question ?? defaultQuestion) { signals in
-                signals.spread.map { $0 > threshold }
-            }
+            return signals(result, question ?? defaultQuestion, policy).contains { Self.test($0.spread) { $0 > threshold } }
         case .refused(let question):
             return answers(result, question ?? defaultQuestion).contains {
                 if case .refusal = $0 { return true }
                 return false
             }
         case .unavailable(let question):
-            if !result.calibrated { return true }
-            return answers(result, question ?? defaultQuestion).contains {
-                if case .unavailable = $0 { return true }
-                return false
-            }
+            return signals(result, question ?? defaultQuestion, policy).contains(.unavailable)
         }
     }
 
@@ -179,18 +171,17 @@ public indirect enum DeferralCondition: Sendable, Codable, Hashable {
         return result.answers.keys.sorted().map { result.answers[$0] }
     }
 
-    /// Uncalibrated answers have no usable signal, so they count as missing.
-    private func test(
-        _ result: DecisionResult,
-        _ question: String?,
-        _ predicate: (DecisionSignals) -> Bool?
-    ) -> Bool {
-        answers(result, question).contains { answer in
-            guard let answer, result.calibrated else { return true }
-            let signals = DecisionSignals.compute(answer)
-            guard let outcome = predicate(signals) else { return true }
-            return outcome
+    private func signals(_ result: DecisionResult, _ question: String?, _ policy: DecisionPolicy?) -> [DecisionSignals] {
+        answers(result, question).map { answer in
+            guard let answer else { return .unavailable }
+            if let policy { return DecisionSignals.compute(answer, result: result, policy: policy) }
+            return result.calibrated ? DecisionSignals.compute(answer) : .unavailable
         }
+    }
+
+    private static func test(_ value: Double?, _ predicate: (Double) -> Bool) -> Bool {
+        guard let value, value.isFinite else { return true }
+        return predicate(value)
     }
 }
 
@@ -211,12 +202,21 @@ public enum DecisionPolicyValidationError: Error, Sendable, Equatable {
     case invertedRange(modelVersion: String)
     case emptyScoreLevels(modelVersion: String)
     case acceptsUncalibratedWithoutBands
+    /// ``DecisionPolicy/winner`` is set but names no option, so the bands could never apply.
+    case emptyWinner
+    /// ``DecisionPolicy/winner`` applies to choice questions, which have no score levels.
+    case winnerWithScoreLevels(modelVersion: String)
 }
 
 /// Thresholds and conservative defaults for one question (spec: `DecisionPolicy`).
 public struct DecisionPolicy: Sendable, Codable, Hashable {
     public var question: String
     public var on: DecisionSignalAxis
+    /// Choice questions only: the bands apply only when one of these options wins. Bands test the winning option's
+    /// probability whichever option that is, so without this a confident answer for any option lands in the act band.
+    public var winner: [String]?
+    /// What any other winner resolves to. Never `act`.
+    public var otherwise: DecisionConservativeVerdict
     /// Keyed by the version that answered: primary, escalation target, and every fallback.
     public var bands: [String: DecisionBands]
     /// Only meaningful with bands tuned for that exact emulating version.
@@ -231,6 +231,8 @@ public struct DecisionPolicy: Sendable, Codable, Hashable {
     public init(
         question: String,
         on: DecisionSignalAxis = .p,
+        winner: [String]? = nil,
+        otherwise: DecisionConservativeVerdict = .confirm,
         bands: [String: DecisionBands],
         acceptsUncalibrated: Bool = false,
         onUnavailable: DecisionConservativeVerdict = .confirm,
@@ -240,6 +242,8 @@ public struct DecisionPolicy: Sendable, Codable, Hashable {
     ) {
         self.question = question
         self.on = on
+        self.winner = winner
+        self.otherwise = otherwise
         self.bands = bands
         self.acceptsUncalibrated = acceptsUncalibrated
         self.onUnavailable = onUnavailable
@@ -248,12 +252,36 @@ public struct DecisionPolicy: Sendable, Codable, Hashable {
         self.escalate = escalate
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case question, on, winner, otherwise, bands, acceptsUncalibrated, onUnavailable, onRefusal, onError, escalate
+    }
+
+    /// `winner` reads one option or a list of them.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        question = try container.decode(String.self, forKey: .question)
+        on = try container.decode(DecisionSignalAxis.self, forKey: .on)
+        if let one = try? container.decodeIfPresent(String.self, forKey: .winner) {
+            winner = [one]
+        } else {
+            winner = try container.decodeIfPresent([String].self, forKey: .winner)
+        }
+        otherwise = try container.decodeIfPresent(DecisionConservativeVerdict.self, forKey: .otherwise) ?? .confirm
+        bands = try container.decode([String: DecisionBands].self, forKey: .bands)
+        acceptsUncalibrated = try container.decode(Bool.self, forKey: .acceptsUncalibrated)
+        onUnavailable = try container.decode(DecisionConservativeVerdict.self, forKey: .onUnavailable)
+        onRefusal = try container.decode(DecisionConservativeVerdict.self, forKey: .onRefusal)
+        onError = try container.decode(DecisionConservativeVerdict.self, forKey: .onError)
+        escalate = try container.decodeIfPresent(DecisionEscalation.self, forKey: .escalate)
+    }
+
     /// Load-time validation: ranges must be well-formed and disjoint, so a misconfigured policy can over-ask
     /// but never over-act.
     public func validate() throws {
         if acceptsUncalibrated && bands.isEmpty {
             throw DecisionPolicyValidationError.acceptsUncalibratedWithoutBands
         }
+        if let winner, winner.isEmpty { throw DecisionPolicyValidationError.emptyWinner }
         for (version, band) in bands {
             switch band {
             case .ranges(let refuse, let confirm, let act):
@@ -268,6 +296,7 @@ public struct DecisionPolicy: Sendable, Codable, Hashable {
                 }
             case .levels(let levels):
                 if levels.isEmpty { throw DecisionPolicyValidationError.emptyScoreLevels(modelVersion: version) }
+                if winner != nil { throw DecisionPolicyValidationError.winnerWithScoreLevels(modelVersion: version) }
             }
         }
     }
@@ -295,6 +324,18 @@ public struct DecisionPolicy: Sendable, Codable, Hashable {
             return DecisionEvaluation(
                 verdict: onUnavailable.verdict, reason: .untunedVersion, modelVersion: version, signals: signals
             )
+        }
+        if let winner {
+            guard case .choice(let choice, _) = answer else {
+                return DecisionEvaluation(
+                    verdict: onUnavailable.verdict, reason: .unavailableAnswer, modelVersion: version, signals: signals
+                )
+            }
+            guard winner.contains(choice) else {
+                return DecisionEvaluation(
+                    verdict: otherwise.verdict, reason: .otherWinner, modelVersion: version, signals: signals
+                )
+            }
         }
         switch band {
         case .ranges(let refuse, let confirm, let act):
@@ -349,6 +390,8 @@ public struct DecisionEvaluation: Sendable, Equatable {
     public enum Reason: Sendable, Equatable {
         case band(DecisionVerdict)
         case rangeGap
+        /// An option outside ``DecisionPolicy/winner`` won, so the bands didn't apply.
+        case otherWinner
         case untunedVersion
         case uncalibrated
         case unavailableAnswer

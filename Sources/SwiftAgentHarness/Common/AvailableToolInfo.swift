@@ -5,6 +5,8 @@ public enum ToolListingSource: String, Codable, Sendable, Equatable {
     case local
     case mcp
     case a2a
+    /// Runs on one of the owner's devices.
+    case device
     case unknown
 }
 

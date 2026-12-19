@@ -103,7 +103,7 @@ struct CacheStabilityContractTests {
             messages: [],
             systemPrompt: "parent prompt"
         )
-        conversation.harnessPersistenceCwd = root.path
+        conversation.workspace = .gateway(root: root.path)
         let policy = neutralPolicy()
         let baseMessages = [
             Message(id: UUID(), role: .system, content: "parent prompt", timestamp: Date(), toolCalls: []),
@@ -188,7 +188,7 @@ struct CacheStabilityContractTests {
             messages: [],
             systemPrompt: "sys"
         )
-        conversation.harnessPersistenceCwd = root.path
+        conversation.workspace = .gateway(root: root.path)
         conversation.metadata = ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
             workspaceInstructionSection: "frozen workspace",
             tier1Content: "frozen tier1 index",

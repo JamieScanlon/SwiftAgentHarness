@@ -27,7 +27,7 @@ struct DeferredToolLoadingTests {
 
     private func entry(_ name: String, description: String = "", deferred: Bool = false, hint: String? = nil) -> ToolRegistryEntry {
         var tags: [ToolPolicyTag] = []
-        if deferred { tags.append(DeferredToolLoading.deferLoadingTag) }
+        if deferred { tags.append(DeferredToolLoading.loadingTag(.deferred)) }
         if let hint { tags.append(DeferredToolLoading.searchHintTag(hint)) }
         return ToolRegistryEntry(descriptor: RegisteredToolDescriptor(
             definition: ToolDefinition(name: name, description: description, parameters: [], type: .function),
@@ -97,13 +97,15 @@ struct DeferredToolLoadingTests {
         #expect(names == ["delegate_computer_use", "read_file"])
     }
 
-    @Test("Search hints come from the search-hint tag; deferral from the defer-loading tag")
+    @Test("Search hints come from the search-hint tag; loading from the loading tag")
     func entryFields() {
         let delegate = entry("d", deferred: true, hint: "desktop app GUI")
-        #expect(delegate.policyTags.contains(.deferLoading))
+        #expect(delegate.loading == .deferred)
+        #expect(delegate.declaredLoading == .deferred)
         #expect(delegate.searchHint == "desktop app GUI")
         #expect(entry("plain").searchHint == nil)
-        #expect(!entry("plain").policyTags.contains(.deferLoading))
+        #expect(entry("plain").loading == .eager)
+        #expect(entry("plain").declaredLoading == nil)
     }
 
     @Test("Ranking weighs name over hint over description, and drops non-matches")
@@ -138,7 +140,7 @@ struct DeferredToolLoadingTests {
             DeferredToolCandidate(name: "delegate_computer_use", description: "Run a task on a screen. More detail.", searchHint: "desktop app"),
         ], for: conversationID)
         let loaded = LoadedNamesRecorder()
-        let provider = ToolSearchToolProvider(resolveConversationID: { conversationID }, catalog: catalog) { id, names in
+        let provider = ToolSearchToolProvider(resolveConversationID: { conversationID }, catalog: catalog) { id, names, _ in
             #expect(id == conversationID)
             await loaded.record(names)
         }

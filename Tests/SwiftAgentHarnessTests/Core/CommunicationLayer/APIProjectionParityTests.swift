@@ -95,7 +95,7 @@ struct APIProjectionParityTests {
         let convID = try await seedConversation(
             host: fixture.host,
             model: model,
-            userInputTrustRaw: MessageInputTrust.automation.rawValue
+            userInputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let runtimeSession = fixture.host
         let conversationAPI = await makeConversationAPI(runtimeSession)
@@ -103,7 +103,7 @@ struct APIProjectionParityTests {
 
         let listed = try await conversationAPI.apiListMessagesThrowing(conversationID: convID)
         let userMsg = listed.first { $0.role == .user }
-        #expect(userMsg?.inputTrustRaw == MessageInputTrust.automation.rawValue)
+        #expect(userMsg?.inputTrustRaw == TrustLevel.userDeferred.rawValue)
     }
 
     @Test("apiGetConversationWithDerived includes raw and derived arrays")

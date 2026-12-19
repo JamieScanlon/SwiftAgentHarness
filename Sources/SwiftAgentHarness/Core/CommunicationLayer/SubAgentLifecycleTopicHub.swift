@@ -244,7 +244,7 @@ public actor SubAgentLifecycleTopicHub {
 
     private func trustTag(for payload: SubAgentLifecycleTopicPayload) -> CommEnvelopeTrustTag {
         let tags = payload.entries.map { entry in
-            CommEnvelopeTrustTag.fromSubAgentTrustRaw(entry.eventTrustLevel ?? entry.defaultTrustLevel)
+            CommEnvelopeTrustTag(stored: entry.eventTrustLevel ?? entry.defaultTrustLevel)
         }
         return CommEnvelopeTrustTag.mostRestrictive(tags, fallback: .systemTrusted)
     }

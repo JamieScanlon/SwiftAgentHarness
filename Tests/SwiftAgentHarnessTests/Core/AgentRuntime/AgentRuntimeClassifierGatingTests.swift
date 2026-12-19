@@ -24,9 +24,8 @@ struct AgentRuntimeClassifierGatingTests {
     }
 
     private func gate(pClear: Double, counter: CallCounter = CallCounter()) -> ToolApprovalClassifierGate {
-        var configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
+        let configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
         // Chat input in these fixtures carries no trust stamp.
-        configuration.includeUnstampedUserMessages = true
         return ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: pClear, counter: counter)),
             configuration: configuration
@@ -60,7 +59,7 @@ struct AgentRuntimeClassifierGatingTests {
         #expect(resolved.approvalSource == "classifier")
         #expect(resolved.approvalResolutionKind == "classifier")
         #expect(resolved.source == "runtime.approvalClassifier")
-        #expect(resolved.approvalReason?.hasPrefix("classifier: clear") == true)
+        #expect(resolved.approvalReason?.hasPrefix("reviewer: clear") == true)
         #expect(resolved.approvalReason?.contains("receipt=") == true)
 
         let toolResult = try #require(messages.first { $0.role == .tool && $0.toolCallId == toolCallID })
@@ -77,7 +76,7 @@ struct AgentRuntimeClassifierGatingTests {
         #expect(requests.contains { if case .string(let text) = $0 { text.contains("list my recent conversations") } else { false } })
     }
 
-    @Test("A caution verdict leaves the call with the human")
+    @Test("A concern without a deny policy leaves the call with the human")
     func cautionAsksHuman() async throws {
         let toolCallID = "call_classifier_caution"
         let gate = gate(pClear: 0.05)
@@ -92,6 +91,56 @@ struct AgentRuntimeClassifierGatingTests {
             Issue.record("expected a recorded caution ask")
             return
         }
+    }
+
+    @Test("A confident concern denies the call back to the agent: no card, the denial text is the result, and the review is published")
+    func denyEndsCall() async throws {
+        let toolCallID = "call_reviewer_deny"
+        let configuration = ToolApprovalClassifierConfiguration(
+            policy: GatekeeperFixtures.policy(),
+            denyPolicy: GatekeeperFixtures.denyPolicy()
+        )
+        let gate = ToolApprovalClassifierGate(
+            dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.02, concern: .beyondRequest)),
+            configuration: configuration
+        )
+        let manager = try session(gate: gate, toolCallID: toolCallID)
+        let (_, lifecycle, messages) = try await run(manager)
+
+        #expect(!lifecycle.contains { $0.name == .toolApprovalRequired && $0.toolName == toolName })
+        let toolResult = try #require(messages.first { $0.role == .tool && $0.toolCallId == toolCallID })
+        #expect(toolResult.content.hasPrefix(
+            "Denied by the approval reviewer: the call goes beyond what the user asked for: `\(toolName)`"
+        ))
+        let reviewed = try #require(lifecycle.first { $0.name == .approvalReviewed })
+        #expect(reviewed.approval?.verdict == "deny")
+        #expect(reviewed.approval?.category == "beyond-request")
+        #expect(reviewed.approval?.streak == 1)
+        #expect(reviewed.approval?.threshold == 3)
+        #expect(reviewed.approval?.receiptID != nil)
+        #expect(reviewed.toolName == toolName)
+    }
+
+    @Test("A concern the reviewer is unsure of reaches the person with its concern on the card")
+    func concernOnCard() async throws {
+        let toolCallID = "call_reviewer_concern"
+        let configuration = ToolApprovalClassifierConfiguration(
+            policy: GatekeeperFixtures.policy(),
+            denyPolicy: GatekeeperFixtures.denyPolicy()
+        )
+        let gate = ToolApprovalClassifierGate(
+            dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.3, concern: .credentialsOrExternal)),
+            configuration: configuration
+        )
+        let manager = try session(gate: gate, toolCallID: toolCallID)
+        let (_, lifecycle, _) = try await run(manager)
+        let required = try #require(lifecycle.first { $0.name == .toolApprovalRequired && $0.toolName == toolName })
+        #expect(required.approvalPresentation?.blocks.contains(
+            .context("Reviewer's concern: the call touches credentials, other accounts, or external parties.")
+        ) == true)
+        let reviewed = try #require(lifecycle.first { $0.name == .approvalReviewed })
+        #expect(reviewed.approval?.verdict == "ask")
+        #expect(reviewed.approval?.category == "credentials-or-external")
     }
 
     @Test("Without a gate the approval path is unchanged")
@@ -142,15 +191,15 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         let service = await manager.services.toolApprovalRuntimeService
         let call = ToolCallRequest(id: "call_1", name: "list_conversations", arguments: .object(["limit": .integer(3)]))
 
-        let approved = await service.classifierAutoApproval(
+        let decision = await service.reviewFlaggedCall(
             conversationID: conversationID,
             runID: nil,
             call: call,
             route: .user,
-            isElevated: false,
+            isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list my conversations")]
         )
-        #expect(approved)
+        #expect(decision == .allow)
         let resolution = try #require(await service.toolApprovalResolution(
             conversationID: conversationID, runID: nil, binding: ToolCallApprovalBinding.from(call: call)
         ))
@@ -158,7 +207,7 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         #expect(resolution.kind == .classifier)
         #expect(resolution.decision == .allowOnce)
         #expect(resolution.source == "classifier")
-        #expect(resolution.reason?.hasPrefix("classifier: clear") == true)
+        #expect(resolution.reason?.hasPrefix("reviewer: clear") == true)
         #expect(await service.listDurableToolGrants(ownerAccountID: nil).isEmpty)
 
         let other = ToolCallRequest(id: "call_2", name: "list_conversations", arguments: .object(["limit": .integer(500)]))
@@ -179,11 +228,11 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         let conversationID = try #require(await manager.currentConversationID)
         let service = await manager.services.toolApprovalRuntimeService
         let call = ToolCallRequest(id: "call_1", name: "list_conversations", arguments: .object([:]))
-        let approved = await service.classifierAutoApproval(
-            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false,
+        let decision = await service.reviewFlaggedCall(
+            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list my conversations")]
         )
-        #expect(!approved)
+        #expect(decision == .person(reason: .notInActBand, concern: nil, streak: []))
         #expect(await service.toolApprovalResolution(
             conversationID: conversationID, runID: nil, binding: ToolCallApprovalBinding.from(call: call)
         ) == nil)
@@ -198,12 +247,12 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         try await manager.createConversation(with: section6Model(), userSystemPrompt: "classifier-service")
         let conversationID = try #require(await manager.currentConversationID)
         let service = await manager.services.toolApprovalRuntimeService
-        let approved = await service.classifierAutoApproval(
+        let decision = await service.reviewFlaggedCall(
             conversationID: conversationID, runID: nil,
             call: ToolCallRequest(id: "c", name: "list_conversations", arguments: .object([:])),
-            route: .user, isElevated: false,
+            route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list")]
         )
-        #expect(!approved)
+        #expect(decision == nil)
     }
 }

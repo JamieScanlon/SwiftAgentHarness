@@ -476,7 +476,7 @@ public actor ConversationEventsTopicHub {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             if let runtime = try? decoder.decode(RuntimeLifecycleEventPayload.self, from: data) {
-                return CommEnvelopeTrustTag.fromSubAgentTrustRaw(runtime.originTrustLevel)
+                return CommEnvelopeTrustTag(stored: runtime.originTrustLevel)
             }
         }
         guard payload.semanticKind == .messagesRefresh else {
@@ -491,7 +491,7 @@ public actor ConversationEventsTopicHub {
         }
 
         let tags = messages.map { message in
-            CommEnvelopeTrustTag.fromMessageInputTrustRaw(message["inputTrustRaw"] as? String)
+            CommEnvelopeTrustTag(stored: message["inputTrustRaw"] as? String)
         }
         return CommEnvelopeTrustTag.mostRestrictive(tags, fallback: .systemTrusted)
     }

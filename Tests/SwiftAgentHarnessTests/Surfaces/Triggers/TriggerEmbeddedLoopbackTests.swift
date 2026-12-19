@@ -50,7 +50,7 @@ struct TriggerEmbeddedLoopbackTests {
       conversationID: conversationID,
       text: "trigger body",
       systemReminder: nil,
-      inputTrustRaw: MessageInputTrust.automation.rawValue,
+      inputTrustRaw: TrustLevel.userDeferred.rawValue,
       resolvedInputTrustClass: .lowTrust,
       enableTools: false,
       enableAgents: false,

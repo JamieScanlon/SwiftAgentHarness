@@ -53,6 +53,18 @@ struct ShellProcessRunnerDrainTests {
         }
     }
 
+    @Test("A timed-out child that ignores the request to stop is killed")
+    func timeoutOfStubbornChild() async {
+        let started = ContinuousClock.now
+        await #expect(throws: SandboxBackendError.self) {
+            _ = try await ShellProcessRunner.run(
+                argv: ["/bin/bash", "-c", "trap '' TERM; while :; do :; done"],
+                timeoutSeconds: 0.2
+            )
+        }
+        #expect(ContinuousClock.now - started < .seconds(30))
+    }
+
     @Test("bare executable name resolves via PATH")
     func bareNameRun() async throws {
         let result = try await ShellProcessRunner.run(

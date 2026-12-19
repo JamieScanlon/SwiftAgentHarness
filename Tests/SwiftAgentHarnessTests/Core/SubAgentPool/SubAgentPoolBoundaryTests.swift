@@ -462,7 +462,7 @@ struct SubAgentPoolBoundaryTests {
             #expect(correlation.completionHandleID != nil)
             #expect(result.delegateEvents.count == 1)
             #expect(result.delegateEvents[0].phase == .awaitingApproval)
-            #expect(result.delegateEvents[0].eventTrustLevel == SubAgentTrustLevel.knownParty.rawValue)
+            #expect(result.delegateEvents[0].eventTrustLevel == TrustLevel.knownParty.rawValue)
         default:
             Issue.record("Expected remoteStarted outcome for A2A transport")
         }

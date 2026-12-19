@@ -4,7 +4,7 @@
 
 Expose the inner ring as a **schema-defined wire protocol** with two planes: an **HTTP control plane** for CRUD, list, search, and capability queries, and a **WebSocket data plane** that multiplexes a fixed taxonomy of pub/sub topics over one connection per client. The data plane's dominant traffic is **streaming model output on `conversation/{id}/events`** — token deltas, reasoning blocks, and tool-call deltas, interleaved in one ordered stream per conversation — and every other property of the wire (envelope shape, backpressure rules, replay window sizing, multiplexing) is sized for that case. Every resource topic supports **reconcile-and-watch** (snapshot then tail change events) with per-subscription **sequence numbers and a replay window** so dropped clients reconnect cleanly. The schema is the source of truth and client SDKs are generated from it. The Communication Layer is a peer of the other inner-ring layers, not a sub-concern of the Conversation Manager — the other layers publish events into it; it routes them to subscribed clients without knowing what the events mean.
 
-The recommended shape is a TypeBox-defined Gateway WebSocket protocol with generated Swift bindings, consumed by native client apps. The pattern is the most fully-realized approach; other harnesses ship pieces of it.
+The schema can be written in any schema language that generates typed clients (TypeBox, Zod, protobuf). What matters is that native and web clients consume generated bindings rather than hand-written ones.
 
 ---
 
@@ -39,10 +39,14 @@ Use plain HTTP for operations that are inherently request/response and don't str
 | `GET /conversations/{id}` | read state snapshot (one-shot, not subscription); supports `?includeDerived=true` to return both `rawEvents` and `derivedEvents` arrays | `If-None-Match` → 304 |
 | `PATCH /conversations/{id}` | update metadata, mode, attached resources | **`If-Match` required** → 412 on mismatch; 428 in strict mode |
 | `DELETE /conversations/{id}` | archive / delete | **`If-Match` required** → 412 on mismatch; 428 in strict mode |
-| `POST /conversations/{id}/messages` | append input / new turn | **`If-Match` required** on last-message-id → 412 on mismatch; 428 in strict mode |
+| `POST /conversations/{id}/messages` | append input / new turn; mid-run input is steered, queued, or rejected, and `continue` resumes a failed run ([runs](../conversation-manager/runs.md#post-conversationsidmessages--appendinput)) | **`If-Match` required**: on last-message-id, or on `currentRunId` mid-run → 412 on mismatch; 428 in strict mode |
+| `GET /conversations/{id}/inputs` | pending-input queue (steers and followups not yet delivered) | `If-None-Match` → 304 (representation hash) |
+| `DELETE /conversations/{id}/inputs/{inputId}` | withdraw a queued input before delivery | none; submitter or owner only |
 | `POST /conversations/{id}/checkpoints` | Engine append to `derivedEvents` (internal) | **`If-Match` required** on last-checkpoint-id of the same kind |
 | `POST /conversations/{id}/branch` | branch from a point | `If-Match` on parent's last-message-id (recommended) |
-| `POST /conversations/{id}/cancel` | cancel an in-flight turn | `If-Match` on `currentRunId` (recommended; idempotent without it) |
+| `POST /conversations/{id}/cancel` | cancel an in-flight turn, including a parked one | `If-Match` on `currentRunId` (recommended; idempotent without it) |
+| `POST /conversations/{id}/pause` / `POST /conversations/{id}/resume` | park the in-flight run at its next steering boundary / wake it ([runs § Deliberate pause](../conversation-manager/runs.md#deliberate-pause)) | `If-Match` on `currentRunId` (recommended); request id |
+| `POST /conversations/{id}/runs/{runId}/signals/{key}` | deliver a signal to a parked call ([runs § Signals](../conversation-manager/runs.md#signals)) | none; per-key sender authorization; request id |
 | `GET /conversations/{id}/runs` | list runs (derived from `rawEvents`) | `If-None-Match` → 304 |
 | `GET /conversations/{id}/runs/{runId}` | fetch a single run record (derived from `rawEvents`; use for reconnect / polling after WebSocket drop — prefer the data plane for live progress) | `If-None-Match` → 304; ETag is stable once run reaches a terminal outcome |
 | `GET /conversations/{id}/events?since=N` | history backfill | `If-None-Match` → 304 |
@@ -105,6 +109,8 @@ The OSS-harness corpus is early on this — none of the six surveyed harnesses u
 
 The server makes no state modification on a 412; the client can safely fetch fresh state and retry without further coordination.
 
+**`If-Match: *`** asserts nothing about the resource's version. Strict mode accepts it only where an endpoint says so, and only together with a request id. Today that is `appendInput` from a client that composed the input without a live view, such as a device's offline outbox ([runs § appendInput](../conversation-manager/runs.md#post-conversationsidmessages--appendinput)).
+
 **ETag scheme — strong validators tied to the underlying anchor.** No weak (`W/"..."`) prefix; concurrent-edit safety needs byte-exact match, not coarse equivalence:
 
 | Resource | ETag value | Bumped on |
@@ -112,10 +118,10 @@ The server makes no state modification on a 412; the client can safely fetch fre
 | Conversation header | `"conv-v<state-version>"` | every `PATCH` / lifecycle transition |
 | Message log | `"msg-<lastMessageId>"` | every append to `rawEvents` |
 | Checkpoint log (per kind) | `"ckpt-<kind>-<lastCheckpointId>"` | every append to `derivedEvents` of that kind |
-| Run (single and list) | `"run-<sha-of-serialized-representation>"` | any change to any representation input: log append, `state.runStatus` / `state.currentRunId` transition, orphan reconciliation |
+| Run (single and list) | `"run-<sha-of-serialized-representation>"` | any change to any representation input: log append, `state.runStatus` / `state.currentRunId` transition (including park and wake), orphan reconciliation |
 | Registry (tools, skills, sub-agents, models) | `"reg-<sha-of-serialized-contents>"` | every register / unregister / capability update |
 
-Runs are *derived* resources whose representation depends on more than the log — see [conversation-manager/runs.md § Cache validators for derived run resources](../conversation-manager/runs.md#cache-validators-for-derived-run-resources) for the invariant and the two validator schemes that get this wrong (identity tags, log-position proxies). The identity form `"run-<runId>"` survives in exactly one place: as the synthetic `If-Match` precondition token on cancel. It is never a cache validator, and the two token families are not interchangeable.
+Runs are *derived* resources whose representation depends on more than the log — see [conversation-manager/runs.md § Cache validators for derived run resources](../conversation-manager/runs.md#cache-validators-for-derived-run-resources) for the invariant and the two validator schemes that get this wrong (identity tags, log-position proxies). The identity form `"run-<runId>"` survives in exactly one role: as the synthetic `If-Match` precondition token on run mutations, meaning cancel and mid-run `appendInput`. It is never a cache validator, and the two token families are not interchangeable.
 
 The prefix (`conv-`, `msg-`, `ckpt-`, `reg-`) is informational — lets you tell at a glance which kind of resource a stray validator belongs to — but the comparison is on the full string. Pick a prefix scheme and don't change it.
 
@@ -140,7 +146,7 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | Topic | Carries |
 |---|---|
 | `conversation/{id}/events` | combined feed: persisted Message envelopes (from `rawEvents`), persisted Checkpoint envelopes (from `derivedEvents`), and transient runtime progress; see "Conversation events: persisted arrays vs transient progress" below |
-| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase |
+| `conversation/{id}/state` | active model id, mode id, workspace, attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with `parks: ParkSummary[]`, one per parked call or pause, saying what it waits on and its deadline ([runs § What a parked run holds](../conversation-manager/runs.md#what-a-parked-run-holds)), and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
 | `model/{id}/state` | derived state (idle / thinking / generating / queued), in-flight count, rate-limit window, latency window |
 | `subagent/{conversationId}/{path}/events` | nested-agent activity addressable by parent conversation + path within fan-out tree |
 
@@ -153,6 +159,8 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | `skills/registry` | snapshot of discoverable skills; events on load/unload |
 | `sub-agents/registry` | snapshot of available agent delegates (in-process and remote) |
 | `pool/health` | aggregate Model Pool / Sub-Agent Pool health, queue depths, error rates |
+| `devices/registry` | enrolled devices, presence derived from live client instances, and the capabilities each currently offers ([placement-and-devices](../placement-and-devices.md#presence-and-attention)) |
+| `attention` | which device the owner is most plausibly using; a routing hint for approvals and notifications, never an authorization input |
 
 **Trace-scoped (opt in, high volume, observability-shaped).**
 
@@ -190,7 +198,11 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 
 | Event | Notes |
 |---|---|
-| `input.received` | User message or trigger envelope arrived; trust class set |
+| `input.queued` | Mid-run input accepted into the pending queue: `inputId`, applied `delivery` (`steer` \| `followup`), `targetRunId`, queue position |
+| `input.received` | Input appended to `rawEvents` (run start, delivered steer, or started followup); trust class set; carries `inputId` and `admission` (`start` \| `steer` \| `followup`) |
+| `run.recovered` | Restart recovery closed an interrupted run: `runId`, `action` (`continued` \| `refused` \| `manual` \| `trigger-policy` \| `scope-changed` \| `restart-limit`), `reason`, `continuedRunId`. See [runs § Restart recovery](../conversation-manager/runs.md#restart-recovery) |
+| `run.parked` / `run.woken` | The run parked (a `ParkSummary`: kind, `toolCallIds`, signals, `until`, deadline) or woke (`reason`: signal, timer, children, deadline, `source_lost`). Mirrors the `run_parked` / `run_woken` log entries |
+| `input.withdrawn` / `input.converted` / `input.held` | Queue transitions: withdrawn by the client or returned on cancel (with content), steer converted to followup, queue held after a failed run. See [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue) |
 | `turn.started` | Turn id, selected model id, projected cost ceiling |
 | `loop.iterationStarted` | Iteration counter, current message count |
 | `model.callStarted` | Pool dispatched; first byte awaited |
@@ -200,7 +212,7 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 | `model.callCompleted` | Stop reason, usage info, total cost, latency stats |
 | `tool.callStarted` | Tool name, arguments, permission state |
 | `tool.progress` | Optional intermediate output for long-running tools |
-| `tool.callCompleted` | Result or error, tool-result trust class |
+| `tool.callCompleted` | Result or error, tool-result trust class; `outcome: "skipped"` (no preceding `tool.callStarted`) for a call skipped by a steer |
 | `subagent.spawned` | Path within fan-out tree; routes events to `subagent/{conv}/{path}/events` |
 | `subagent.completed` | Final summary folded back to parent stream |
 | `loop.iterationCompleted` | Iteration N done |
@@ -271,6 +283,27 @@ The TypeBox→Swift pipeline pattern is the proof point: the iOS app, the macOS 
 
 The cost of doing this on day one is small: a build step. The cost of retrofitting it after three clients have diverged is a multi-week migration with subtle wire-format bugs.
 
+### Identity, sessions and revocation
+
+Every connection and every control-plane request authenticates as one of a small set of credential kinds. They are the `authSource.kind` values that a run's requester capture records ([runs § Requester authority](../conversation-manager/runs.md#requester-authority-captured-at-open-checked-at-resume)):
+
+| Kind | Used by | Bound to |
+|---|---|---|
+| `session` | Interactive surfaces | A principal **and** a device. Minted by device-key sign-in ([placement-and-devices § A device is an identity](../placement-and-devices.md#a-device-is-an-identity-not-a-user)). |
+| `api-key` | Scripts and other services | A principal, with named scopes |
+| `channel-binding` | Messaging-channel adapters | The binding. The *sender* of each message is resolved separately by tool policy ([permissions § Sender identity](../tool-system/permissions.md#sender-identity-whose-turn-is-it)). |
+| `trigger` | Trigger adapters | The trigger registration |
+| `delegation` | Sub-agent runs | The parent conversation and run chain |
+| `embedded` | The in-process client in embedded mode | The process; there is no wire |
+
+A **session** is a server-side record: `{sessionId, principal, deviceId, createdAt, lastSeenAt, revokedAt?}`. Its bearer token is short-lived and refreshed with the device key. A single-device deployment can mint sessions from a local login and treat the machine as the one implicit device.
+
+- **Identity is resolved server-side from the credential.** Principal, device and trust level are never read from a request body, a header the proxy forgot to strip, or a topic string the client composed.
+- **No anonymous callers on a network listener.** Every connection presents one of the credential kinds above. The embedded transport authenticates as `embedded`. A listener bound only to loopback may accept a local credential instead (the peer's OS user, or a token file readable only by the owner's OS user), minting a session for the implicit local device. A compatibility mode that accepts unauthenticated local callers is a migration aid: off by default for new installs, never available on a non-loopback bind, logged on every use. A revoked device must not be able to fall back to it.
+- **Authenticate once per connection, authorize per subscription** (below), never per message.
+- **Revocation is pushed, not polled.** Revoking a session, a device (all its sessions), an API key or a channel binding closes every live connection authenticated by it with a typed `revoked` close reason, and refuses signals it sends afterwards. "Trust the connection thereafter" holds only until the credential behind the connection is revoked.
+- **Expired is not revoked.** A client whose token expired re-authenticates and resumes from its seq cursor. Requester-authority checks treat an expired session as still valid and a revoked one as refused.
+
 ### Subscription authorization and trust class
 
 Two checks per subscription request:
@@ -291,7 +324,7 @@ The server's behavior under sustained client backpressure should be principled, 
 
 ### How the inner ring publishes
 
-In-process publish API for the other six layers:
+In-process publish API for the other seven layers:
 
 ```ts
 type CommLayer = {
@@ -304,6 +337,29 @@ type CommLayer = {
 Each inner-ring layer publishes its own events. The Model Pool publishes `model/{id}/state` and `models/registry`. The Conversation Manager publishes `conversation/{id}/state` and `conversation/{id}/events`. The Agent Runtime publishes loop-phase transitions onto the conversation's events topic. The Tool System publishes `tools/registry` and contributes tool-call events to the conversation. Crucially: layers don't subscribe to each other through the Comm Layer — that would route in-process events through serialization unnecessarily. The Comm Layer is *the way out*; in-process coordination uses direct calls or a separate in-process event bus.
 
 A useful design rule: a layer's `publish*` calls should be the *only* way that layer surfaces information to clients. If a layer also exposes a method that returns state, the Comm Layer should call that method to compose the initial snapshot — that way the snapshot and the change events are two views of the same source of truth, and they can't drift.
+
+### Device sessions and outbound invoke
+
+When one owner uses several devices ([placement-and-devices.md](../placement-and-devices.md)), a device is also a capability host: the Gateway calls tools, models and display targets that live on it. Those calls travel over the device's own connection, so the Communication Layer owns them and offers one outbound call next to the publish API:
+
+```ts
+type CommLayer = {
+  // publishSnapshot / publishEvent / registerRpc, as above
+  invoke(deviceId: string, call: DeviceInvoke, opts: { deadline: number }): Promise<DeviceInvokeResult>
+}
+
+type DeviceInvokeResult =
+  | { kind: "result"; callId: string; value: unknown }
+  | { kind: "host_unavailable"; callId: string; dispatched: false; lastSeenAt?: number }   // never sent
+  | { kind: "interrupted"; callId: string; outcomeUnknown: true }   // sent, and no result came back
+```
+
+- **`invoke` is the only outbound path to a device.** The `device:{id}` adapters under the Tool System, Model Pool and Sub-Agent Pool are backends that call it. None of them holds a socket.
+- **The Communication Layer correlates; it does not retry.** It reports `dispatched: false` only when it never sent the call (the device had no live connection, or the write failed locally). A call that was sent and produced no result is `outcomeUnknown`, acknowledged or not, because an acknowledgment can be lost with the connection. Parking across the gap, the device-side journal and the reconnect `reconcile` handshake are specified in [placement § Device-hosted calls](../placement-and-devices.md#device-hosted-calls-at-most-once-across-disconnects).
+- **Replies are not inputs.** Anything a device sends on its own initiative still arrives through the normal inbound path, as a request or a trust-classed input envelope. `invoke` results are correlated replies and are never admitted as conversation input.
+- **Capability manifests are requests.** A device publishes its manifest through an ordinary RPC, authorized by its session and its enrollment grants.
+
+This is the only place a backend consumes the Communication Layer; see [layer-dependencies](../layer-dependencies.md).
 
 ### Embedded mode
 

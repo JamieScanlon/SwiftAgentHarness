@@ -28,6 +28,8 @@ struct ContextProjectionTransformServicingTests {
             let _ = conversationID
             return []
         }
+
+        func recordCacheBreakEvent(conversationID: UUID, reason: CacheBreakEventReason) async {}
     }
 
     @Test("existential call forwards gatingOverride")

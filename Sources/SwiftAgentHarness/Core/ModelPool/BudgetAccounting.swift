@@ -34,10 +34,9 @@ public protocol BudgetAccounting: Sendable {
 
     /// Settle the call after it terminates.
     ///
-    /// `actualCostUSD == nil` means "unknown / failure / pre-accounting" — implementations
-    /// may treat that as zero spend or skip the increment. This wrapper invokes
-    /// `recordCompletion` on success and on failure-after-authorize; cancellation
-    /// settles with `actualCostUSD == 0` so implementations can release reservations.
+    /// `actualCostUSD == nil` means the call ran but its cost is unknown, which isn't zero: implementations apply the
+    /// policy's unknown-cost rule. A failure after authorize and a cancellation settle with `actualCostUSD == 0`, so
+    /// implementations release the reservation.
     func recordCompletion(
         policy: BudgetPolicy,
         modelID: UUID,

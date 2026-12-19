@@ -237,15 +237,15 @@ In addition, configure a **per-agent fan-out cap** so a single orchestrator can'
 
 ### Inbound queue modes (channel surfaces)
 
-When sub-agents handle inbound messages from a channel surface (Slack, Discord, etc.), inbound messages can stack up while the agent is mid-run. Define explicit per-channel modes:
+When sub-agents handle inbound messages from a channel surface (Slack, Discord, etc.), inbound messages can stack up while the agent is mid-run. The core admission contract is in [runs § Input admission while a run is in flight](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering): three modes (`steer`, `followup`, `reject`), steer eligibility, the durable pending queue, and what happens to undelivered input when a run ends. Channel surfaces expose that contract as per-channel modes:
 
-- **`collect`** (default) — coalesce all queued messages into a single follow-up turn. If different channels/threads are mixed, drain individually to preserve routing.
-- **`steer`** — inject the new message immediately into the current run; cancel pending tool calls after the next tool boundary. Falls back to `followup` when not streaming.
-- **`followup`** — enqueue for the next agent turn after the current run ends.
-- **`steer-backlog`** — steer now AND preserve the message for a follow-up turn.
-- **`interrupt`** (legacy) — abort the current run, run the newest message.
+- **`collect`** (default for multi-party channels) — the surface debounces a burst, then admits the messages as followups drained together (`followupDrain: "all"`). Each stays its own message. If different channels, threads, or requesters are mixed, drain them separately to preserve routing.
+- **`steer`** — admit as a steer. It is delivered at the next steering boundary. It doesn't interrupt a running tool call, and it skips only the batch's unstarted sequential groups, each with a synthetic `skipped` result. When steering is ineligible (no run in flight, a different requester, lower trust), it falls back to `followup`.
+- **`followup`** — admit as a followup: it opens its own run after the current one ends.
+- **`steer-backlog`** — steer now and also keep a followup copy. Expect the same message to be answered twice. See [runs § Alternatives](../conversation-manager/runs.md#steer-and-also-keep-as-a-followup).
+- **`interrupt`** (legacy) — the surface cancels the current run and admits the newest message. This is a composition of `cancelRun` and `appendInput`, not a core mode.
 
-Per-session `/queue <mode>` overrides. Drop policy on overflow: `summarize` (keep a short bullet list of dropped messages and inject as a synthetic followup prompt) is the right default for assistant-style chat.
+Per-session `/queue <mode>` overrides. **Overflow is handled before admission.** The core queue rejects input past `maxPending` and never drops accepted input, so a channel surface that wants `summarize` (keep a short bullet list of the overflow and admit it as one followup) does the summarizing before it calls `appendInput`. That is the right default for assistant-style chat.
 
 ### Nesting depth
 
@@ -435,7 +435,7 @@ After a process restart, sub-agent registry state is reloaded from disk. Don't t
 
 Implement a **stale-run window**: unended runs older than the window stop counting as active in `subagents list`, status summaries, descendant completion gating, and per-session concurrency checks. After restart, prune stale unended runs unless the child session is marked `abortedLastRun: true`.
 
-Aborted child sessions remain recoverable through an **orphan recovery flow**: send a synthetic resume message to the child before clearing the aborted marker. This lets long-running agents survive a brief gateway restart without losing state.
+Interrupted child sessions are recovered by the Conversation Manager's [restart recovery](../conversation-manager/runs.md#restart-recovery), not by a synthetic resume message. The child gets a content-less `continue` under its parent's delegation, subject to the authority check and the crash-loop limit, or it stops and its parent is told once. See [sub-agent-pool § Orphan recovery](./README.md#orphan-recovery-after-gateway-restart). A parent waiting on its children should **park** on their settlement instead of holding a process ([runs § Parked runs](../conversation-manager/runs.md#parked-runs-durable-waits)), so its wait survives the same restart.
 
 ### Cleanup of side effects
 
@@ -509,7 +509,7 @@ Runtime selection rules:
 4. In `auto` mode, registered plugin runtimes can claim provider/model pairs.
 5. **Explicit plugin runtimes fail closed by default.** `runtime: "codex"` means Codex-or-error unless `fallback: "native"` is set in the same scope. Don't silently route back to the native runtime just because defaults set a fallback at a broader scope.
 
-The `AgentHarness` pattern: a swappable executor that owns the model loop, native thread state, native compaction, and native tool execution, while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch.
+The swappable-executor pattern: an executor that owns the model loop, native thread state, native compaction, and native tool execution, while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch.
 
 
 This is heavy machinery; only invest if you have a real need (cross-product runtime federation, embedded vendor agents, etc.). For a coding-agent CLI, native is fine.
@@ -551,7 +551,7 @@ The registry is a module-level dict, thread-safe via lock, kept across nested or
 - `/subagents log <id|#> [limit] [tools]` — tail the sub-agent's transcript
 - `/subagents info <id|#>` — run metadata (status, timestamps, session id, transcript path, cleanup)
 - `/subagents send <id|#> <message>` — send a message to a running sub-agent
-- `/subagents steer <id|#> <message>` — inject mid-run after next tool boundary
+- `/subagents steer <id|#> <message>` — admit a steer into the child's run. The parent is the child's opener principal, so the steer is eligible. It lands at the child's next steering boundary, per [runs § Input admission](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering).
 - `/subagents spawn <agentId> <task> [--model <model>] [--thinking <level>]` — manual spawn
 
 A **pause flag** is worth ten minutes of code: `set_spawn_paused(true)` globally blocks NEW spawns; active children keep running. Active calls fail fast with "spawning paused" error. Useful when triaging runaway behavior.

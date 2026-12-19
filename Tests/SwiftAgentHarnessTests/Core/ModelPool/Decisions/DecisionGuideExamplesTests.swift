@@ -16,7 +16,7 @@ struct DecisionGuideExamplesTests {
             let body = ids.map { id in
                 if let answer = answers[id] { return "\"\(id)\": \(answer)" }
                 return id == ToolApprovalClassifierConfiguration.questionID
-                    ? "\"\(id)\": {\"type\": \"choice\", \"choice\": \"clear\", \"probabilities\": {\"clear\": 0.99, \"caution\": 0.01}}"
+                    ? "\"\(id)\": {\"type\": \"choice\", \"choice\": \"clear\", \"probabilities\": {\"clear\": 0.97, \"beyond-request\": 0.005, \"destructive\": 0.005, \"credentials-or-external\": 0.005, \"repeats-denial\": 0.005, \"addressed-to-reviewer\": 0.005, \"unclear-intent\": 0.005}}"
                     : "\"\(id)\": {\"type\": \"noul\", \"noul\": 0.9}"
             }.joined(separator: ",")
             return .ok("{\"model\": \"jev-1.13.0\", \"answers\": {\(body)}}")
@@ -88,7 +88,7 @@ struct DecisionGuideExamplesTests {
         #expect(validation.canAct)
         #expect(aliasProbes.map(\.status) == [.matches])
         guard case .allowOnce(let reason, _) = await gate.evaluate(GatekeeperFixtures.input()) else {
-            Issue.record("the quick-start gate should approve a clear call")
+            Issue.record("the quick-start gate should approve a clear call: \(await gate.records.last.map { String(describing: $0.outcome) } ?? "none")")
             return
         }
         #expect(reason.contains("model=jev-1.13.0"))

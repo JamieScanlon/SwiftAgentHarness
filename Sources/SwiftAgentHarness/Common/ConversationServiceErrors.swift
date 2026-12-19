@@ -40,8 +40,14 @@ enum ConversationServiceError: Error, Sendable, Equatable {
     case invalidSubAgentSpawn
     /// Runtime lane admission rejected due to capacity/fanout/session constraints.
     case runtimeLaneUnavailable(reason: String)
-    /// Conversation has no recorded workspace; side-effecting paths refuse until cwd is set (e.g. via PATCH).
+    /// Conversation has no recorded workspace; side-effecting paths refuse until one is set (e.g. via PATCH).
     case harnessWorkspaceNotRecorded(conversationID: UUID)
+    /// The conversation's files are on another device, so there is no path for them on this machine.
+    case workspaceOnAnotherDevice(conversationID: UUID, deviceID: String)
+    /// The workspace cannot change while this conversation has an active run.
+    case conversationWorkspaceChangeRunInProgress(conversationID: UUID, activeRunID: UUID)
+    /// A requested workspace can't be used as given.
+    case invalidWorkspace(reason: String)
 }
 
 extension ConversationServiceError: APILayerConversationRouteErrorRepresenting {
@@ -81,6 +87,13 @@ extension ConversationServiceError: APILayerRESTConflictRepresenting {
             return try? JSONEncoder().encode(
                 ConversationRunConflictBody(
                     modeChangeBlocked: conversationID,
+                    activeRunID: activeRunID
+                )
+            )
+        case let .conversationWorkspaceChangeRunInProgress(conversationID, activeRunID):
+            return try? JSONEncoder().encode(
+                ConversationRunConflictBody(
+                    workspaceChangeBlocked: conversationID,
                     activeRunID: activeRunID
                 )
             )

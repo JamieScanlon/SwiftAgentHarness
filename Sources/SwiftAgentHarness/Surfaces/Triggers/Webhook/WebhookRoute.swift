@@ -33,8 +33,24 @@ public struct WebhookRoute: Codable, Sendable, Equatable, Identifiable {
     public var createdBy: RegistrationCreator?
     public var createdAtMs: Int64?
     public var updatedAtMs: Int64?
+    /// Bumped on every substantive edit (prompt template, delegate or model pin, routing, trust, delivery target),
+    /// never on pause, resume or rate changes. Standing grants bind to it. `nil` reads as generation 0.
+    public var definitionGeneration: Int? = nil
 
     public var id: String { name }
+
+    public var resolvedDefinitionGeneration: Int { definitionGeneration ?? 0 }
+
+    /// Whether `other` differs from this route in a way that changes what its runs do or under whose authority.
+    func isSubstantivelyDifferent(from other: WebhookRoute) -> Bool {
+        promptTemplate != other.promptTemplate
+            || routingMode != other.routingMode
+            || delegate != other.delegate
+            || trust != other.trust
+            || delivery != other.delivery
+            || deliverOnly != other.deliverOnly
+            || createdBy != other.createdBy
+    }
 
     public init(
         name: String,

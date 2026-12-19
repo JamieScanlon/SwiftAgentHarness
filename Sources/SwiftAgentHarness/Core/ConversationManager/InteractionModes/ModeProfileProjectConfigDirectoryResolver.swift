@@ -11,6 +11,7 @@ enum ModeProfileProjectConfigDirectoryResolver {
 
     static func resolve(
         cwd: String,
+        projectID: String? = nil,
         canonicalGitRoot: String? = nil,
         fileManager: FileManager = .default
     ) -> Resolution {
@@ -18,13 +19,13 @@ enum ModeProfileProjectConfigDirectoryResolver {
         let normalizedCWD = (cwd as NSString).standardizingPath
         let gitRoot = canonicalGitRoot ?? GitRootResolver.canonicalGitRoot(for: normalizedCWD, fileManager: fileManager)
 
+        let key = ProjectIdentity.directoryKey(projectID: projectID, gatewayPath: normalizedCWD, fileManager: fileManager)
         let directoryURL: URL
         if let override = HarnessEnvironmentOverride.string(overrideEnvKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !override.isEmpty {
             directoryURL = URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
         } else {
-            let key = AgentMemoryPathResolver.sanitizedProjectKey(canonicalGitRoot: gitRoot, cwd: normalizedCWD)
             directoryURL = HarnessHostPaths.applicationSupportDirectory(fileManager: fileManager)
                 .appendingPathComponent("projects", isDirectory: true)
                 .appendingPathComponent(key, isDirectory: true)
@@ -34,6 +35,7 @@ enum ModeProfileProjectConfigDirectoryResolver {
         let writeRoots = agentWriteRoots(
             cwd: normalizedCWD,
             canonicalGitRoot: gitRoot,
+            projectKey: key,
             fileManager: fileManager
         )
         let dirPath = directoryURL.standardizedFileURL.path
@@ -55,6 +57,7 @@ enum ModeProfileProjectConfigDirectoryResolver {
     private static func agentWriteRoots(
         cwd: String,
         canonicalGitRoot: String?,
+        projectKey: String,
         fileManager: FileManager
     ) -> [String] {
         var roots = [cwd]
@@ -62,8 +65,7 @@ enum ModeProfileProjectConfigDirectoryResolver {
             roots.append((gitRoot as NSString).standardizingPath)
         }
         if let memoryDirectory = try? AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: canonicalGitRoot,
-            cwd: cwd,
+            projectKey: projectKey,
             fileManager: fileManager
         ) {
             roots.append(memoryDirectory.standardizedFileURL.path)

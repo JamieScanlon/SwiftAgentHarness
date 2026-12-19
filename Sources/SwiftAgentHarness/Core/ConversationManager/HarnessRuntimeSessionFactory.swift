@@ -31,6 +31,23 @@ public enum HarnessRuntimeSessionFactory {
         let sessionProjectionRuntimeService: SessionProjectionRuntimeService
         let orchestratorSessionRuntimeService: OrchestratorSessionRuntimeService
         public let channelRegistryHolder: ChannelRegistryHolder
+
+        var devicesAPIService: DevicesAPIService {
+            let runtime = agentRuntimeSessionService
+            return DevicesAPIService(
+                service: orchestratorRuntimeService.deps.devices,
+                connections: orchestratorRuntimeService.deps.deviceConnections,
+                openWork: { try await runtime.openWork(deviceID: $0) }
+            )
+        }
+
+        var projectsService: ProjectsService {
+            let runtime = orchestratorRuntimeService
+            return ProjectsService(
+                persistenceDomain: runtime.deps.persistenceDomain,
+                invalidateOrchestrator: { await runtime.invalidateOrchestrator(for: $0) }
+            )
+        }
     }
 
     static func makeForTesting(
@@ -155,9 +172,16 @@ public enum HarnessRuntimeSessionFactory {
             tenancyPolicy: tenancyPolicy
         )
         selection.install(service: conversationSelectionRuntimeService)
+        let deviceDelegates = LateBound<DeviceDelegates>()
+        deviceDelegates.install(DeviceDelegates(devices: deps.devices, calls: deps.deviceCalls) {
+            await persistenceDomain.modelConversation(id: $0).map {
+                (InputSubmitter.ownerPrincipal(accountID: $0.ownerAccountID), $0.workspace)
+            }
+        })
         let subAgentPoolResolved = SubAgentPoolRuntimeWiring.resolve(
             customEndpointConfiguration: deps.configurationSet.subAgentCustomEndpoint,
             hostingPolicyConfiguration: deps.configurationSet.subAgentHostingPolicy,
+            deviceDelegates: deviceDelegates,
             logger: deps.logger
         )
         let subAgentPool: any SubAgentPooling = subAgentPoolResolved.pool
@@ -223,7 +247,18 @@ public enum HarnessRuntimeSessionFactory {
         let toolApprovalRuntimeService = ToolApprovalRuntimeService(
             deps: deps,
             topics: topics,
-            tenancyPolicy: tenancyPolicy
+            tenancyPolicy: tenancyPolicy,
+            standingGrantStore: deps.standingGrantStore,
+            denialHygiene: ExecDenialHygieneService(
+                persistenceDomain: persistenceDomain,
+                refreshProjection: { conversationID in
+                    await messaging.refreshProjectedConversationMessages(
+                        conversationID: conversationID,
+                        baseMessagesOverride: nil
+                    )
+                },
+                logger: deps.logger
+            )
         )
         let slashCommandDispatchService = SlashCommandDispatchService(
             deps: deps,
@@ -271,6 +306,17 @@ public enum HarnessRuntimeSessionFactory {
             runsReplay: domainServices.runsReplay
         )
         orchestratorRuntimeService.installAgentRuntime(agentRuntimeSessionService)
+        deps.deviceCalls.onLateOutcome.install { [weak agentRuntimeSessionService] record, outcome, runID in
+            await agentRuntimeSessionService?.recordLateDeviceOutcome(outcome, of: record, betweenCallsOf: runID) ?? false
+        }
+        conversationStartupService.installRestartRecovery(
+            recover: { [weak agentRuntimeSessionService] in
+                await agentRuntimeSessionService?.recoverAfterRestart()
+            },
+            prepareShutdown: { [weak agentRuntimeSessionService] in
+                await agentRuntimeSessionService?.prepareGracefulShutdown()
+            }
+        )
         let localAgentChildRunPort: LocalAgentChildRunPort = { childID, prompt in
             try await HarnessEmbeddedMutation.sendMessageAndDrain(
                 conversationID: childID,

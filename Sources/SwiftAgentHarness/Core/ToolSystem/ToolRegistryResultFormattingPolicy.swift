@@ -79,6 +79,7 @@ enum ToolRegistryResultFormattingPolicy {
         if entry.definition.type == .a2aAgent { return true }
         if entry.transportKind == .acp { return true }
         if entry.definition.type == .acpAgent { return true }
+        if entry.isDeviceAgent { return true }
         return isDelegateToolName(entry.name)
     }
 

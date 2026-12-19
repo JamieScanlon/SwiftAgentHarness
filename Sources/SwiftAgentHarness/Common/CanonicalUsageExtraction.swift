@@ -31,6 +31,23 @@ enum CanonicalUsageExtraction {
         nonNegativeInt(from: metadata, key: LLMMetadataKeys.cacheWriteTokens)
     }
 
+    /// The cache-write tier the provider reported, from response metadata.
+    static func cacheWriteTier(from metadata: LLMMetadata?) -> ProviderCacheWriteTier? {
+        guard let modelMeta = metadata?.modelMetadata,
+              case .object(let dict) = modelMeta,
+              case .string(let raw) = dict[LLMMetadataKeys.cacheWriteTier]
+        else { return nil }
+        return ProviderCacheWriteTier(rawValue: raw)
+    }
+
+    /// The tier Anthropic reports in `usage.cache_creation`: long when any one-hour tokens were written.
+    static func anthropicCacheWriteTier(from usageJSON: [String: Any]?) -> ProviderCacheWriteTier? {
+        guard let breakdown = usageJSON?["cache_creation"] as? [String: Any] else { return nil }
+        if (intValue(breakdown["ephemeral_1h_input_tokens"]) ?? 0) > 0 { return .long }
+        if (intValue(breakdown["ephemeral_5m_input_tokens"]) ?? 0) > 0 { return .short }
+        return nil
+    }
+
     static func valuesAreProviderReported(from metadata: LLMMetadata?) -> Bool {
         guard let metadata,
               let modelMeta = metadata.modelMetadata,

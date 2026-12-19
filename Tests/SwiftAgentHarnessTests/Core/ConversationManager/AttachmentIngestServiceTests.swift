@@ -30,7 +30,7 @@ struct AttachmentIngestServiceTests {
             images: [image],
             harness: stack.harnessSessionPersistence,
             conversationManager: stack.conversationManager,
-            attachmentTrustRaw: AttachmentInputTrust.directUserEntry.rawValue,
+            attachmentTrustRaw: TrustLevel.userDirect.rawValue,
             addedBy: .user
         )
         #expect(result.refOnlyImages.count == 1)
@@ -105,7 +105,7 @@ struct AttachmentIngestServiceTests {
             durability: .durable,
             originalName: "a.png",
             mimeType: "image/png",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -149,7 +149,7 @@ struct AttachmentIngestServiceTests {
             durability: .ephemeral,
             originalName: "tmp.png",
             mimeType: "image/png",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: 3_600,
             lane: .inbound
         )
@@ -187,7 +187,7 @@ struct AttachmentIngestServiceTests {
             timestamp: Date(),
             images: [Message.Image(name: "save.png", imageData: data, thumbData: data)],
             toolCalls: [],
-            inputTrustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            inputTrustRaw: TrustLevel.userDirect.rawValue
         )
         _ = try stack.saveMessage(
             message,
@@ -247,7 +247,7 @@ struct CatalogVisionImageProjectorTests {
             durability: .durable,
             originalName: "shot.png",
             mimeType: "image/png",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -329,7 +329,7 @@ struct CatalogVisionImageProjectorTests {
             durability: .durable,
             originalName: "photo.jpg",
             mimeType: "image/jpeg",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -375,7 +375,7 @@ struct CatalogVisionImageProjectorTests {
             durability: .durable,
             originalName: "bad.jpg",
             mimeType: "image/jpeg",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )

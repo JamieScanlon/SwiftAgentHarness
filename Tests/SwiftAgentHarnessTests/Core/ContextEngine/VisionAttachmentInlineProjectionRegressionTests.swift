@@ -21,7 +21,7 @@ struct VisionAttachmentInlineProjectionRegressionTests {
             durability: .durable,
             originalName: "photo.jpg",
             mimeType: "image/jpeg",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )

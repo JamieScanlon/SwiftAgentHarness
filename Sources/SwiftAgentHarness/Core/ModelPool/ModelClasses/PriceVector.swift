@@ -157,12 +157,16 @@ public enum DecisionCostEstimator {
     }
 
     /// Settles a `decide` call answered by an LLM emulation. Unlike a real decider, the chat model generates output,
-    /// so output tokens are billed at its output price. Unknown when there is no input price to anchor on.
+    /// so output and reasoning tokens are billed, each at its own price. A missing price makes the cost unknown.
     public static func settleEmulated(prices: PriceVector, usage: DecisionUsage) -> Double? {
         guard let input = settle(prices: prices, inputTokens: usage.inputTokens) else { return nil }
-        guard let outputTokens = usage.outputTokens, outputTokens > 0 else { return input }
-        guard let output = prices.component(for: .outputToken, contextTokens: usage.inputTokens) else { return nil }
-        return input + Double(outputTokens) * output.usdPerUnit
+        var total = input
+        for (tokens, unit) in [(usage.outputTokens, PriceUnit.outputToken), (usage.reasoningTokens, .reasoningToken)] {
+            guard let tokens, tokens > 0 else { continue }
+            guard let price = prices.component(for: unit, contextTokens: usage.inputTokens) else { return nil }
+            total += Double(tokens) * price.usdPerUnit
+        }
+        return total
     }
 
     public static func estimateInputTokens(characterCount: Int) -> Int {

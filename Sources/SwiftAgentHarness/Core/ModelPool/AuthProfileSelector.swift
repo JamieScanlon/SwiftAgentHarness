@@ -40,6 +40,22 @@ public enum AuthProfileSelector {
         }
     }
 
+    /// Why no key in `pool` can be used for now, when at least one is only cooling down. `nil` when none is.
+    ///
+    /// A rate limit wins over exhausted credit, because it ends sooner.
+    static func coolingDownReason(
+        pool: [AuthProfile],
+        cooldownStates: [String: AuthProfileCooldownState],
+        now: Date = Date()
+    ) -> ProviderFailoverClassification? {
+        let statuses = pool.compactMap { profile -> AuthProfileStatus? in
+            guard let state = cooldownStates[profile.id], !state.isAvailable(at: now) else { return nil }
+            return state.lastStatus
+        }
+        if statuses.contains(.rateLimited) { return .rateLimited }
+        return statuses.contains(.exhausted) ? .credentialExhausted : nil
+    }
+
     public static func selectNext(_ input: SelectionInput) -> SelectionResult? {
         let available = input.pool.filter { profile in
             !input.excludeIDs.contains(profile.id)

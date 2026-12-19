@@ -25,6 +25,21 @@ public actor AgentRuntimeSessionService {
     private var cancellationReasonsByRunID: [UUID: String] = [:]
     private var activeTurnConfigurationsByRunID: [UUID: (conversationID: UUID, configuration: AgentRuntimeTurnConfiguration)] = [:]
     private var activeRunOrchestratorHandles: [UUID: OrchestratorHandle] = [:]
+    /// Parked runs between claiming their park and their runtime starting. A cancel in that window waits here and is
+    /// applied once the wake settles.
+    var wakingRuns: [UUID: WakeCancelRequest?] = [:]
+    /// In-process waits of parked tool calls.
+    let parkWaiters = ParkWaiters()
+    /// The wake a parked call's run was reopened with, taken by the turn loop when it reruns the call.
+    var resumedWakes: [String: ParkWaitOutcome] = [:]
+    /// Failures a park's wake noted for a run that still holds its runtime; the loop ends the run with them.
+    var runFailures: [UUID: String] = [:]
+    /// Decisions programs' nested calls wait for, by run and nested call.
+    var programApprovals: [String: ProgramApprovalWait] = [:]
+    /// Nested calls that can go on at once but whose program was already going back for another one.
+    var pendingProgramWakes: [String: PendingProgramWake] = [:]
+    /// Consecutive `code` calls whose executor didn't start, for each conversation's latest run that had one.
+    var executorStartFailures: [UUID: (runID: UUID, count: Int)] = [:]
     var agentLoopPartialContinuationsByRunID: [UUID: AsyncStream<ChatStreamingPartial>.Continuation] = [:]
     private(set) var testing_clearBindingCallCount = 0
 
@@ -51,6 +66,12 @@ public actor AgentRuntimeSessionService {
         self.outbound = outbound
         self.orchestrationCore = orchestrationCore
         self.toolSystemGateway = DefaultToolSystemGateway(visibilityGrants: deps.visibilityGrants)
+        deps.inputAdmission.installPublisher { [weak self] event in
+            await self?.publishInputQueueEvent(event)
+        }
+        deps.devices.observeRevocations { [weak self] revocation in
+            await self?.withdrawInputs(after: revocation)
+        }
     }
 
     nonisolated func installSubAgentSpawnService(_ spawnService: SubAgentSpawnService) {
@@ -152,7 +173,7 @@ public actor AgentRuntimeSessionService {
     }
 
     func cancelMessageStream() async {
-        cancelRuntimeMessageStream()
+        await cancelRuntimeMessageStream()
     }
 
     func serviceRuntimeSendMessageAndStreamResponse(
@@ -173,11 +194,21 @@ public actor AgentRuntimeSessionService {
         )
     }
 
+    /// Starts a run for `text`. `reservedRunID` is the id input admission reserved for it; `additionalUserMessages`
+    /// are coalesced followups appended after the opening message, each its own user message. `inboundScreened`
+    /// skips the inbound guardrails for queued input, which admission already screened; `blockedInput` says how a
+    /// block is answered otherwise.
     func sendMessageAndStreamResponse(
         _ text: String,
         images: [Message.Image],
         conversationID: UUID,
-        configuration: Configuration = .init()
+        configuration: Configuration = .init(),
+        reservedRunID: UUID? = nil,
+        additionalUserMessages: [Message] = [],
+        inputMetadata: RunInputMetadata = RunInputMetadata(),
+        inboundScreened: Bool = false,
+        blockedInput: BlockedInputHandling = .reply,
+        durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         guard let conv = await modelConversation(id: conversationID) else {
             throw ConversationServiceError.conversationNotFound
@@ -187,7 +218,13 @@ public actor AgentRuntimeSessionService {
             images: images,
             forConversation: conv,
             shouldTouchCurrentMessagesProjection: false,
-            configuration: configuration
+            configuration: configuration,
+            reservedRunID: reservedRunID,
+            additionalUserMessages: additionalUserMessages,
+            inputMetadata: inputMetadata,
+            inboundScreened: inboundScreened,
+            blockedInput: blockedInput,
+            durableOpening: durableOpening
         )
     }
 
@@ -196,7 +233,13 @@ public actor AgentRuntimeSessionService {
         images: [Message.Image],
         forConversation initial: ModelConversation,
         shouldTouchCurrentMessagesProjection: Bool,
-        configuration: Configuration = .init()
+        configuration: Configuration = .init(),
+        reservedRunID: UUID? = nil,
+        additionalUserMessages: [Message] = [],
+        inputMetadata: RunInputMetadata = RunInputMetadata(),
+        inboundScreened: Bool = false,
+        blockedInput: BlockedInputHandling = .reply,
+        durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         let conversation = initial
         let logger = deps.logger
@@ -212,9 +255,14 @@ public actor AgentRuntimeSessionService {
            let busyRun = runtimeLifecycle.currentStreamingRunID {
             throw ConversationServiceError.conversationRunInProgress(conversationID: conversation.id, activeRunID: busyRun)
         }
+        if let admitted = await deps.inputAdmission.liveRun(conversationID: conversation.id),
+           admitted.runID != reservedRunID {
+            throw ConversationServiceError.conversationRunInProgress(conversationID: conversation.id, activeRunID: admitted.runID)
+        }
 
         var effectiveText = text
         var effectiveConfiguration = configurationApplyingInteractiveDefaults(configuration)
+        var acknowledgement: String?
 
         switch try await processControlInputBoundary(
             text: text,
@@ -227,18 +275,114 @@ public actor AgentRuntimeSessionService {
             effectiveText = modelText
             effectiveConfiguration.turnThinkingOverride = patch.turnThinkingOverride
             effectiveConfiguration.turnModelSlug = patch.turnModelSlug
-            if let preTurnAckContent, !preTurnAckContent.isEmpty {
-                try await savePreTurnAcknowledgement(preTurnAckContent, conversationID: conversation.id)
-            }
+            acknowledgement = preTurnAckContent
         case .passthrough:
             break
         }
 
-        if let blocked = await inboundGuardrailBlock(text: effectiveText, conversation: conversation) {
-            return blocked
+        // Before anything is written, so a refused input leaves no trace in the transcript.
+        if !inboundScreened, let ids = await inboundGuardrailBlockingIDs(text: effectiveText, conversation: conversation) {
+            switch blockedInput {
+            case .refuse:
+                throw InputAdmissionError.inputBlocked(guardrailIDs: ids)
+            case .reply:
+                return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
+            }
+        }
+        if let acknowledgement, !acknowledgement.isEmpty {
+            try await savePreTurnAcknowledgement(acknowledgement, conversationID: conversation.id)
         }
 
-        let runID = UUID()
+        let runID = reservedRunID ?? UUID()
+        let openingMessageID = durableOpening?.openingMessageID ?? UUID()
+        return try await openRunAndStream(
+            conversation: conversation,
+            runID: runID,
+            configuration: effectiveConfiguration,
+            modelSelectionText: effectiveText,
+            shouldTouchCurrentMessagesProjection: shouldTouchCurrentMessagesProjection,
+            durableOpening: durableOpening
+        ) { resolvedConfiguration in
+            let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(resolvedConfiguration.inputTrustRaw)
+            let newMessage = Message(id: openingMessageID, role: .user, content: effectiveText, images: images, inputTrustRaw: trustRaw)
+            _ = try await saveMessageToCache(
+                newMessage,
+                for: conversation.id,
+                expectedPreviousTailHarnessMessageID: resolvedConfiguration.expectedPreviousTailHarnessMessageID,
+                transcriptRunID: runID,
+                transcriptMetadata: inputMetadata.opening
+            )
+            for additional in additionalUserMessages {
+                _ = try await saveMessageToCache(
+                    additional,
+                    for: conversation.id,
+                    expectedPreviousTailHarnessMessageID: nil,
+                    transcriptRunID: runID,
+                    transcriptMetadata: inputMetadata.additionalByMessageID[additional.id]
+                )
+            }
+            try await appendTurnCarrier(conversationID: conversation.id, runID: runID)
+            return RunOpening(anchorUserMessageID: newMessage.id, messageID: newMessage.id)
+        }
+    }
+
+    /// Stores the run's turn carrier (today's date) after its opening entries.
+    func appendTurnCarrier(conversationID: UUID, runID: UUID) async throws {
+        guard let carrier = TurnContextCarrier.message(at: Date(), configuration: deps.configurationSet.promptAssembly) else { return }
+        _ = try await saveMessageToCache(
+            carrier,
+            for: conversationID,
+            expectedPreviousTailHarnessMessageID: nil,
+            transcriptRunID: runID,
+            transcriptMetadata: nil
+        )
+    }
+
+    /// Transcript metadata for the input messages a run opens with: the head message, and the rest by message id.
+    struct RunInputMetadata: Sendable {
+        var opening: TranscriptEntryMetadata?
+        var additionalByMessageID: [UUID: TranscriptEntryMetadata] = [:]
+    }
+
+    /// The entries that opened a run: the user message the turn loop anchors on (none for a `continue`) and the id
+    /// reported to the caller as the run's `messageId`.
+    struct RunOpening: Sendable {
+        var anchorUserMessageID: UUID?
+        var messageID: UUID
+    }
+
+    /// What a run start does with input an inbound guardrail blocks.
+    enum BlockedInputHandling: Sendable {
+        /// Admission owns the answer: the start throws `InputAdmissionError.inputBlocked`.
+        case refuse
+        /// The caller has only a reply stream, so the refusal is the reply.
+        case reply
+    }
+
+    /// What makes a run's opening durable before anything is acknowledged: the in-flight record (with its
+    /// requester capture), the request id it answers, and the queue entries it delivers. Written to the catalog
+    /// right before the opening entry is appended; the delivered entries leave the queue right after.
+    struct DurableRunOpening: Sendable {
+        var inFlight: InFlightRunRecord
+        var request: RequestIdempotencyBinding?
+        var response: AppendInputResponseBody?
+        var deliveredInputIDs: [UUID] = []
+        /// The id of the opening entry, chosen before it is written so the response can name it.
+        var openingMessageID: UUID?
+    }
+
+    /// Opens a run once its input is accepted: takes the run lane and an orchestrator, writes the opening entries,
+    /// marks the conversation generating, and starts the generation task. Anything that fails before generation
+    /// starts releases the lane and orchestrator.
+    func openRunAndStream(
+        conversation: ModelConversation,
+        runID: UUID,
+        configuration effectiveConfiguration: Configuration,
+        modelSelectionText: String,
+        shouldTouchCurrentMessagesProjection: Bool,
+        durableOpening: DurableRunOpening? = nil,
+        writeOpeningEntries: (Configuration) async throws -> RunOpening
+    ) async throws -> ChatStreamResponse {
         let sessionLaneKey = await sessionLaneKey(conversationID: conversation.id)
         if let admission = await acquireRunLane(
             sessionKey: sessionLaneKey,
@@ -252,7 +396,7 @@ public actor AgentRuntimeSessionService {
         let sendingConversationID = conversation.id
 
         do {
-            let turnModel = await poolSelectedTurnModel(text: effectiveText, conversation: conversation, runID: runID)
+            let turnModel = await poolSelectedTurnModel(text: modelSelectionText, conversation: conversation, runID: runID)
             guard let acquisition = await orchestratorRuntime.acquireOrchestrator(
                 conversation: conversation,
                 model: turnModel
@@ -266,14 +410,35 @@ public actor AgentRuntimeSessionService {
             }
             await invokeTestingPreRunStateSendHook(for: conversation)
 
-            let trustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(resolvedConfiguration.inputTrustRaw)
-            let newMessage = Message(id: UUID(), role: .user, content: effectiveText, images: images, inputTrustRaw: trustRaw)
-            _ = try await saveMessageToCache(
-                newMessage,
-                for: conversation.id,
-                expectedPreviousTailHarnessMessageID: resolvedConfiguration.expectedPreviousTailHarnessMessageID,
-                transcriptRunID: runID
+            var inFlight: InFlightRunRecord
+            if let recorded = durableOpening?.inFlight {
+                inFlight = recorded
+            } else {
+                inFlight = await defaultInFlightRecord(
+                    runID: runID,
+                    configuration: resolvedConfiguration,
+                    conversation: conversation
+                )
+            }
+            if inFlight.requester?.automation == nil {
+                inFlight.requester?.automation = await automationDelegating(to: conversation)
+            }
+            await deps.inputAdmission.recordRunOpening(
+                conversationID: sendingConversationID,
+                inFlight: inFlight,
+                request: durableOpening?.request,
+                response: durableOpening?.response
             )
+            let opening: RunOpening
+            do {
+                opening = try await writeOpeningEntries(resolvedConfiguration)
+            } catch {
+                await deps.inputAdmission.clearRunOpening(conversationID: sendingConversationID, runID: runID)
+                throw error
+            }
+            if let delivered = durableOpening?.deliveredInputIDs, !delivered.isEmpty {
+                await deps.inputAdmission.confirmDelivered(conversationID: sendingConversationID, inputIDs: delivered)
+            }
             guard var conversation = await modelConversation(id: sendingConversationID) else {
                 throw ConversationServiceError.conversationNotFound
             }
@@ -315,7 +480,7 @@ public actor AgentRuntimeSessionService {
             )
             await startStreamingOrchestrationTask(
                 sendingConversationID: sendingConversationID,
-                turnLoopAnchorUserMessageID: newMessage.id,
+                turnLoopAnchorUserMessageID: opening.anchorUserMessageID,
                 configuration: resolvedConfiguration,
                 orchestrator: orchestrator
             )
@@ -324,7 +489,7 @@ public actor AgentRuntimeSessionService {
                 orchestrationState: turnStateStream,
                 conversationID: sendingConversationID,
                 runID: runID,
-                messageID: newMessage.id
+                messageID: opening.messageID
             )
         } catch {
             await releasePreGenerationStreamingRun(runID: runID)
@@ -798,16 +963,16 @@ extension AgentRuntimeSessionService: AgentRuntimeStreamingServicing {}
 // MARK: - Decision consumers at the turn boundary
 
 extension AgentRuntimeSessionService {
-    /// Inbound guardrail battery. A `block` verdict answers the turn without calling the model or saving the
-    /// message; `review` lets it through (the battery logs and records it). Child conversations are skipped because
-    /// their input is the parent model's own output.
-    func inboundGuardrailBlock(text: String, conversation: ModelConversation) async -> ChatStreamResponse? {
+    /// The ids of the inbound guardrails that block `text`, or `nil` when it may go through; `review` lets it through
+    /// (the battery logs and records it). Child conversations are skipped because their input is the parent model's
+    /// own output.
+    func inboundGuardrailBlockingIDs(text: String, conversation: ModelConversation) async -> [String]? {
         guard let battery = deps.decisionConsumers.guardrails, conversation.parentConversationID == nil else { return nil }
         let patches = await DecisionRolePatchLoader.patches(for: conversation, modeRegistry: deps.modeRegistry, logger: deps.logger)
         guard case .block(let ids) = await battery.evaluate(
             .inbound, text: text, conversationID: conversation.id, rolePatches: patches
         ) else { return nil }
-        return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
+        return ids
     }
 
     /// Asks the Model Pool for this turn's `main` model. Selection is the Pool's job; the runtime only acquires an

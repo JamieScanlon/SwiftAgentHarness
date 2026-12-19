@@ -135,6 +135,12 @@ public actor ApprovalCoordinator {
         return true
     }
 
+    /// Drops a decided approval so the same id can be asked again.
+    public func forget(id: String) {
+        guard pending[id] == nil else { return }
+        resolutions[id] = nil
+    }
+
     public func isPending(id: String) -> Bool {
         pending[id] != nil
     }

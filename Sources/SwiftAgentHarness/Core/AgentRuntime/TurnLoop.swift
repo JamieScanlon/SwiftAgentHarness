@@ -24,10 +24,51 @@ struct TurnLoop {
         orchestrator: SwiftAgentKitOrchestrator,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter
     ) async throws -> ConversationRunTerminalReason {
+        do {
+            let terminal = try await runIterations(
+                conversationID: conversationID,
+                runID: runID,
+                anchorUserMessageID: anchorUserMessageID,
+                configuration: configuration,
+                orchestrator: orchestrator,
+                lifecycleEmitter: lifecycleEmitter
+            )
+            await closeSteering(conversationID: conversationID, runID: runID)
+            return terminal
+        } catch {
+            await closeSteering(conversationID: conversationID, runID: runID)
+            throw error
+        }
+    }
+
+    /// However the run stops, steer admission closes; anything still pending goes to the end-of-run disposition.
+    private func closeSteering(conversationID: UUID, runID: UUID?) async {
+        guard let runID, let steering = ports.steering else { return }
+        await steering.closeSteering(conversationID: conversationID, runID: runID)
+    }
+
+    /// Model-facing result for a tool call skipped because the user sent a steer mid-batch.
+    static let skippedForSteerText =
+        "Not run: the user sent a new message while this batch was running, so this call was skipped. "
+        + "Read the new message before deciding whether to make it again."
+
+    private func runIterations(
+        conversationID: UUID,
+        runID: UUID?,
+        anchorUserMessageID: UUID?,
+        configuration: AgentRuntimeTurnConfiguration,
+        orchestrator: SwiftAgentKitOrchestrator,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    ) async throws -> ConversationRunTerminalReason {
         await ports.context.bootstrap(conversationID: conversationID, runID: runID)
 
         let agentHarness = await resolveHarness()
-        let maxIterations = await resolveMaxIterations(conversationID: conversationID)
+        let maxIterations: Int
+        if let requested = configuration.turnMaxIterations {
+            maxIterations = max(1, requested)
+        } else {
+            maxIterations = await resolveMaxIterations(conversationID: conversationID)
+        }
         var iterState = RuntimeTerminationIterationState.neutral
         var toolChoice = RuntimeToolChoicePosture.auto
         var temperatureOverride: Double? = nil
@@ -36,12 +77,39 @@ struct TurnLoop {
         var continuationsUsed = 0
         var hasTranscriptDeltaAcrossRun = false
         var isFirstModelCall = true
+        var codeModeNotice: String?
+        if let prepareCodeMode = ports.prepareCodeMode, let conv = await ports.conversation.conversation(id: conversationID) {
+            switch await prepareCodeMode(conv, runID, !configuration.resumedParkToolCallIDs.isEmpty) {
+            case .ready:
+                break
+            case .failed(let detail):
+                return ConversationRunTerminalReason(category: .failure, detail: detail)
+            case .direct(let notice):
+                codeModeNotice = notice
+            }
+        }
         let messageOutputPolicy = MessageOutputPolicyResolver.policy(
             originSurface: configuration.originSurface,
             legacyStreamedTextSurfaces: agentHarness.legacyStreamedTextSurfaces
         )
+        if !configuration.resumedParkToolCallIDs.isEmpty,
+           let terminal = try await settleParkedBatch(
+               conversationID: conversationID,
+               runID: runID,
+               configuration: configuration,
+               orchestrator: orchestrator,
+               lifecycleEmitter: lifecycleEmitter
+           ) {
+            return terminal
+        }
         for iteration in 1...maxIterations {
             try Task.checkCancellation()
+            // A requested pause parks the run at the top of the iteration, before anything below reads the
+            // conversation, tools or policy, so a run resumed hours later works from what is current then.
+            if let runID, let steering = ports.steering,
+               case .failed(let detail) = try await steering.parkIfPauseRequested(conversationID: conversationID, runID: runID) {
+                return ConversationRunTerminalReason(category: .failure, detail: detail)
+            }
             guard let conv = await ports.conversation.conversation(id: conversationID) else {
                 return ConversationRunTerminalReason(category: .naturalStop, detail: "conversation_not_found")
             }
@@ -58,12 +126,15 @@ struct TurnLoop {
                 runID: runID
             )
 
-            let snapshot = await ports.tools.effectiveTools(
+            var snapshot = await ports.tools.effectiveTools(
                 conversationID: conversationID,
                 runID: runID,
                 configuration: configuration,
                 orchestrator: orchestrator
             )
+            if let allowlist = configuration.turnToolAllowlist {
+                snapshot = snapshot.restricted(to: allowlist)
+            }
             let runtimePolicy = await resolveRuntimePolicy(for: conv)
             if toolChoice == .required, runtimePolicy.termination?.policy != .terminalTool {
                 toolChoice = .auto
@@ -90,6 +161,19 @@ struct TurnLoop {
                 }
             }
 
+            // Run start, and after each tool batch: pending steers enter the run before the model is called again.
+            if let runID, let steering = ports.steering {
+                let delivered = try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: false)
+                if delivered > 0 {
+                    hasTranscriptDeltaAcrossRun = true
+                    // New input is progress, not a stall, and replaces any recovery posture.
+                    iterState = .neutral
+                    toolChoice = .auto
+                    temperatureOverride = nil
+                    ephemeralTail = []
+                }
+            }
+
             var messages: [Message]
             do {
                 messages = try await ports.context.assembleForIteration(
@@ -104,17 +188,9 @@ struct TurnLoop {
                 ports.logger?.error("[TurnLoop] context assembly failed: \(error)")
                 throw error
             }
-            if isFirstModelCall {
-                if let reminder = configuration.ephemeralSystemReminder {
-                    let reminderMessage = HarnessInjectedMessageMetadata.systemMessage(
-                        id: UUID(),
-                        content: """
-\(HarnessInjectedMessagePrefixes.triggerProvenance)
-\(reminder)
-"""
-                    )
-                    messages = [reminderMessage] + messages
-                }
+            var turnNotes: [String] = []
+            if isFirstModelCall, let reminder = configuration.ephemeralSystemReminder {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.triggerProvenance)\n\(reminder)")
             }
             if isFirstModelCall, let memoryPort = ports.memory {
                 if ConversationActiveMemoryPolicy.shouldRunBlockingPreReplyRecall(for: conv) {
@@ -129,14 +205,7 @@ struct TurnLoop {
                     )
                     activeMemoryDiagnostics = outcome.diagnostics
                     if let recall = outcome.note {
-                        let recallMessage = HarnessInjectedMessageMetadata.systemMessage(
-                            id: UUID(),
-                            content: """
-\(HarnessInjectedMessagePrefixes.activeMemoryRecall)
-\(recall)
-"""
-                        )
-                        messages = [recallMessage] + messages
+                        turnNotes.append("\(HarnessInjectedMessagePrefixes.activeMemoryRecall)\n\(recall)")
                     }
                 } else {
                     activeMemoryDiagnostics = .skipped(
@@ -147,15 +216,18 @@ struct TurnLoop {
             }
             if isFirstModelCall, let skillShortlist = ports.skillShortlist,
                let note = await skillShortlist(conv, runID) {
-                let shortlistMessage = HarnessInjectedMessageMetadata.systemMessage(
-                    id: UUID(),
-                    content: """
-\(HarnessInjectedMessagePrefixes.skillShortlist)
-\(note)
-"""
-                )
-                messages = [shortlistMessage] + messages
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.skillShortlist)\n\(note)")
             }
+            if isFirstModelCall, let note = await ports.deviceNote?(conv) {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.devices)\n\(note)")
+            }
+            if isFirstModelCall, let codeModeNotice {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.harnessNotice)\n\(codeModeNotice)")
+            }
+            // The run's own notes ride with its turn carrier, so every later request in the run, and every later turn,
+            // replays them where they first appeared. It is stored as rendered once the request goes out.
+            let notesCarrier = TurnContextCarrier.message(notes: turnNotes)
+            if let notesCarrier { messages.append(notesCarrier) }
             let handle = try await ports.model.resolve(for: conv, orchestrator: orchestrator)
 
             if toolChoice == .required {
@@ -178,9 +250,11 @@ struct TurnLoop {
                 context: messages + conv.messages
             )
             var linkSanitizer = linkPolicy.map { UntrustedLinkSanitizer(trustedHosts: $0.trustedHosts) }
+            // A pin is bookkeeping in the history, whichever path assembled the request.
+            messages.removeAll(where: PromptSeriesPinMessage.isPin)
             // Final provider-agnostic guard: never dispatch an unrenderable array (orphaned leading
             // tool result / missing system prompt) regardless of how `messages` was assembled.
-            messages = RenderableMessageInvariant.sanitizeForDispatch(messages, logger: ports.logger)
+            messages = RenderableMessageInvariant.sanitizeForDispatch(messages, logger: ports.logger, conversationID: conversationID)
             let providerBinding = ProviderBinding(
                 providerId: conv.model.modelProtocol.rawValue,
                 modelProtocol: conv.model.modelProtocol,
@@ -202,11 +276,25 @@ struct TurnLoop {
                 compat: compat,
                 targetCapabilities: targetCapabilities
             )
-            let normalizedBatch = ProviderRuntimeHooks.normalizeToolSchemaBatch(
+            let turnBatch = ProviderRuntimeHooks.normalizeToolSchemaBatch(
                 entries: snapshot.effectiveEntries,
                 binding: providerBinding,
                 compat: compat
             )
+            let cacheCapabilities = ProviderRuntimeHooks.cacheCapabilities(binding: providerBinding, compat: compat)
+            let normalizedBatch = await ports.context.commitSeries(
+                conversationID: conversationID,
+                runID: runID,
+                tools: turnBatch,
+                pinsTools: cacheCapabilities.ttlEligibility != .none && cacheCapabilities.inHistoryUpdates.tools == .pin
+            )
+            if let notesCarrier {
+                do {
+                    try await ports.conversation.append(notesCarrier, conversationID: conversationID, runID: runID)
+                } catch {
+                    ports.logger?.warning("[TurnLoop] could not store the run's turn notes: \(error)")
+                }
+            }
             ProviderRuntimeHooks.logToolSchemaDiagnostics(
                 normalizedBatch.diagnostics,
                 logger: ports.logger
@@ -475,6 +563,8 @@ struct TurnLoop {
                 && contract.parallelDispatchEnabled
 
             let orderedOutcomes: [(call: ToolCallRequest, outcome: ToolDispatchOutcome, timedOut: Bool, elapsedMs: Int)]
+            var skippedForSteer: (inputID: UUID?, calls: [ToolCallRequest])?
+            var runFailure: String?
             if useParallelDispatch {
                 orderedOutcomes = await dispatchToolsInParallel(
                     toolRequests: toolRequests,
@@ -493,7 +583,20 @@ struct TurnLoop {
                 var serial: [(call: ToolCallRequest, outcome: ToolDispatchOutcome, timedOut: Bool, elapsedMs: Int)] = []
                 serial.reserveCapacity(toolRequests.count)
                 for (callIndex, call) in toolRequests.enumerated() {
-                    let result = await dispatchOneToolWithWatchdog(
+                    let result = await settlingParks(
+                        await dispatchOneToolWithWatchdog(
+                            call: call,
+                            conversationID: conversationID,
+                            runID: runID,
+                            orchestrator: orchestrator,
+                            snapshot: snapshot,
+                            configuration: configuration,
+                            iteration: iteration,
+                            modelID: handle.modelID,
+                            runtimePolicy: dispatchRuntimePolicy,
+                            lifecycleEmitter: lifecycleEmitter,
+                            contract: contract
+                        ),
                         call: call,
                         conversationID: conversationID,
                         runID: runID,
@@ -507,6 +610,17 @@ struct TurnLoop {
                         contract: contract
                     )
                     serial.append((call, result.outcome, result.timedOut, result.elapsedMs))
+                    if let failure = await ports.tools.takeRunFailure(conversationID: conversationID, runID: runID) {
+                        runFailure = failure
+                        for skipped in toolRequests.dropFirst(callIndex + 1) {
+                            let notRun = AgentLoopToolDispatch.toolResultMessage(
+                                toolCallId: skipped.id,
+                                content: AgentRuntimeSessionService.notRunAfterRunFailureText
+                            )
+                            serial.append((skipped, .abandoned(notRun, .cancelled(reason: failure)), false, 0))
+                        }
+                        break
+                    }
                     if case .approvalRequired = result.outcome {
                         break
                     }
@@ -524,12 +638,53 @@ struct TurnLoop {
                         }
                         break
                     }
+                    // Each serial call is its own group: the first always runs, the one in flight finishes, and a
+                    // pending steer skips the rest.
+                    if callIndex < toolRequests.count - 1, let runID, let steering = ports.steering,
+                       await steering.hasPendingSteer(conversationID: conversationID, runID: runID) {
+                        skippedForSteer = (
+                            inputID: await steering.pinPendingSteers(conversationID: conversationID, runID: runID),
+                            calls: Array(toolRequests.dropFirst(callIndex + 1))
+                        )
+                        break
+                    }
                 }
                 orderedOutcomes = serial
             }
 
             var failRunAfterTimeout = false
-            toolDispatchLoop: for (callIndex, entry) in orderedOutcomes.enumerated() {
+            // A parallel group whose calls parked writes its other results first, so they are durable while the
+            // parked calls wait (and never run again after a restart). The parked calls then wait together.
+            let parkedIndexes = orderedOutcomes.indices.filter {
+                if case .parked = orderedOutcomes[$0].outcome { return true }
+                return false
+            }
+            let parkedSet = Set(parkedIndexes)
+            let appendOrder = orderedOutcomes.indices.filter { !parkedSet.contains($0) } + parkedIndexes
+            var settledParks: [Int: ToolDispatchWatchResult] = [:]
+            var answeredCallIDs = Set<String>()
+            toolDispatchLoop: for callIndex in appendOrder {
+                var entry = orderedOutcomes[callIndex]
+                if parkedSet.contains(callIndex) {
+                    if settledParks.isEmpty {
+                        settledParks = await settlingParkedGroup(
+                            parkedIndexes.map { ($0, orderedOutcomes[$0].call, orderedOutcomes[$0].outcome, orderedOutcomes[$0].elapsedMs) },
+                            conversationID: conversationID,
+                            runID: runID,
+                            orchestrator: orchestrator,
+                            snapshot: snapshot,
+                            configuration: configuration,
+                            iteration: iteration,
+                            modelID: handle.modelID,
+                            runtimePolicy: dispatchRuntimePolicy,
+                            lifecycleEmitter: lifecycleEmitter,
+                            contract: contract
+                        )
+                    }
+                    if let settled = settledParks[callIndex] {
+                        entry = (entry.call, settled.outcome, settled.timedOut, settled.elapsedMs)
+                    }
+                }
                 let call = entry.call
                 let outcome = entry.outcome
                 switch outcome {
@@ -545,14 +700,23 @@ struct TurnLoop {
                         lifecycleEmitter: lifecycleEmitter
                     )
                     try await appendApprovalPendingToolResults(
-                        for: assistant.toolCalls,
-                        startingAt: callIndex,
+                        for: assistant.toolCalls.filter { $0.id.map { !answeredCallIDs.contains($0) } ?? true },
+                        startingAt: 0,
                         conversationID: conversationID,
                         runID: runID
                     )
                     break toolDispatchLoop
-                case .completed(let message), .pendingHandle(let message), .denied(let message):
-                    try await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+                case .parked:
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                    if let id = call.id { answeredCallIDs.insert(id) }
+                case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
+                    guard let (message, metadata) = outcome.result else { continue }
+                    try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
+                    if let id = call.id { answeredCallIDs.insert(id) }
                     await emitToolTerminalLifecycle(
                         call: call,
                         message: message,
@@ -575,10 +739,41 @@ struct TurnLoop {
                 }
             }
 
-            if failRunAfterTimeout {
+            if runFailure == nil {
+                runFailure = await ports.tools.takeRunFailure(conversationID: conversationID, runID: runID)
+            }
+            if let skippedForSteer, !failRunAfterTimeout, !sawDispatchApprovalRequired, runFailure == nil {
+                // In call order, after the results of the calls that ran. Never started, so no `tool.callStarted`.
+                for call in skippedForSteer.calls {
+                    let message = AgentLoopToolDispatch.toolResultMessage(
+                        toolCallId: call.id,
+                        content: Self.skippedForSteerText
+                    )
+                    try await ports.conversation.append(
+                        message,
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .skippedForSteer(inputId: skippedForSteer.inputID)
+                    )
+                    await lifecycleEmitter.emit(
+                        .toolCallCompleted(
+                            iteration: iteration,
+                            modelID: handle.modelID,
+                            toolName: call.name,
+                            toolCallID: call.id,
+                            outcome: TranscriptToolResultOutcome.skipped.rawValue,
+                            inputID: skippedForSteer.inputID
+                        ),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                }
+            }
+
+            if failRunAfterTimeout || runFailure != nil {
                 let terminal = ConversationRunTerminalReason(
                     category: .failure,
-                    detail: "tool_call_timeout"
+                    detail: runFailure ?? "tool_call_timeout"
                 )
                 await lifecycleEmitter.emit(
                     .loopIterationCompleted(iteration: iteration, modelID: handle.modelID),
@@ -650,6 +845,24 @@ struct TurnLoop {
                 conversationID: conversationID,
                 runID: runID
             )
+
+            // Before the natural stop: a pending steer overrides it, but only while the loop can still call the
+            // model. Otherwise admission closes atomically so no steer is accepted into a run that is ending.
+            if let terminal = decision.terminalReason,
+               terminal.category == ConversationRunTerminalCategory.naturalStop,
+               assistant.toolCalls.isEmpty,
+               iteration < maxIterations,
+               let runID, let steering = ports.steering,
+               try await steering.deliverPendingSteers(conversationID: conversationID, runID: runID, closeIfEmpty: true) > 0 {
+                hasTranscriptDeltaAcrossRun = true
+                iterState = .neutral
+                toolChoice = .auto
+                temperatureOverride = nil
+                ephemeralTail = []
+                retriedCompactionThisIteration = false
+                continuationsUsed += 1
+                continue
+            }
 
             if let terminal = decision.terminalReason {
                 if terminal.category == ConversationRunTerminalCategory.externalCancellation {
@@ -852,6 +1065,214 @@ struct TurnLoop {
         return published
     }
 
+    /// A run woken from a park first settles the batch it parked in. Calls before the parked one ran in an earlier
+    /// process whose results were lost with it, so they get `interrupted` results and never run again. The parked
+    /// call runs again (and finds its wake), then the calls after it, in order, with the usual steering check before
+    /// each. Batches with a parked call are dispatched serially, so each later call is its own group.
+    private func settleParkedBatch(
+        conversationID: UUID,
+        runID: UUID?,
+        configuration: AgentRuntimeTurnConfiguration,
+        orchestrator: SwiftAgentKitOrchestrator,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    ) async throws -> ConversationRunTerminalReason? {
+        guard let conv = await ports.conversation.conversation(id: conversationID),
+              let index = conv.messages.lastIndex(where: { $0.role == .assistant })
+        else { return nil }
+        let assistant = conv.messages[index]
+        let answered = Set(conv.messages[(index + 1)...].filter { $0.role == .tool }.compactMap(\.toolCallId))
+        let unsettled = assistant.toolCalls.filter { call in call.id.map { !answered.contains($0) } ?? false }
+        guard !unsettled.isEmpty else { return nil }
+
+        var snapshot = await ports.tools.effectiveTools(
+            conversationID: conversationID,
+            runID: runID,
+            configuration: configuration,
+            orchestrator: orchestrator
+        )
+        if let allowlist = configuration.turnToolAllowlist {
+            snapshot = snapshot.restricted(to: allowlist)
+        }
+        let runtimePolicy = await resolveRuntimePolicy(for: conv)
+        let contract = snapshot.dispatchContract
+        let modelID = conv.model.id
+        let parkedIDs = Set(configuration.resumedParkToolCallIDs)
+        let firstParked = unsettled.firstIndex { $0.id.map(parkedIDs.contains) ?? false } ?? 0
+        for lost in unsettled.prefix(firstParked) {
+            try await ports.conversation.append(
+                AgentLoopToolDispatch.toolResultMessage(
+                    toolCallId: lost.id,
+                    content: AgentRuntimeSessionService.interruptedToolResultText
+                ),
+                conversationID: conversationID,
+                runID: runID,
+                metadata: .interrupted
+            )
+        }
+        // Calls of the parked call's group that parked too: they wait on their stored parks rather than run again,
+        // and a steer never skips them.
+        let storedParks = await ports.tools.storedParkToolCallIDs(conversationID: conversationID, runID: runID)
+        var skippingForSteer: UUID?? = nil
+        for offset in firstParked..<unsettled.count {
+            let toolCall = unsettled[offset]
+            let call = ToolCallRequest(id: toolCall.id, name: toolCall.name, arguments: toolCall.arguments)
+            let hasStoredPark = toolCall.id.map(storedParks.contains) ?? false
+            if offset > firstParked, !hasStoredPark {
+                if skippingForSteer == nil, let runID, let steering = ports.steering,
+                   await steering.hasPendingSteer(conversationID: conversationID, runID: runID) {
+                    skippingForSteer = .some(await steering.pinPendingSteers(conversationID: conversationID, runID: runID))
+                }
+                if case .some(let inputID) = skippingForSteer {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: Self.skippedForSteerText),
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .skippedForSteer(inputId: inputID)
+                    )
+                    await lifecycleEmitter.emit(
+                        .toolCallCompleted(
+                            iteration: 0,
+                            modelID: modelID,
+                            toolName: call.name,
+                            toolCallID: call.id,
+                            outcome: TranscriptToolResultOutcome.skipped.rawValue,
+                            inputID: inputID
+                        ),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                    continue
+                }
+            }
+            let dispatch = {
+                await self.dispatchOneToolWithWatchdog(
+                    call: call,
+                    conversationID: conversationID,
+                    runID: runID,
+                    orchestrator: orchestrator,
+                    snapshot: snapshot,
+                    configuration: configuration,
+                    iteration: 0,
+                    modelID: modelID,
+                    runtimePolicy: runtimePolicy,
+                    lifecycleEmitter: lifecycleEmitter,
+                    contract: contract
+                )
+            }
+            var waited = await ports.tools.takeResumedWake(conversationID: conversationID, runID: runID, toolCallID: call.id)
+            if waited == nil, hasStoredPark {
+                waited = await ports.tools.waitForStoredPark(call: call, conversationID: conversationID, runID: runID)
+            }
+            let first: ToolDispatchWatchResult
+            switch waited {
+            case .settled(let message)?:
+                first = ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: 0)
+            case .abandoned(let message, let metadata)?:
+                first = ToolDispatchWatchResult(outcome: .abandoned(message, metadata), timedOut: false, elapsedMs: 0)
+            case .rerun(let wake)?:
+                first = await ToolParkWake.$current.withValue(wake) { await dispatch() }
+            case nil:
+                first = await dispatch()
+            }
+            let result = await settlingParks(
+                first,
+                call: call,
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: snapshot,
+                configuration: configuration,
+                iteration: 0,
+                modelID: modelID,
+                runtimePolicy: runtimePolicy,
+                lifecycleEmitter: lifecycleEmitter,
+                contract: contract
+            )
+            switch result.outcome {
+            case .parked:
+                try await ports.conversation.append(
+                    AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText),
+                    conversationID: conversationID,
+                    runID: runID
+                )
+            case .approvalRequired:
+                await ports.tools.handleDispatchApprovalRequired(
+                    call: call,
+                    snapshot: snapshot,
+                    conversationID: conversationID,
+                    runID: runID,
+                    iteration: 0,
+                    modelID: modelID,
+                    lifecycleEmitter: lifecycleEmitter
+                )
+                try await appendApprovalPendingToolResults(
+                    for: Array(unsettled),
+                    startingAt: offset,
+                    conversationID: conversationID,
+                    runID: runID
+                )
+                return ModeRuntimePolicyEvaluator.stopOnApprovalTerminalReason(
+                    runtime: await resolveRuntimePolicy(for: conv),
+                    hasApprovalRequiredTools: true
+                )
+            case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
+                guard let (message, metadata) = result.outcome.result else { continue }
+                try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
+                await emitToolTerminalLifecycle(
+                    call: call,
+                    message: message,
+                    outcome: result.outcome,
+                    timedOut: result.timedOut,
+                    elapsedMs: result.elapsedMs,
+                    iteration: 0,
+                    modelID: modelID,
+                    conversationID: conversationID,
+                    runID: runID,
+                    lifecycleEmitter: lifecycleEmitter
+                )
+            }
+            if let failure = await ports.tools.takeRunFailure(conversationID: conversationID, runID: runID) {
+                for skipped in unsettled.dropFirst(offset + 1) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(
+                            toolCallId: skipped.id,
+                            content: AgentRuntimeSessionService.notRunAfterRunFailureText
+                        ),
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .cancelled(reason: failure)
+                    )
+                }
+                return ConversationRunTerminalReason(category: .failure, detail: failure)
+            }
+            if result.timedOut, contract.onToolTimeout == .failRun {
+                for skipped in unsettled.dropFirst(offset + 1) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(
+                            toolCallId: skipped.id,
+                            content: AgentRuntimeSessionService.notRunAfterRunFailureText
+                        ),
+                        conversationID: conversationID,
+                        runID: runID,
+                        metadata: .cancelled(reason: "tool_call_timeout")
+                    )
+                }
+                return ConversationRunTerminalReason(category: .failure, detail: "tool_call_timeout")
+            }
+            if let id = call.id, await ports.tools.batchHalted(afterToolCallID: id) {
+                for skipped in unsettled.dropFirst(offset + 1) {
+                    try await ports.conversation.append(
+                        AgentLoopToolDispatch.toolResultMessage(toolCallId: skipped.id, content: ComputerUseNativeToolset.haltText),
+                        conversationID: conversationID,
+                        runID: runID
+                    )
+                }
+                return nil
+            }
+        }
+        return nil
+    }
+
     private func appendApprovalPendingToolResults(
         for toolCalls: [ToolCall],
         startingAt startIndex: Int,
@@ -1040,8 +1461,15 @@ struct TurnLoop {
             lifecycleEmitter: lifecycleEmitter
         )
         switch outcome {
-        case .completed(let message), .pendingHandle(let message), .denied(let message):
-            try? await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+        case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
+            guard let (message, metadata) = outcome.result else { break }
+            try? await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
+        case .parked:
+            try? await ports.conversation.append(
+                AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: AgentLoopToolDispatch.parkUnsupportedText),
+                conversationID: conversationID,
+                runID: runID
+            )
         case .approvalRequired:
             await ports.tools.handleDispatchApprovalRequired(
                 call: ToolCallRequest(id: toolCallID, name: thinkName, arguments: arguments),
@@ -1079,6 +1507,92 @@ struct TurnLoop {
             toolCalls: []
         )
         return [message]
+    }
+
+    /// Waits out a call's park and runs it again, as often as it parks, until it settles. Runs between groups, so
+    /// later calls wait, and outside the watchdog, since waiting is not hanging.
+    private func settlingParks(
+        _ dispatched: ToolDispatchWatchResult,
+        call: ToolCallRequest,
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        snapshot: RuntimeToolTurnPolicySnapshot,
+        configuration: AgentRuntimeTurnConfiguration,
+        iteration: Int,
+        modelID: UUID,
+        runtimePolicy: ModeProfileRuntimeSlice,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter,
+        contract: AgentRuntimeToolDispatchContract
+    ) async -> ToolDispatchWatchResult {
+        var result = dispatched
+        while case .parked(let park) = result.outcome {
+            switch await ports.tools.parkAndWait(call: call, park: park, conversationID: conversationID, runID: runID) {
+            case .settled(let message):
+                return ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: result.elapsedMs)
+            case .abandoned(let message, let metadata):
+                return ToolDispatchWatchResult(outcome: .abandoned(message, metadata), timedOut: false, elapsedMs: result.elapsedMs)
+            case .rerun(let wake):
+                result = await ToolParkWake.$current.withValue(wake) {
+                    await dispatchOneToolWithWatchdog(
+                        call: call,
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        iteration: iteration,
+                        modelID: modelID,
+                        runtimePolicy: runtimePolicy,
+                        lifecycleEmitter: lifecycleEmitter,
+                        contract: contract
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    /// Settles a parallel group's parked calls together: every park is stored before any of them waits.
+    private func settlingParkedGroup(
+        _ parked: [(index: Int, call: ToolCallRequest, outcome: ToolDispatchOutcome, elapsedMs: Int)],
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        snapshot: RuntimeToolTurnPolicySnapshot,
+        configuration: AgentRuntimeTurnConfiguration,
+        iteration: Int,
+        modelID: UUID,
+        runtimePolicy: ModeProfileRuntimeSlice,
+        lifecycleEmitter: AgentRuntimeLifecycleEmitter,
+        contract: AgentRuntimeToolDispatchContract
+    ) async -> [Int: ToolDispatchWatchResult] {
+        await withTaskGroup(of: (Int, ToolDispatchWatchResult).self) { group in
+            for entry in parked {
+                group.addTask {
+                    let settled = await self.settlingParks(
+                        ToolDispatchWatchResult(outcome: entry.outcome, timedOut: false, elapsedMs: entry.elapsedMs),
+                        call: entry.call,
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        iteration: iteration,
+                        modelID: modelID,
+                        runtimePolicy: runtimePolicy,
+                        lifecycleEmitter: lifecycleEmitter,
+                        contract: contract
+                    )
+                    return (entry.index, settled)
+                }
+            }
+            var settled: [Int: ToolDispatchWatchResult] = [:]
+            for await (index, result) in group {
+                settled[index] = result
+            }
+            return settled
+        }
     }
 
     private struct ToolDispatchWatchResult: Sendable {
@@ -1288,7 +1802,8 @@ struct TurnLoop {
                 modelID: modelID,
                 toolName: call.name,
                 toolCallID: call.id,
-                resultTruncated: resultTruncated ? true : nil
+                resultTruncated: resultTruncated ? true : nil,
+                outcome: outcome.result?.metadata?.outcome?.rawValue
             ),
             conversationID: conversationID,
             runID: runID
@@ -1311,7 +1826,11 @@ struct TurnLoop {
         if let reconnect = ports.reconnectMCPClient {
             ok = await reconnect(serverName)
         } else if let mcpManager = await orchestrator.mcpManager {
-            ok = await mcpManager.reconnectClient(named: serverName)
+            var servers: [String] = []
+            for client in await mcpManager.clients { servers.append(await client.name) }
+            ok = await mcpManager.reconnectClient(
+                named: MCPToolNaming.server(namedInTools: serverName, among: servers) ?? serverName
+            )
         } else {
             ports.logger?.warning(
                 "[TurnLoop] mcpReconnectOnToolTimeout=true but no MCPManager is bound; server=\(serverName)"

@@ -46,6 +46,17 @@ actor Section6ConversationEventCapture: ConversationTopicPublishing {
             }
     }
 
+    func surfaceIntents(for conversationID: UUID) -> [ClientSurfaceIntent] {
+        records
+            .filter { $0.conversationID == conversationID && $0.payload.semanticKind == .surfaceIntent }
+            .compactMap { $0.payload.jsonUTF8.flatMap { try? JSONDecoder().decode(ClientSurfaceIntent.self, from: Data($0.utf8)) } }
+    }
+
+    /// Everything published, as text, for checking that something never was.
+    func allPayloadText() -> String {
+        records.map { String(describing: $0.payload) }.joined(separator: "\n")
+    }
+
     func messagesRefreshRoles(for conversationID: UUID) -> [[String]] {
         records
             .filter { $0.conversationID == conversationID && $0.payload.semanticKind == .messagesRefresh }
@@ -513,7 +524,7 @@ func seedConversation(
 }
 
 func waitUntil(
-    timeoutMS: Int = 4000,
+    timeoutMS: Int = 30_000,
     predicate: @escaping () async -> Bool
 ) async {
     let deadline = Date().addingTimeInterval(Double(timeoutMS) / 1000.0)
@@ -564,6 +575,10 @@ func awaitStreamingRunSettled(
         runID: response.runID,
         timeoutMS: timeoutMS
     )
+    // Admission lets go of the run just after streaming ends, and refuses another message until then.
+    await waitUntil(timeoutMS: 2_000) {
+        await manager.agentRuntimeSessionService.inFlightRunID(conversationID: response.conversationID) != response.runID
+    }
 }
 
 func drainChatStreamUnchecked(

@@ -67,6 +67,8 @@ Persist to one JSON file per project. The load-bearing detail is how next-fire s
 
 This scheme is exactly right. A never-fired pinned cron like `30 14 27 2 *` anchors from `createdAt`, so its next-from-now correctly lands next year rather than firing immediately on first load. A previously-fired recurring job reconstructs the same in-memory `nextFireAt` the prior process held, so a restart is a no-op rather than an extra fire. Without this anchor, every process restart either double-fires recently-fired jobs or skips jobs whose window opened during downtime — both are silent correctness bugs.
 
+**A fire's run interrupted by a restart belongs to the scheduler, not to an operator.** The Conversation Manager's restart recovery closes a trigger-opened run with recovery action `trigger-policy` and does not continue it ([runs § Which interrupted runs are continued](../../core/conversation-manager/runs.md#which-interrupted-runs-are-continued)). The scheduler then applies its own policy, which is the catch-up rule above: re-fire the occurrence if it is still inside its window, otherwise wait for the next tick. Either way the work runs under the trigger's own authority, never as an operator's resume or under the operator's tool access. The re-fire uses the same request id, `(triggerId, scheduledFireTime)`, so a fire that did get through before the crash isn't admitted twice. A trigger whose fires keep crashing the process falls under the [consecutive-failure breaker](./cost-ceilings.md), alongside the Manager's crash-loop limit.
+
 ### The scheduler lock: one firer per tick
 
 When two REPL sessions (or a daemon and a REPL) share the task file, only one may fire each tick — otherwise every job fires N times. Use a **PID-based lock with a takeover probe**:
@@ -112,11 +114,20 @@ Three delivery modes:
 
 ### Pre-flight prompt validation at create time
 
-The `user-deferred` trust level earns its "treat as user-authored at fire time" handling by paying for validation at the *registration* boundary. A `_scan_cron_prompt` check runs on every cron prompt at create time and refuses jobs matching injection or exfiltration patterns. This is the scheduler's hook into the provenance machinery; the mechanics live in [input-provenance.md § Pre-flight scanning](./input-provenance.md), but the *call site* is the scheduler's create path. Critically, the **self-registration path runs the same scanner** — there's no privileged JSON-write that skips it (see anti-patterns, and [self-modification.md](./self-modification.md) for the general contract on agent-registered triggers).
+The `user-deferred` trust level earns its "treat as user-authored at fire time" handling by paying for validation at the *registration* boundary. A prompt scan runs on every scheduled prompt at create time and refuses jobs matching injection or exfiltration patterns. This is the scheduler's hook into the provenance machinery; the mechanics live in [input-provenance.md § Pre-flight scanning](./input-provenance.md), but the *call site* is the scheduler's create path. Critically, the **self-registration path runs the same scanner** — there's no privileged JSON-write that skips it (see anti-patterns, and [self-modification.md](./self-modification.md) for the general contract on agent-registered triggers).
+
+### Approvals on unattended runs
+
+A scheduled `agentTurn` runs with nobody watching, so any call that needs approval would otherwise either fail every occurrence or push the operator toward turning approvals off for the job. Two pieces fix that, both on [automated-approvals](../../core/tool-system/automated-approvals.md#standing-grants-approve-recurring-work-once):
+
+- **Route the job's approvals to the owner's approval surfaces**, one pending card per job, with the run parked on it. With no approval surface connected, the call is denied at once and the run's error names the fix.
+- **Let *allow always* mint a standing grant** for that job and that exact operation, so later occurrences run it without a prompt, and every such run carries a provenance note naming the grant.
+
+That requires one field the schema above doesn't show: a **definition generation**, a counter bumped on every substantive edit (prompt or payload, tool restrictions, delegate or model pin, working directory, routing) and *not* on pause, resume, `lastFiredAt` or a rename. A grant records the generation it was minted under and stops matching when the generation moves. It is a counter rather than a content hash so that an edit later reverted does not revive the old grant. Deleting the job invalidates its grants without anyone opening the grants ledger.
 
 ### On-demand "fire now"
 
-Expose a way to invoke a registered job immediately by name (a `RemoteTriggerTool` pattern). It serves two needs: testing a job without waiting for its schedule, and the "I scheduled this for tomorrow but want it now" case. A manual fire runs through the *same* validation and delivery path as a scheduled fire — it's a convenience, not a bypass.
+Expose a way to invoke a registered job immediately by name. It serves two needs: testing a job without waiting for its schedule, and the "I scheduled this for tomorrow but want it now" case. A manual fire runs through the *same* validation and delivery path as a scheduled fire — it's a convenience, not a bypass.
 
 ---
 
@@ -139,7 +150,7 @@ Using a battle-tested library for cron math and integrating scheduling into a `w
 ## Anti-patterns
 
 - **Letting the agent set `permanent` on its own job.** `permanent` is the on-disk marker of `system` trust and the age-out exemption. If the user-facing tool (or the agent) can set it, the trust enum collapses and a runaway job can never be aged out. The `permanent` flag must be settable *only* by the harness installer writing directly to the file; the user-facing create tool can't set it. Enforce the same.
-- **Self-registration that bypasses the create-time scanner.** If the agent can write `scheduled_tasks.json` directly (rather than through the validated tool), a malicious cron prompt injected via some upstream content can install itself without ever hitting `_scan_cron_prompt`. Every registration path — user tool, agent tool, skill — goes through the same validation. The only privileged writer is the installer, and it only writes `system` rows.
+- **Self-registration that bypasses the create-time scanner.** If the agent can write `scheduled_tasks.json` directly (rather than through the validated tool), a malicious cron prompt injected via some upstream content can install itself without ever hitting the create-time prompt scan. Every registration path — user tool, agent tool, skill — goes through the same validation. The only privileged writer is the installer, and it only writes `system` rows.
 - **Anchoring next-fire from `now()` instead of `lastFiredAt ?? createdAt`.** Anchoring from wall-clock-now on load means a restart either double-fires recently-fired jobs or skips jobs whose window opened during downtime. The anchor must be the persisted history, not the current instant.
 - **Replaying every missed recurring fire on startup.** A 5-minute job down for a day must not fire 288 times to "catch up." Recurring jobs fire once at the next natural occurrence; only one-shots fire late.
 - **No jitter on shared-resource jobs.** `*/5` jobs all firing at `:00` is a self-inflicted thundering herd. Jitter is not optional once more than a handful of jobs touch the same API.

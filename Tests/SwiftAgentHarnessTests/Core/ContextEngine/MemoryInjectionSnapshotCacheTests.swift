@@ -35,7 +35,7 @@ struct MemoryInjectionSnapshotCacheTests {
       messages: [],
       systemPrompt: "s"
     )
-    conv.harnessPersistenceCwd = root.path
+    conv.workspace = .gateway(root: root.path)
     let context = try service.makeSessionContext(conversationID: conv.id, cwd: root.path)
     _ = try await service.bootstrapSession(context: context)
     try """

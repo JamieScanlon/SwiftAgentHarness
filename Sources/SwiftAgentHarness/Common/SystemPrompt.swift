@@ -56,10 +56,10 @@ public struct SystemPrompt: Sendable {
         var resolvedIncludeAgentSkills = true
         var resolvedStrictAgentHarnessPrompts = true
 
+        if let includeCurrentDateTime {
+            resolvedIncludeCurrentDateTime = includeCurrentDateTime
+        }
         if skipConfigLoad {
-            if let includeCurrentDateTime {
-                resolvedIncludeCurrentDateTime = includeCurrentDateTime
-            }
             if let includeAgentSkills {
                 resolvedIncludeAgentSkills = includeAgentSkills
             }
@@ -171,6 +171,11 @@ public struct SystemPrompt: Sendable {
             assemblyKind: assemblyKind,
             strictAgentHarnessPrompts: strictAgentHarnessPrompts
         )
+        if let directory = assemblyContext.deferredToolDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !directory.isEmpty {
+            let capabilities = sections[.capabilities]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            sections[.capabilities] = capabilities.isEmpty ? directory : capabilities + "\n\n" + directory
+        }
         Self.applySectionProvenanceTags(
             sections: &sections,
             resolved: resolved,
@@ -211,7 +216,8 @@ public struct SystemPrompt: Sendable {
             text: text,
             sectionProvenance: provenanceMap,
             skillSnapshot: skillSnapshot,
-            frozenSkillsIndexXML: capturedFrozenIndexXML
+            frozenSkillsIndexXML: capturedFrozenIndexXML,
+            sections: sections
         )
     }
 
@@ -493,7 +499,9 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
                 strictAgentHarnessPrompts: strictAgentHarnessPrompts
             ),
             .memory: "",
-            .toolGuidance: toolGuidanceSectionTemplate(workspaceRoot: assemblyContext.workspaceRoot),
+            .toolGuidance: toolGuidanceSectionTemplate(
+                workspaceRoot: assemblyContext.workspaceRoot, deviceID: assemblyContext.workspaceDeviceID
+            ),
             .skills: skillsSectionTemplate(
                 skillsFolderPath: skillsFolderPath,
                 availableSkills: availableSkills
@@ -513,7 +521,7 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
         return sections
     }
 
-    private static func toolGuidanceSectionTemplate(workspaceRoot: String? = nil) -> String {
+    private static func toolGuidanceSectionTemplate(workspaceRoot: String? = nil, deviceID: String? = nil) -> String {
         var filesystemGuidance = """
 
 ## Filesystem paths (read_file, write_file, edit_file, glob, grep)
@@ -524,6 +532,9 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
 """
         if let workspaceRoot = workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !workspaceRoot.isEmpty {
             filesystemGuidance += "\n- Workspace root: `\(workspaceRoot)`\n"
+            if let deviceID {
+                filesystemGuidance += "- The workspace is on another of the user's devices (`\(deviceID)`). File and shell tools run there. When that device is offline they return `host_unavailable`: nothing ran, and no other machine has the files.\n"
+            }
         }
         return """
 ---
@@ -561,6 +572,7 @@ Some user messages start with [trigger] followed by optional key-value pairs on 
 ## Approvals
 Some tools and commands require human approval before they run. The harness presents these approvals through native UI (buttons / cards) on whatever surface the user is on, and resolves them itself. Do not narrate the approval flow or invent your own confirmation protocol: never write things like "type yes to continue", "reply APPROVE", or "let me know if I should proceed". Just make the tool call; if approval is required the harness will prompt the user and either resume or report the denial back to you.
 
+\(ApprovalReviewerText.systemPromptContract)
 """
     }
 

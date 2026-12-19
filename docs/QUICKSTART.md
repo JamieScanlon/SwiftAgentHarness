@@ -1,5 +1,9 @@
 # Quickstart
 
+**Date Created:** 2026-07-06
+**Date Updated:** 2026-12-18
+**Classification:** Permanent
+
 Embed SwiftAgentHarness in a Swift app, stand up the gateway, and run a first conversation. For what each piece is, see [OVERVIEW.md](./OVERVIEW.md); for adding the package to your project, see the [README](../README.md#installation).
 
 ## 1. Add the dependencies
@@ -102,27 +106,41 @@ let runtimeGraph = SplitGatewayServiceFactory.makeRuntimeGraph(
 
 let api = APILayer(port: 8080)
 await api.setChatGatewayServices(SplitGatewayServiceFactory.makeGatewayServices(runtimeGraph: runtimeGraph))
-await api.setModelManager(ModelManager(authProfileStore: AuthProfileStore.production()))
+let modelManager = ModelManager(authProfileStore: AuthProfileStore.production())
+await session.offerDeviceModels(in: modelManager) // models on your enrolled devices, while they are connected
+await api.setModelManager(modelManager)
 await api.setStartupService(services.conversationStartupService)
+let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".swiftAgentHarness/local-token")
+await api.setListener(bindHost: "127.0.0.1", localCallerAccess: .tokenFile(tokenFile)) // this machine only, with a token
 try await api.start()
 ```
+
+Every caller from outside the process needs a credential: a signed-in device, an account token, or, on a server that only this machine can reach, the token in `tokenFile`. The server writes a new one at each start, readable only by you. Leave out `setListener(...)` to listen on every address; then only devices and accounts can come in.
+
+The first time, the server prints a one-time code on standard error. A device app enrolls with it from this machine (`POST /api/devices/enroll`); every later device pairs from one you already trust. If you lose them all, call `session.devices.reopenEnrollment()` on this machine and start the server again in the same process, or enroll a device directly with `session.devices.enroll(...)`.
+
+A client that can't send a credential yet can be let in with `localCallerAccess: .unauthenticated`. Any program on the machine can then act as you, so use it only while you move that client over. It needs a loopback `bindHost`, and each use is logged.
 
 ## 5. Talk to it
 
 The wire contract is specified in [`openapi/openapi.yaml`](../openapi/openapi.yaml) (REST control plane) and [`openapi/asyncapi.yaml`](../openapi/asyncapi.yaml) (WebSocket data plane).
 
 ```bash
+auth="Authorization: Bearer $(cat ~/.swiftAgentHarness/local-token)"
+
 # Health + available models
-curl http://localhost:8080/status
-curl http://localhost:8080/models
+curl -H "$auth" http://localhost:8080/api/status
+curl -H "$auth" http://localhost:8080/api/models
 
 # Create a conversation (modelRef accepts a UUID or slug from /models)
-curl -X POST http://localhost:8080/conversations \
+curl -X POST http://localhost:8080/api/conversations \
+  -H "$auth" \
   -H 'Content-Type: application/json' \
   -d '{"modelRef": "<model-id-or-slug>", "userSystemPrompt": "You are a helpful assistant."}'
 
 # Send a message (starts a run; stream events over the WebSocket data plane)
-curl -X POST http://localhost:8080/conversations/<id>/messages \
+curl -X POST http://localhost:8080/api/conversations/<id>/messages \
+  -H "$auth" \
   -H 'Content-Type: application/json' \
   -d '{"message": "Hello!", "imageNames": []}'
 ```
@@ -139,6 +157,8 @@ await session.shutdown()
 ## Next steps
 
 - **Tools and approvals** — tool policy is loaded from config (`ToolPolicyConfiguration`); exec approvals surface over `/exec-approvals` and `/approvals` routes.
-- **MCP / A2A / ACP** — attach managers from SwiftAgentKit via `api.setMCPManager(...)` / `session.setA2AManager(...)` / `setACPManager(...)`.
+- **MCP** — connect the servers of an MCP configuration file and attach them: `let servers = MCPServerConnections()`, `try await servers.connect(configFileURL: url)`, `await api.setMCPServerConnections(servers)`. Tools are named `mcp__<server>__<tool>`; permission rules and mode tool lists use those names. A server whose connection is lost is connected again when one of its tools is called, which restarts a local server that has exited. A host that makes its own `MCPManager` passes it to `api.setMCPManager(...)`; its servers can ask people for input only if the host declares that on its clients before connecting them.
+- **A2A / ACP** — attach managers from SwiftAgentKit via `session.setA2AManager(...)` / `setACPManager(...)`.
+- **Your devices** — apps on your other machines sign in with their own key and join as a `DeviceHost`, which runs the tools, folders, agents and models they offer. `DeviceOutbox` keeps what you write offline until the Gateway has it, and `DeviceConversationCache` keeps conversations readable meanwhile. The Gateway tells the device in use when unattended work ends; `session.setDevicePush(...)` gets those notifications when no device is connected, for a push service.
 - **Triggers** — cron, webhook, and channel activation via `TriggersRuntimeWiring`.
 - **Design rationale** — every layer used above maps to a topic page in the [Agent Harness Best-Practice Template](../harness-template/README.md) included in this repo.

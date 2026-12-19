@@ -264,6 +264,23 @@ struct BackgroundSupervisionTests {
         #expect(result == nil)
     }
 
+    @Test("a foreground command killed by someone else ends the wait at once")
+    func killedForegroundCommandEnds() async throws {
+        let registry = BashProcessRegistry()
+        let marker = FileManager.default.temporaryDirectory.appendingPathComponent("sah-killed-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let started = ContinuousClock.now
+        let run = Task {
+            try await registry.runWithForegroundBudget(
+                sessionSlug: "s", argv: ["/bin/bash", "-c", "touch '\(marker.path)'; sleep 60"], env: [:], cwd: nil, budgetSeconds: 60
+            )
+        }
+        await waitUntil { FileManager.default.fileExists(atPath: marker.path) }
+        await registry.killAllForTesting()
+        await #expect(throws: SandboxBackendError.self) { _ = try await run.value }
+        #expect(ContinuousClock.now - started < .seconds(30))
+    }
+
     @Test("slow command auto-backgrounds when budget elapses")
     func slowCommandAutoBackgrounds() async throws {
         let registry = BashProcessRegistry()

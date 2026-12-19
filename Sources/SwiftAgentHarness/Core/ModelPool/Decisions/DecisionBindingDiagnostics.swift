@@ -11,9 +11,9 @@ public struct DecisionBindingValidation: Sendable, Equatable {
         case noTunedVersionServed(tuned: [String], served: [String])
         /// Some candidates (fallbacks, escalation target) have no bands and will answer as untuned.
         case candidatesWithoutBands([String])
-        /// Bands are keyed by a moving alias. Bands follow pinned versions only, so these never match.
+        /// Bands are keyed by a declared alias. Bands follow pinned versions only, so these never match.
         case bandsKeyedByAlias(alias: String, pinnedVersion: String?)
-        /// A candidate is addressed by a moving-alias id instead of a pinned version.
+        /// A candidate is addressed by an id that is, or looks like, a moving alias instead of a pinned version.
         case movingAliasEndpoint(String)
 
         /// Problems that leave a threshold-bearing role unable to act.

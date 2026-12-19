@@ -161,14 +161,18 @@ struct MessageTranscriptPayload: Codable, Sendable, Equatable {
     var responseFormat: String?
     /// v4: structured assistant content blocks (thinking signatures, etc.).
     var contentBlocks: [MessageTranscriptContentBlockWire]?
+    /// How an input entered its run, or why a tool result was synthesized instead of produced by a call.
+    var metadata: TranscriptEntryMetadata?
 
     init(
         from message: Message,
         transcriptRunID: UUID? = nil,
         finishReason: String? = nil,
         contentBlocks: [HarnessContentBlock]? = nil,
-        attachmentIngestRefs: [AttachmentIngestRef]? = nil
+        attachmentIngestRefs: [AttachmentIngestRef]? = nil,
+        metadata: TranscriptEntryMetadata? = nil
     ) {
+        self.metadata = metadata
         v = Self.currentVersion
         id = message.id
         role = message.role.rawValue
@@ -280,7 +284,8 @@ enum MessageTranscriptPayloadCodec {
         return try encodePayloadJSON(
             from: message,
             transcriptRunID: old.transcriptRunID,
-            finishReason: old.finishReason
+            finishReason: old.finishReason,
+            metadata: old.metadata
         )
     }
 
@@ -289,7 +294,8 @@ enum MessageTranscriptPayloadCodec {
         transcriptRunID: UUID? = nil,
         finishReason: String? = nil,
         contentBlocks: [HarnessContentBlock]? = nil,
-        attachmentIngestRefs: [AttachmentIngestRef]? = nil
+        attachmentIngestRefs: [AttachmentIngestRef]? = nil,
+        metadata: TranscriptEntryMetadata? = nil
     ) throws -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
@@ -298,7 +304,8 @@ enum MessageTranscriptPayloadCodec {
             transcriptRunID: transcriptRunID,
             finishReason: finishReason,
             contentBlocks: contentBlocks,
-            attachmentIngestRefs: attachmentIngestRefs
+            attachmentIngestRefs: attachmentIngestRefs,
+            metadata: metadata
         )
         let data = try enc.encode(payload)
         guard let json = String(data: data, encoding: .utf8) else {

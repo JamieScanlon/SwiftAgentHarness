@@ -15,6 +15,7 @@ struct ConvoRequestAPITests {
             metadata: nil,
             interactionMode: "agent",
             modeProfileID: nil,
+            workspace: nil,
             cwd: nil
         )
         let data = try JSONEncoder().encode(request)

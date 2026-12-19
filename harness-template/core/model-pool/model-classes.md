@@ -154,12 +154,14 @@ type PriceVector = PriceComponent[]
 
 interface CostEstimator {
   // per contract: tokens for generate/decide/embed, items×resolution for render, minutes for session…
-  project(entry: ModelEntry, binding: ProviderBinding, request: PoolRequest): { usd: number; basis: string }
+  project(entry: ModelEntry, binding: ProviderBinding, request: PoolRequest): { usd: number | null; basis: string }  // null: unknown
   settle(entry: ModelEntry, binding: ProviderBinding, usage: NormalizedUsage): number
 }
 ```
 
 `NormalizedUsage` grows matching fields: images, seconds, characters, pages, and queries, alongside the token counts. Budget enforcement in the README is unchanged in shape: project at `dispatching`, settle at `done`. It now works for a $0.40-per-second video job and a $0.00004 decision call alike. An entry with no price component for the units a request will consume projects as *unknown*. The budget policy decides whether unknown is allowed. Never treat unknown as zero.
+
+**Unknown cost is its own value.** When a price component the request needs is missing, `project` returns `usd: null`: unknown, not zero and not infinity. A role's `maxUsdPerCall` and every budget then defer to the budget policy's unknown-cost rule, `projectedCostFallback`, which is *allow*, *deny*, or an assumed price the operator states. The operator sets it once, so one missing price doesn't decide differently in each caller. Settlement with a missing price is recorded as unknown, and surfaces show it as such.
 
 ### Roles: the selection surface for internal callers
 
@@ -206,7 +208,7 @@ Well-known roles. A harness need not bind all of them. An unbound role falls bac
 | `background-small` | generate | titles, away summaries, tool-use labels, personality nudges | cheapest `generate` with `tools: false` acceptable, non-mandatory reasoning |
 | `compactor` | generate (or a vendor compaction feature) | Context Engine compaction | `background-small`, then `main` |
 | `recall` | generate | Memory pre-reply recall selector | `background-small` |
-| `gatekeeper` | decide | Tool System classifier-assisted gating | none, so the layer is off |
+| `gatekeeper` | decide | Tool System approval reviewer (allow once / deny with a reason / ask) | none, so the layer is off |
 | `guard` | decide | input/output guardrail battery, tool-output injection probe, computer-use per-action intent check | none: guardrails and the probe are off. Computer use treats an unbound guard as "confirm interact actions on shared targets"; see [computer-use](../../backends/computer-use/README.md#safety-is-layered-not-a-single-gate). |
 | `router` | decide | Pool rank stage, Sub-Agent / skill selection | none, so static policy applies |
 | `skill-filter` | decide | Context Engine skill pre-filter | none |
@@ -233,8 +235,8 @@ Every Pool call follows these six steps, whether it arrives as a role, a query, 
 1. **Resolve** the role binding (or wrap a bare query or id in an anonymous binding).
 2. **Hard-filter.** Keep only candidates that support the contract, carry the interaction pattern the caller needs, cover the input and output media, meet `minGuarantee`, satisfy the feature keys and limits for this request (context size, item count, question types, resolution), pass locality and lifecycle (no `retired`; `deprecated` only if pinned), and stay inside the compatibility group when the role is compat-bound.
 3. **Rank by policy.** Apply the role's explicit preference order. If a `router` role is bound, add a decision-model ranking: a `choice` question over the candidate ids or over named policies, with calibrated probabilities. Fold in projected cost from the price vector and the request, observed p50 latency against the role's latency budget, and **prompt-cache warmth**. Moving a subtask from the session model to a "cheaper" model can cost more when the session model's cache is warm and the subtask shares its prefix.
-4. **Cascade at most one stage.** If the role declares `cascade`, run the cheap candidate first and escalate when its deferral condition matches (low confidence, a probability in an ambiguous band, refusal, or confidence unavailable). Published results on cascades show a two-model cascade reliably helps and a third stage almost never does. Use a deferral signal that is free, meaning the first stage's own calibrated probability. A signal that needs extra generations, such as self-consistency or a judge call, is not free.
-5. **Fall back** only on availability-class errors (transient, rate-limited, credential-exhausted, model-not-found), and only to candidates that passed step 2. For compat-bound roles (`embedder:*`, and any `decide` role with tuned thresholds) the fallback list is restricted to the same `compatGroup`. A threshold-bearing decide role's fallbacks must also have bands in the consuming policy, or their answers are treated as untuned (see [decision-models § Policy](../../backends/providers/decision-models.md#policy-thresholds-bands-escalation)). Quality is never a fallback reason. Quality escalation is the cascade's job.
+4. **Cascade at most one stage.** If the role declares `cascade`, run the cheap candidate first and escalate when its deferral condition matches (low confidence, a probability in an ambiguous band, refusal, or confidence unavailable). Published results on cascades show a two-model cascade reliably helps and a third stage almost never does. Use a deferral signal that is free, meaning the first stage's own calibrated probability. A signal that needs extra generations, such as self-consistency or a judge call, is not free. If stage 2 fails, after its own fallbacks, the call resolves to the consuming policy's `onError`. The stage-1 answer goes into the receipt for audit and is never used as the result, because the deferral condition already judged it not good enough.
+5. **Fall back** only on availability-class errors (transient, rate-limited, credential-exhausted, model-not-found), and only to candidates that passed step 2. For compat-bound roles (`embedder:*`, and any `decide` role with tuned thresholds) the fallback list is restricted to the same `compatGroup`. A threshold-bearing decide role's fallbacks must also have bands in the consuming policy, or their answers are treated as untuned (see [decision-models § Policy](../../backends/providers/decision-models.md#policy-thresholds-bands-escalation)). Quality is never a fallback reason. Quality escalation is the cascade's job. `auth-error` is not a model-fallback trigger on any path, `generate` included. A binding with several credentials rotates to the next one, which is credential rotation inside the binding and the provider's job ([providers](../../backends/providers/README.md)); otherwise the call fails. A compat-bound role whose primary declares no `compatGroup` has no legal fallback.
 6. **Emit a route receipt** with the call's lifecycle events:
 
 ```ts
@@ -285,7 +287,7 @@ session:  queued → minting-secret → connecting → live ⇄ resuming → clo
 - **Jobs survive the caller.** The Pool persists submitted job handles (operation id, polling URL, webhook id) to [persistence](../../backends/persistence/) so a restart resumes polling. Artifacts are fetched into the blob store before `artifactTtlSec` lapses. Signed result URLs that expire in minutes are common, so "fetch on success" is part of the contract, not a caller's afterthought.
 - **Sessions are leases.** A session has a lifetime. The Pool tracks `timeLeft` (from vendor go-away signals), mints ephemeral client secrets when a surface connects directly, and owns resumption. Budget is charged per elapsed unit while live.
 - **Cache.** `decide`, `embed`, and `rerank` against a pinned version are deterministic enough to response-cache by `(modelVersion, request hash)`. This is where the README's opt-in response cache earns its keep. Embedding caches are keyed by `(space, dims, dtype, input hash, role)`.
-- **Lifecycle and aliases.** Resolve moving aliases (`*-latest`, `*-preview`) to a versioned id at dispatch and record both in the receipt. Roles that carry tuned thresholds should pin versions. An alias move is then an explicit config change with a re-tuning step, not a silent behavior change.
+- **Lifecycle and aliases.** Resolve moving aliases (`*-latest`, `*-preview`) to a versioned id at dispatch and record both in the receipt. Prefer a declared `aliasOf`. Name patterns are a fallback for undeclared ids, and `-preview` in particular is sometimes a fixed version. Tuning never depends on the pattern: an answer counts as tuned only when its served version exactly matches a version the policy has bands for. Roles that carry tuned thresholds should pin versions. An alias move is then an explicit config change with a re-tuning step, not a silent behavior change.
 
 ### Embedding spaces are compatibility groups
 
@@ -362,7 +364,7 @@ Let an external gateway's `mode` field and price schema be the registry, and pro
 - [providers/README.md § Capability scope as parallel slots](../../backends/providers/README.md#capability-scope-as-parallel-slots): provider slots register offerings for the contracts defined here.
 - [backends/computer-use](../../backends/computer-use/): the `computer-use` feature, the `computer-use` and `grounder` roles.
 - [conversation-manager/modes.md](../conversation-manager/modes.md): mode profiles carry partial role bindings.
-- [tool-system/permissions.md § Classifier-assisted gating](../tool-system/permissions.md#classifier-assisted-gating-optional-layer): the `gatekeeper` role's consumer.
+- [tool-system/permissions.md § Reviewer-assisted gating](../tool-system/permissions.md#reviewer-assisted-gating-optional-layer) and [automated-approvals](../tool-system/automated-approvals.md#the-reviewer-allow-deny-with-a-reason-or-ask): the `gatekeeper` role's consumer.
 - [surfaces/interface/voice.md](../../surfaces/interface/voice.md): the `transcriber`, `speaker`, and `voice-session` roles.
 - [memory/pre-reply-recall.md](../memory/pre-reply-recall.md): the `recall`, `embedder:<space>`, and `reranker` roles.
 - [observability](../../cross-cutting/observability/): route receipts as the per-call usage and attribution record.

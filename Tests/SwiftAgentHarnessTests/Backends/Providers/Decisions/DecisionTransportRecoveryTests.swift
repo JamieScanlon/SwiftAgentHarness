@@ -159,6 +159,31 @@ struct DecisionKeepWarmAndCostTests {
         #expect(DecisionCostEstimator.settleEmulated(prices: [], usage: usage) == nil)
     }
 
+    @Test("Reasoning tokens settle at their own price, and a missing one makes the cost unknown")
+    func emulatedReasoningSettlement() {
+        let prices: PriceVector = [
+            PriceComponent(unit: .inputToken, usd: 1, per: 1_000),
+            PriceComponent(unit: .outputToken, usd: 4, per: 1_000),
+        ]
+        let usage = DecisionUsage(inputTokens: 100, outputTokens: 10, reasoningTokens: 50)
+        #expect(DecisionCostEstimator.settleEmulated(prices: prices, usage: usage) == nil)
+        let priced = prices + [PriceComponent(unit: .reasoningToken, usd: 2, per: 1_000)]
+        #expect(abs(DecisionCostEstimator.settleEmulated(prices: priced, usage: usage)! - 0.24) < 1e-12)
+    }
+
+    @Test("Reported reasoning tokens are taken out of the completion count they are part of")
+    func emulatedReasoningUsage() {
+        func usage(_ extra: JSON?) -> DecisionUsage {
+            LLMEmulationDecisionCodec.usage(from: LLMResponse.complete(
+                content: "A", metadata: LLMMetadata(promptTokens: 100, completionTokens: 60, totalTokens: 160, modelMetadata: extra)
+            ))
+        }
+        #expect(usage(nil) == DecisionUsage(inputTokens: 100, outputTokens: 60))
+        #expect(usage(.object(["reasoning_tokens": .integer(50)])) == DecisionUsage(inputTokens: 100, outputTokens: 10, reasoningTokens: 50))
+        #expect(usage(.object(["completion_tokens_details": .object(["reasoning_tokens": .integer(60)])]))
+            == DecisionUsage(inputTokens: 100, outputTokens: 0, reasoningTokens: 60))
+    }
+
     @Test("The dispatcher settles an emulated call with output tokens")
     func dispatcherEmulatedCost() async {
         var chat = DecisionFixtures.chatModel("chat-1")

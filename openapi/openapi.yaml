@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.38.0
+  version: 1.48.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -101,6 +101,28 @@ info:
     **v1.37.0:** **`POST /conversations/{id}/revert`** commits HTTP **200** to the wire before the first assistant token (early chunked-body flush, typically a leading `\n` keepalive) so clients that wait on response headers / first byte are not blocked by provider TTFT or model cold-start. The success body remains raw UTF-8 assistant text chunks; leading flush bytes are ignorable whitespace only (not JSON error framing).
 
     **v1.38.0:** Computer use: **`GET /conversations/{id}/computer-use`** lists pending questions and handoffs, live specialist sessions, and each target's live **`locked`** state; **`POST …/computer-use/requests/{requestID}`** answers a question or handoff; **`POST …/computer-use/stop`** and **`…/takeover`** control a running session; run audit, live-view links (observers, connections) and replays with thumbnails live under **`…/computer-use/runs/{lifecycleID}`** and **`…/computer-use/replays`**. **`GET /conversations/{id}/blobs/{blobID}`** serves conversation blobs (including approval-card images). Approval resolution accepts optional **`answeredOffTarget`**. WebSocket (AsyncAPI 1.1.0): **`ConversationStatePayload.pendingApprovals`** lists approvals still waiting, rebroadcast on raise, resolve and withdraw; client-surface intents add **`computerUseRequest`**, **`computerUseRequestCleared`** and **`computerUseActivity`**; approval presentations add **`image`** blocks; route receipts are documented in **`route-receipt-wire.schema.json`**. All additive.
+
+    **v1.39.0:** Input admission, steering and `continue` (harness `runs.md`). **`POST /conversations/{id}/messages`** takes **`kind`** (`message` | `continue`), **`delivery`** (`steer` | `followup` | `reject`), **`runOptions`** and **`inputOrigin`**, and honours an **`Idempotency-Key`** header. It answers **201** when the input opened a run (`disposition: "started"`) and **202** when it was queued (`disposition: "steer"` or `"followup"`, with **`inputId`**, **`targetRunId`** for a steer, and **`position`**). Admission failures use **`InputAdmissionErrorBody`**: **409** `RunInProgress`, `RunNotInFlight`, `InputQueueFull`, `NothingToContinue`, `ConversationNotActive`; **403** `ContinueForbidden`; **422** `IdempotencyKeyReused` and `InputBlocked` (an inbound guardrail refused input that would have queued); **400** `InvalidRequest`. **`GET /conversations/{id}/inputs`** lists the pending queue; **`DELETE /conversations/{id}/inputs/{inputId}`** withdraws a queued or held input. **`POST /conversations/{id}/cancel`** takes **`pending`** (`return` | `keep`) and returns **`returnedInputIds`**. **`ConversationRunInfo`** adds **`openedBy`**, **`continuesRunId`**, **`steeredInputCount`** and **`skippedToolCallCount`**. WebSocket (AsyncAPI 1.2.0): `input.*` lifecycle events, `tool.callCompleted` **`outcome`** / **`inputId`**, and **`ConversationStatePayload.pendingInputs`**. The legacy `run_in_progress` **`ConversationRunConflictBody`** is no longer returned by this route.
+    **v1.40.0:** Restart recovery and parked runs (harness `runs.md`). Request ids: **`requestId`** in the body of **`POST /conversations/{id}/messages`** (and the new run-control routes) is the body spelling of **`Idempotency-Key`**; both sent and different is **400** `RequestIdMismatch`. Ids are stored in the catalog with the effect, so a retry across a restart gets the original answer. **`/messages`** adds **503** `ShuttingDown` (with **`Retry-After`**) while the process drains, and **403** `RequesterNotAuthorized` for a `continue` whose chain opener lost authority. **`ConversationRunInfo`** adds **`continueCause`** (`request` | `restart`), **`crashRestarts`** and **`recovery`** (`ConversationRunRecovery`). New: **`POST /conversations/{id}/runs/{runId}/signals/{key}`** (deliver a signal to a parked call), **`POST /conversations/{id}/pause`** and **`POST /conversations/{id}/resume`**. Parked and paused runs can be cancelled. WebSocket: `run.recovered`, `run.parked` (with a **`park`** summary) and `run.woken` lifecycle events; **`ConversationStatePayload.recovery`** and **`parks`**; `resourceRunStatus` `recovering` and `parked`.
+
+    **v1.41.0:** Questions from MCP servers (elicitation). **`GET /conversations/{id}/elicitations`** lists those waiting for a person; answer one by signalling its **`id`** with **`POST /conversations/{id}/runs/{runId}/signals/{key}`**. The call waits parked, so a question outlives a restart.
+
+    **v1.42.0:** Workspaces name a device as well as a path. Create and patch payloads take **`workspace`** (`{deviceId?, root}`); **`cwd`** still works and names a path on the Gateway. A conversation created without one has none, where it used to get the server's own directory. Changing it during a run answers **409** `workspace_change_run_in_progress`. New: **`GET /projects`** lists projects and where each is checked out, and **`PUT /projects/location`** moves one checkout to another project or a new one.
+
+    **v1.43.0:** Trust uses one vocabulary everywhere: `system`, `user-direct`, `user-deferred`, `known-party`, `unknown-party`. The server sets it from how a request was authenticated; **`inputTrust`** on a message can only lower it, and a sender id in the body no longer counts as the authenticated principal. **`PendingInput.trustClass`** is now the optional **`trust`**.
+
+    **v1.44.0:** Enrolled devices under **`/devices`**: pairing from a trusted device, sign-in with the device's own key, grants, and revocation. A device token (`sahd_…`) goes in the same `Authorization: Bearer` header; one that has lapsed or been revoked answers **401** on every route instead of counting as anonymous. Every request needs a credential, except those that present a pairing code or sign a device in. On a Gateway that listens only on its own machine, `ServerConfig.localCallerAccess` can accept a token from a file (`sahl_…`, same header) that only the OS user running the Gateway can read. **`POST /devices/enroll`** enrolls the first device, from the Gateway's machine, with the code the Gateway shows there. Tools that run on a device are listed with **`source: device`**.
+
+    **v1.45.0:** Approvals say where a call runs, and devices answer them within their grants. `POST /approvals/{id}`
+    takes tool approvals too, by the id on the card, and `tool-approvals` takes `approvalId`. Answers report
+    `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
+    not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` with a `nonce` when `verification` would do).
+
+    **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
+
+    **v1.47.0:** **`POST /conversations/{id}/messages`**: **422** `InputBlocked` now also answers input that would have started a run, and gives `guardrailIds` only to an owner; `RequesterNotAuthorized` carries **`reason`**; **503** `AuthorityUnavailable` for a `continue` whose original sender can't be checked right now; strict mode takes `If-Match: *` only with a request id. A timed pause resumes at `until` whatever `parkPolicy.onPauseExpiry` says; `until` may be at most the longest park allowed ahead; the **202** carries the `until` in force. Pause and resume work while the process starts, and answer **503** until it can read the conversation's records. A signal for a run that has ended is **409** `signal_closed`, and an approval key is **403**. WebSocket: a park's `until` and `deadline` are Unix milliseconds, and `kind` adds `children` and `device`; `tool.callCompleted` `outcome` adds `superseded`, `cancelled` and `interrupted`.
+
+    **v1.48.0:** Approvals are decided by the conversation's owner. Where the host can't tell owners apart, the person at the host and whoever's input opened the run decide. An account that is neither gets **403** `ApprovalNotPermitted` and the approval stays open, unless the operator lists it under `approvals.approvers`, up to the risk named there. `allowOnce` covers one call: an identical call later in the run is asked about again.
 
 servers:
   - url: "{origin}/api"
@@ -889,7 +911,23 @@ paths:
               $ref: "#/components/schemas/ToolApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid conversation id or request body
           content:
@@ -904,6 +942,38 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "501":
           description: Tool approval resolution unsupported in current runtime
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /conversations/{id}/tool-approvals/overrule:
+    post:
+      operationId: overruleReviewerDenial
+      tags: [Conversations]
+      summary: Overrule one approval-reviewer denial
+      description: |
+        A person lets an operation the approval reviewer denied run once. The overrule is recorded as that person's
+        decision, never persists, and resets the conversation's denial streak.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ToolApprovalOverruleRequest"
+      responses:
+        "200":
+          description: The operation may run once
+        "403":
+          description: Strict tenancy and the caller doesn't own the conversation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Unknown conversation, or no reviewer denial of this operation
           content:
             application/json:
               schema:
@@ -1091,6 +1161,8 @@ paths:
         Canonical replacement for legacy websocket `type:stop_agent_build`.
         Caller scopes cancellation to an explicit `runId` in the request body.
         Repeated cancel for the same run is idempotent and returns the same cancelled outcome.
+        A parked or paused run, or one whose restart recovery is deferred, is in flight and can be cancelled; it is
+        closed where it stands, without a runtime.
       parameters:
         - $ref: "#/components/parameters/ConversationId"
         - $ref: "#/components/parameters/IfMatch"
@@ -1123,6 +1195,203 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionFailedBody"
+
+  /conversations/{id}/runs/{runId}/signals/{key}:
+    post:
+      operationId: signalRun
+      tags: [Conversations]
+      summary: Deliver a signal to a parked call
+      description: |
+        Commits `value` for `key` to the run's parked call that waits on it, then wakes the call. The value is durable
+        before the response. Who may signal a key is the park's rule for that key, evaluated when the signal arrives;
+        by default, whoever may cancel the run. On a paused run, the `resume` key resumes it, for whoever may cancel it.
+
+        Results are final: `duplicate` means the key already holds a value (a webhook retry gets the same answer),
+        and **409 SignalClosed** means the call already ended, was cancelled, or passed its deadline, or that the run
+        ended. A retry under the request id that delivered the value is answered `delivered` again while the run is
+        in flight.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - $ref: "#/components/parameters/RunId"
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignalRunRequest"
+      responses:
+        "200":
+          description: Delivered, or the key already holds a value.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignalRunResponse"
+        "400":
+          description: Invalid ids or body, or `Idempotency-Key` and `requestId` differ.
+        "403":
+          description: The caller is not authorized to signal this key, or it is an approval key, which takes decisions through the approval endpoints only.
+        "404":
+          description: Unknown conversation, no such run, or no call that parked on or declared this key (`not_found`).
+        "409":
+          description: "`signal_closed`: the call already ended, was cancelled, or passed its deadline, or the run ended (final)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlConflictBody"
+
+  /conversations/{id}/elicitations:
+    get:
+      operationId: listPendingElicitations
+      tags: [Conversations]
+      summary: Questions from MCP servers that wait for a person
+      description: |
+        Each card names the server that asks and carries its words as untrusted text. Answer it by signalling the
+        card's `id` on its `conversationID` and `runID`, with `{"action": "accept", "content": {...}}`,
+        `{"action": "decline"}` or `{"action": "cancel"}` as the signal's value. Whoever may approve the run's tool
+        calls may answer. The answer goes to the server only: it isn't added to the conversation or its events.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+      responses:
+        "200":
+          description: The waiting questions, oldest first, sub-agents' included.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingElicitationsResponse"
+        "400":
+          description: Invalid conversation id.
+        "404":
+          description: Unknown conversation.
+
+  /conversations/{id}/pause:
+    post:
+      operationId: pauseRun
+      tags: [Conversations]
+      summary: Park the in-flight run at its next steering boundary
+      description: |
+        Asks the run to park itself at its next steering boundary: never mid-stream, never between a `tool_use` and
+        its result, never inside a parallel group. Calls already running finish first. `run.parked` (`park.kind:
+        pause`) arrives on the data plane when it parks. The pause ends on `resume`, or by resuming at `until`. One
+        without `until` ends at the longest park allowed, where `parkPolicy.onPauseExpiry` (default `cancel`) decides
+        what happens. A paused run survives a restart, and a pause of a run that is being recovered carries over to
+        its continuation. A pause the run never reaches a boundary for lapses when the run ends.
+
+        Anyone who may cancel the run may pause it. Pausing a run that is already paused or pause-requested answers
+        **202** again, changes nothing, and carries the `until` in force. A retry under the request id of an accepted pause changes
+        nothing.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PauseRunRequest"
+      responses:
+        "202":
+          description: "The pause was requested (`state: pause-requested`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlResponse"
+        "400":
+          description: Invalid id or body, `until` not in the future or later than the longest park allowed, or `Idempotency-Key` and `requestId` differ.
+        "403":
+          description: The caller may not cancel this run, and so may not pause it.
+        "404":
+          description: Unknown conversation
+        "409":
+          description: "`run_not_in_flight`: no run with that id is in flight. `run_parked`: the run is already parked on something else."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlConflictBody"
+        "412":
+          description: "`If-Match: \"run-<runId>\"` names a run that is not in flight."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPPreconditionFailedBody"
+        "422":
+          description: "`idempotency_key_reused`: the request id was already used for a resume."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlConflictBody"
+        "503":
+          description: The process is draining for a restart, or is starting and can't read this conversation's records yet. Retry with the same request id after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+
+  /conversations/{id}/resume:
+    post:
+      operationId: resumeRun
+      tags: [Conversations]
+      summary: Resume a paused run, or clear a pause it hasn't reached
+      description: |
+        Delivers the paused run's `resume` signal; the run carries on from its boundary, delivering steers that
+        arrived during the pause before its next model call. If the run had not reached its boundary yet, this clears
+        the pause request. The answer comes once `resume` is committed: the wake is then admitted like any wake, so a
+        requester whose authority was revoked meanwhile still ends the run (`wake_refused`).
+
+        Anyone who may cancel the run may resume it. A retry under the request id of an accepted resume is answered
+        **200** again and never resumes a later pause.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResumeRunRequest"
+      responses:
+        "200":
+          description: "Resumed, or the pause request was cleared (`state: running`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlResponse"
+        "400":
+          description: Invalid id or body, or `Idempotency-Key` and `requestId` differ.
+        "403":
+          description: The caller may not cancel this run, and so may not resume it.
+        "404":
+          description: Unknown conversation
+        "409":
+          description: "`run_not_in_flight`: no run with that id is in flight. `run_not_paused`: the run is neither paused nor pause-requested."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlConflictBody"
+        "412":
+          description: "`If-Match: \"run-<runId>\"` names a run that is not in flight."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HTTPPreconditionFailedBody"
+        "422":
+          description: "`idempotency_key_reused`: the request id was already used for a pause."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunControlConflictBody"
+        "503":
+          description: The process is draining for a restart, or is starting and can't read this conversation's records yet. Retry with the same request id after `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
 
   /conversations/{id}/engine-artifacts:
     get:
@@ -1404,9 +1673,37 @@ paths:
       operationId: postConversationMessage
       tags: [Messages]
       summary: Canonical appendInput route
+      description: |
+        Admits one input. With no run in flight a `message` opens a run (**201**, `disposition: "started"`).
+        Mid-run the applied delivery mode decides: `steer` queues it for the live run's next steering boundary,
+        `followup` queues it for a new run after the live one ends, and `reject` refuses with **409 RunInProgress**.
+        Either queued form answers **202**. A `steer` that is not eligible (another principal, lower trust, run
+        options, images the run can't accept, or a run that does not accept steering) gets the conversation's
+        `steerFallback`.
+
+        `kind: "continue"` carries no content. It opens a new run that resumes the latest errored, cancelled, or
+        bounded run, acting with that run chain's original sender's trust; with nothing to resume it releases held
+        inputs; with neither it returns **409 NothingToContinue**. Only the chain's original sender or an owner may
+        continue it, and the original sender's authority is checked again first. `runOptions` may set the model and a
+        fresh `maxIterations`, and can only narrow the tools; without a `maxIterations` the resumed run's applies.
+
+        Inbound guardrails run at admission, so a blocked input is refused with **422 InputBlocked** whether it would
+        have queued or started a run. Nothing is queued or appended.
+
+        Send `If-Match: "run-<runId>"` to assert which run is in flight when steering or queueing against it. In
+        strict mode `If-Match: *`, which asserts nothing, is accepted only together with a request id (**428**
+        otherwise).
+
+        Send a request id (`Idempotency-Key` header or `requestId` body field) so a retry after a lost response or a
+        restart is answered with the original response instead of admitting the input twice. The id is stored in the
+        catalog with the input's effect, so it holds across restarts. `continue` takes one too.
+
+        While the process drains for a restart, every input is refused with **503 ShuttingDown**; retry with the same
+        request id after `Retry-After`.
       parameters:
         - $ref: "#/components/parameters/ConversationId"
         - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: true
         content:
@@ -1416,31 +1713,147 @@ paths:
       responses:
         "201":
           description: |
-            Input append accepted. Returns run/message anchors for data-plane correlation.
+            The input opened a run (`disposition: "started"`). Returns run/message anchors for data-plane
+            correlation. For `continue`, `messageId` is the continued run's opening marker.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/AppendInputResponse"
+        "202":
+          description: 'The input was queued (`disposition: "steer"` or `"followup"`).'
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppendInputResponse"
+        "400":
+          description: |
+            `InvalidRequest`: a `message` without content, a `continue` with content, or an invalid body.
+            `RequestIdMismatch`: the `Idempotency-Key` header and the `requestId` field were both sent and differ.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "403":
+          description: |
+            `ContinueForbidden`: the caller may not resume this run chain. `RequesterNotAuthorized`: a `continue`
+            whose chain opener's captured authority no longer holds, or whose opener isn't on record (`reason`
+            `no_requester_capture`). Held inputs stay held; the caller can send new input under their own authority
+            instead.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
         "409":
-          description: Optimistic append conflict (tail mismatch or run already in progress).
+          description: |
+            Optimistic append conflict (tail mismatch), or an admission conflict: `RunInProgress` (body includes
+            `activeRunId`), `RunNotInFlight`, `InputQueueFull` (body includes `maxPending`), `NothingToContinue`,
+            or `ConversationNotActive` (body includes `lifecycle`).
           content:
             application/json:
               schema:
                 oneOf:
                   - $ref: "#/components/schemas/TranscriptTailConflictBody"
-                  - $ref: "#/components/schemas/ConversationRunConflictBody"
+                  - $ref: "#/components/schemas/InputAdmissionErrorBody"
         "412":
           description: Stale If-Match value for strict preconditions
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionFailedBody"
+        "422":
+          description: |
+            `IdempotencyKeyReused`: the key was repeated with a different body. `InputBlocked`: an inbound guardrail
+            refused the input; `message` is safe to show the sender, and only an owner gets `guardrailIds`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
         "428":
           description: Strict precondition mode requires If-Match on this mutation
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionRequiredBody"
+        "503":
+          description: |
+            `ShuttingDown`: the process is draining for a restart. `AuthorityUnavailable`: the authority of the run
+            chain's original sender couldn't be checked for a `continue`. Retry either with the same request id after
+            `Retry-After`.
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+
+  /conversations/{id}/inputs:
+    get:
+      operationId: listPendingInputs
+      tags: [Messages]
+      summary: The conversation's pending-input queue in delivery order
+      description: |
+        Content and `idempotencyKey` are included only for entries the caller submitted, or when the caller is an
+        owner. Served with `Cache-Control: no-cache` and a representation-hash ETag, because queue state changes
+        without any log append.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Pending queue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingInputListResponse"
+        "304":
+          description: Not modified for matching If-None-Match
+        "400":
+          description: Invalid id
+        "404":
+          description: Unknown conversation
+
+  /conversations/{id}/inputs/{inputId}:
+    delete:
+      operationId: withdrawInput
+      tags: [Messages]
+      summary: Withdraw a queued or held input before delivery
+      description: Only the submitter or an owner may withdraw. Publishes `input.withdrawn` with reason `client`.
+      parameters:
+        - $ref: "#/components/parameters/ConversationId"
+        - name: inputId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Withdrawn
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WithdrawPendingInputResponse"
+        "400":
+          description: Invalid id
+        "403":
+          description: "`WithdrawForbidden`: the caller is neither the submitter nor an owner."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "404":
+          description: "`InputNotFound`: already delivered, withdrawn, or never existed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
+        "409":
+          description: "`InputPinned`: the input already caused tool calls to be skipped and will be delivered."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InputAdmissionErrorBody"
 
   /tools:
     get:
@@ -1740,6 +2153,12 @@ paths:
       responses:
         "200":
           description: Approval resolution accepted
+        "403":
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid exec approval id or request body
           content:
@@ -1748,6 +2167,734 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Exec approval not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices:
+    get:
+      operationId: listDevices
+      tags: [Conversations]
+      summary: List your devices and their sign-ins
+      description: |
+        Revoked devices stay listed with `revokedAt`.
+      responses:
+        "200":
+          description: Devices, oldest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceListResponse"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}:
+    patch:
+      operationId: updateDevice
+      tags: [Conversations]
+      summary: Rename a device or change its grants
+      description: |
+        A device may lower any grants, its own included, but only hand out grants it holds, and never raise its own.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceUpdateRequest"
+      responses:
+        "200":
+          description: The changed device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: Bad name or body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: revokeDevice
+      tags: [Conversations]
+      summary: Revoke a device
+      description: |
+        Takes effect at once: its sessions end, its queued messages are withdrawn, and runs it started can't continue on its
+        authority. The key can't enroll again. An account token may do this too.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}/work:
+    get:
+      operationId: getDeviceWork
+      tags: [Conversations]
+      summary: What a device started that is not finished
+      description: |
+        For the screen that asks whether to revoke it.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Open runs and queued messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceOpenWork"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}/health:
+    get:
+      operationId: getDeviceHealth
+      tags: [Conversations]
+      summary: How reachable a device has been, and how its calls went
+      description: |
+        Counted since the Gateway started. A restart begins afresh.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Availability, and calls by kind
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceHealth"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/sessions/{sessionId}:
+    delete:
+      operationId: revokeDeviceSession
+      tags: [Conversations]
+      summary: End one sign-in of a device
+      description: |
+        Any device may end its own.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Ended
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings:
+    post:
+      operationId: startDevicePairing
+      tags: [Conversations]
+      summary: Start pairing a new device
+      description: |
+        Only from a trusted device. Show the code there and type or scan it on the new one.
+      responses:
+        "201":
+          description: The code and when it expires
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairing"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/enroll:
+    post:
+      operationId: enrollFirstDevice
+      tags: [Conversations]
+      summary: Enroll the first device
+      description: |
+        Only from the Gateway's own machine, with the one-time code the Gateway shows there while it has no device. The
+        signature is the same as for claiming a pairing. Closed once a device is enrolled; other devices pair from a
+        trusted one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingClaimRequest"
+      responses:
+        "201":
+          description: Enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: A missing or malformed field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: The signature does not match the key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: The caller is on another machine (`DeviceNotPermitted`), or a device was enrolled before (`DeviceEnrollmentClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The code is wrong, used or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many wrong codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /devices/pairings/claim:
+    post:
+      operationId: claimDevicePairing
+      tags: [Conversations]
+      summary: Present a pairing code from the new device
+      description: |
+        The signature covers `sah-device-pairing-v1`, the code in capitals without separators, and the public key, joined by
+        newlines. The device is enrolled once the device that started the pairing confirms it.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingClaimRequest"
+      responses:
+        "202":
+          description: Waiting to be confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairingClaim"
+        "400":
+          description: A missing or malformed field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: The signature does not match the key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The code is wrong, used or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The key was enrolled before
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many wrong codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings/{pairingId}:
+    get:
+      operationId: getDevicePairing
+      tags: [Conversations]
+      summary: The device waiting behind a pairing
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The pairing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairingStatus"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: cancelDevicePairing
+      tags: [Conversations]
+      summary: Drop a pairing
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Dropped
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings/{pairingId}/confirm:
+    post:
+      operationId: confirmDevicePairing
+      tags: [Conversations]
+      summary: Enroll the device that claimed a pairing
+      description: |
+        `fingerprint` must be the one shown on the new device. Without `grants` the device gets those usual for its class,
+        within what the confirming device holds.
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingConfirmRequest"
+      responses:
+        "201":
+          description: The enrolled device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: The fingerprint is another device's
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device, or the grants exceed its own
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nothing has claimed it yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/sign-in/challenge:
+    post:
+      operationId: getDeviceSignInChallenge
+      tags: [Conversations]
+      summary: Get something for the device to sign
+      description: |
+        Good once, for a minute.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceChallengeRequest"
+      responses:
+        "200":
+          description: The challenge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceChallenge"
+
+  /devices/sign-in:
+    post:
+      operationId: signInDevice
+      tags: [Conversations]
+      summary: Trade a signed challenge for a token
+      description: |
+        The signature covers `sah-device-sign-in-v1`, the device id and the challenge, joined by newlines. Send `sessionId`
+        to renew the token of a session, or omit it to open one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceSignInRequest"
+      responses:
+        "200":
+          description: A token good for some minutes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceSignIn"
+        "401":
+          description: The proof was refused, or the device is revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [Conversations]
+      summary: List projects and where each is checked out
+      description: |
+        Checkouts and worktrees of one project share an id, and with it their memory. The id is the project's primary
+        remote, else its first commit, else one the Gateway made up. Most recently used first.
+      responses:
+        "200":
+          description: Known projects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /projects/location:
+    put:
+      operationId: assignProjectLocation
+      tags: [Conversations]
+      summary: Put one checkout under another project, or a new one
+      description: |
+        Keeps two projects that share a remote apart, or joins two that don't. Conversations in that checkout move
+        with it. Memory stays with the project that had it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              properties:
+                deviceId:
+                  type: string
+                  description: Defaults to the Gateway.
+                root:
+                  type: string
+                  description: Any path inside the checkout.
+                projectId:
+                  type: string
+                  description: Omit for a new project.
+      responses:
+        "200":
+          description: Where the checkout belongs now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignment"
+        "400":
+          description: No usable root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants:
+    get:
+      operationId: listStandingGrants
+      tags: [ExecApprovals]
+      summary: List standing grants (the grants ledger)
+      description: |
+        Every standing grant an automation's approvals minted, newest first, with its exact operation, who minted it
+        and when, use count, last use, expiry and state (active, expired, revoked, invalidated). `denied` lists the
+        operations automations were recently denied because nobody could be asked, latest first. Under strict tenancy
+        only the caller's rows are listed.
+      parameters:
+        - name: automation
+          in: query
+          required: false
+          description: Only grants for this automation id (a scheduled task id or a webhook route name).
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Grants, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrantListResponse"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants/denied/{deniedID}/allow-always:
+    post:
+      operationId: allowDeniedAutomationOperation
+      tags: [ExecApprovals]
+      summary: Allow a denied automation operation from the ledger
+      description: |
+        Mints the standing grant that answering the call's approval card with *allow always* would have. It applies
+        from the automation's next start; the denied call isn't rerun.
+      parameters:
+        - name: deniedID
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                decidedBy:
+                  type: string
+                  description: A name for the deciding person, recorded as an unverified label.
+                expiresAt:
+                  type: string
+                  format: date-time
+                verification:
+                  $ref: "#/components/schemas/DeviceVerification"
+      responses:
+        "200":
+          description: The minted grant
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrant"
+        "400":
+          description: Invalid body or expiry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: The caller holds no approval authority over the automation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such row visible to the caller, or the automation was edited or deleted since
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: No standing grant may cover this operation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /approvals/grants/{grantID}:
+    delete:
+      operationId: revokeStandingGrant
+      tags: [ExecApprovals]
+      summary: Revoke a standing grant
+      description: |
+        The grant stops authorizing at the automation's next start. Revoking an already revoked, expired or
+        invalidated grant changes nothing and returns the row as it is.
+      parameters:
+        - name: grantID
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The grant after revocation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StandingGrant"
+        "404":
+          description: No such grant visible to the caller
           content:
             application/json:
               schema:
@@ -1776,7 +2923,23 @@ paths:
               $ref: "#/components/schemas/UnifiedApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid approval id or request body
           content:
@@ -2260,6 +3423,18 @@ components:
         type: string
         minLength: 1
 
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        The request id. Scoped to the submitting principal and the conversation, and stored in the catalog with the
+        request's effect, so it holds across restarts. A repeat with the same key and body returns the original
+        response and changes nothing; the same key with a different body returns **422 IdempotencyKeyReused**. The
+        body may carry the same id as `requestId`; if both are sent they must match (**400 RequestIdMismatch**).
+      schema:
+        type: string
+
     IfMatch:
       name: If-Match
       in: header
@@ -2287,6 +3462,13 @@ components:
       description: Shared authorization token for context-compaction preview/manual routes.
       schema:
         type: string
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before retrying with the same request id.
+      schema:
+        type: integer
+        minimum: 0
 
   schemas:
     ChannelId:
@@ -2422,7 +3604,7 @@ components:
 
     ToolListingSource:
       type: string
-      enum: [local, mcp, a2a, unknown]
+      enum: [local, mcp, a2a, device, unknown]
 
     AvailableToolInfo:
       type: object
@@ -3066,11 +4248,26 @@ components:
           type: string
         durable:
           type: boolean
-          description: When true and status is `approved`, persists an allow-always tool rule so future runs auto-approve this tool.
+          description: |
+            When true and status is `approved`, persists an allow-always tool rule so future runs auto-approve this
+            tool. On an automation's run it instead mints a standing grant for the exact operation (or, for an
+            operation that can't be granted, allows it once).
         arguments:
           type: object
           additionalProperties: true
           description: Tool call arguments used to identify the pending approval binding. Required when multiple pending approvals exist for the same tool name.
+        decidedBy:
+          type: string
+          description: The answering person's name, recorded as who decided. An authenticated owner takes precedence.
+        expiresAt:
+          type: string
+          format: date-time
+          description: When a standing grant minted by this answer stops authorizing. Omit for a grant that lasts until revoked.
+        approvalId:
+          type: string
+          description: The id from the card. With it, `arguments` isn't needed, and `toolName` and `runID` have to agree.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ConversationCheckpointInvalidateRequest:
       type: object
@@ -3246,6 +4443,364 @@ components:
           description: Must match server `controlPlaneRevision` or receive 409 `revision_mismatch`.
         routingToolPolicy:
           $ref: "#/components/schemas/ConversationExplicitToolPolicy"
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
+
+    WorkspaceRequest:
+      type: object
+      required: [root]
+      properties:
+        deviceId:
+          type: string
+          description: The device the files are on. Defaults to `gateway`.
+        root:
+          type: string
+          description: An absolute path on that device.
+
+    WorkspaceRef:
+      type: object
+      required: [deviceId, root]
+      properties:
+        deviceId:
+          type: string
+        root:
+          type: string
+        projectId:
+          type: string
+          description: Shared by every checkout of the project. Set by the server.
+
+    DeviceClass:
+      type: string
+      enum: [desktop, laptop, phone, tablet, watch, server]
+    RiskClass:
+      type: string
+      enum: [read, write, execute, elevated]
+      description: How much a tool call can change, from least to most.
+    DevicePublicKey:
+      type: string
+      description: "`ed25519:` or `p256:` followed by the key in base64url; P-256 keys in X9.63 form."
+      pattern: "^(ed25519|p256):[A-Za-z0-9_-]+$"
+    DeviceGrants:
+      type: object
+      required: [hostCapabilities]
+      description: |
+        Who confirms a pairing may choose these, up to their own. Otherwise the class decides: a desktop or laptop hosts
+        and approves up to `elevated`, with verification above `execute`; a phone or tablet hosts and approves up to
+        `execute`, with verification above `write`; a watch only shows; a server only hosts.
+      properties:
+        hostCapabilities:
+          type: boolean
+          description: May offer tools, models and displays.
+        approvalCeiling:
+          description: The highest class the device may approve. Absent, it answers no approvals at all.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
+        stepUpAbove:
+          description: Approving anything above this takes a `verification`.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
+        surfaceOnly:
+          type: boolean
+          description: Shows and notifies; never approves or hosts.
+    DeviceRecord:
+      type: object
+      required: [deviceId, name, class, principal, publicKey, enrolledAt, grants]
+      properties:
+        deviceId:
+          type: string
+        name:
+          type: string
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        principal:
+          type: string
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        enrolledAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceSession:
+      type: object
+      required: [sessionId, principal, deviceId, createdAt]
+      properties:
+        sessionId:
+          type: string
+        principal:
+          type: string
+        deviceId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    DeviceListResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            type: object
+            required: [device, sessions, presence]
+            properties:
+              presence:
+                type: string
+                enum: [online, backgrounded, offline]
+              device:
+                $ref: "#/components/schemas/DeviceRecord"
+              sessions:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DeviceSession"
+    DeviceUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceOpenWork:
+      type: object
+      required: [runs, queuedInputs]
+      properties:
+        runs:
+          type: array
+          items:
+            type: object
+            required: [conversationId, runId, parked]
+            properties:
+              conversationId:
+                type: string
+                format: uuid
+              topic:
+                type: string
+              runId:
+                type: string
+                format: uuid
+              parked:
+                type: boolean
+        queuedInputs:
+          type: array
+          items:
+            type: object
+            required: [conversationId, inputId]
+            properties:
+              conversationId:
+                type: string
+                format: uuid
+              topic:
+                type: string
+              inputId:
+                type: string
+                format: uuid
+    DeviceHealth:
+      type: object
+      required: [deviceId, isReachable, drops, calls]
+      properties:
+        deviceId:
+          type: string
+        since:
+          type: string
+          format: date-time
+          description: When the Gateway first heard from the device or tried to call it. Absent when it did neither.
+        isReachable:
+          type: boolean
+          description: Whether the device takes calls now.
+        availability:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The share of the time since `since` in which the device took calls.
+        drops:
+          type: integer
+          description: How often it went away while it took calls.
+        calls:
+          type: array
+          description: One entry for each kind of call that was made.
+          items:
+            type: object
+            required: [kind, answered, failed, unavailable, interrupted]
+            properties:
+              kind:
+                type: string
+                enum: [tool, workspace, command, agent, model]
+              answered:
+                type: integer
+              failed:
+                type: integer
+                description: The device answered that the call failed.
+              unavailable:
+                type: integer
+                description: The call never reached the device.
+              interrupted:
+                type: integer
+                description: The device took the call and never said what came of it.
+              latencyMsP50:
+                type: number
+                description: From sending a call to its answer, over the latest 100 answers.
+              latencyMsP95:
+                type: number
+    DevicePairing:
+      type: object
+      required: [pairingId, code, expiresAt]
+      properties:
+        pairingId:
+          type: string
+        code:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    DevicePairingClaimRequest:
+      type: object
+      required: [code, name, class, publicKey, signature]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+          maxLength: 64
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        signature:
+          type: string
+          description: base64url
+    DevicePairingClaim:
+      type: object
+      required: [deviceId, name, class, fingerprint]
+      properties:
+        deviceId:
+          type: string
+        name:
+          type: string
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        fingerprint:
+          type: string
+          description: Compare it with the one on the other screen before confirming.
+    DevicePairingStatus:
+      type: object
+      required: [pairingId]
+      properties:
+        pairingId:
+          type: string
+        device:
+          $ref: "#/components/schemas/DevicePairingClaim"
+    DevicePairingConfirmRequest:
+      type: object
+      required: [fingerprint]
+      properties:
+        fingerprint:
+          type: string
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceChallengeRequest:
+      type: object
+      required: [deviceId]
+      properties:
+        deviceId:
+          type: string
+    DeviceChallenge:
+      type: object
+      required: [challenge, expiresAt]
+      properties:
+        challenge:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    DeviceSignInRequest:
+      type: object
+      required: [deviceId, challenge, signature]
+      properties:
+        deviceId:
+          type: string
+        challenge:
+          type: string
+        signature:
+          type: string
+          description: base64url
+        sessionId:
+          type: string
+    DeviceSignIn:
+      type: object
+      required: [sessionId, token, expiresAt, device]
+      properties:
+        sessionId:
+          type: string
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        device:
+          $ref: "#/components/schemas/DeviceRecord"
+
+    ProjectListResponse:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, locations]
+            properties:
+              id:
+                type: string
+              locations:
+                type: array
+                items:
+                  type: object
+                  required: [deviceId, root, source, lastSeenAt]
+                  properties:
+                    deviceId:
+                      type: string
+                    root:
+                      type: string
+                    source:
+                      type: string
+                      enum: [remote, root-commit, minted, device, user]
+                      description: How the id was decided.
+                    lastSeenAt:
+                      type: string
+                      format: date-time
+
+    ProjectAssignment:
+      type: object
+      required: [projectId, deviceId, root, updatedConversationIds]
+      properties:
+        projectId:
+          type: string
+        deviceId:
+          type: string
+        root:
+          type: string
+        updatedConversationIds:
+          type: array
+          items:
+            type: string
+            format: uuid
 
     ConversationExplicitToolPolicy:
       type: object
@@ -3574,6 +5129,56 @@ components:
           $ref: "#/components/schemas/ConversationRunCostRollup"
         projectionDetail:
           $ref: "#/components/schemas/ConversationRunProjectionDetail"
+        openedBy:
+          type: string
+          enum: [input, continue]
+          description: What opened the run. A continued run keeps its chain's kind.
+        continuesRunId:
+          type: string
+          format: uuid
+          description: When `openedBy` is `continue`, the run it resumed.
+        steeredInputCount:
+          type: integer
+          minimum: 0
+          description: Inputs delivered into this run at a steering boundary.
+        skippedToolCallCount:
+          type: integer
+          minimum: 0
+          description: Tool calls skipped because a steer was pending.
+        continueCause:
+          type: string
+          enum: [request, restart]
+          description: When `openedBy` is `continue`, whether a caller (`request`) or restart recovery (`restart`) sent it.
+        crashRestarts:
+          type: integer
+          minimum: 0
+          description: |
+            Consecutive crash interruptions of this run's chain with no settled iteration between them, ending at this
+            run. Present on runs restart recovery touched.
+        recovery:
+          $ref: "#/components/schemas/ConversationRunRecovery"
+
+    ConversationRunRecovery:
+      type: object
+      description: |
+        What restart recovery did with an interrupted run (`action`, with `reason` and, for `continued`, the
+        `continuedRunId`), or, while the run is still open, that its recovery is deferred (`status: deferred` with
+        `reason` and `nextAttemptAt`) because the requester's authority could not be checked yet.
+      properties:
+        action:
+          type: string
+          enum: [continued, refused, manual, trigger-policy, scope-changed, restart-limit]
+        status:
+          type: string
+          enum: [deferred]
+        reason:
+          type: string
+        continuedRunId:
+          type: string
+          format: uuid
+        nextAttemptAt:
+          type: string
+          format: date-time
 
     ConversationRunListResponse:
       type: object
@@ -3593,14 +5198,200 @@ components:
 
     AppendInputResponse:
       type: object
-      required: [runId, messageId]
+      required: [disposition, inputId]
+      description: |
+        `started`: `runId` and `messageId` are set. `steer` / `followup`: the input was queued; `targetRunId` (steer
+        only) names the run it will be delivered into and `position` is its place in delivery order. A queued input
+        has no `messageId` yet; it arrives with `input.received` when the input is delivered.
       properties:
+        disposition:
+          type: string
+          enum: [started, steer, followup]
+        inputId:
+          type: string
+          format: uuid
         runId:
           type: string
           format: uuid
         messageId:
           type: string
           format: uuid
+        targetRunId:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 0
+
+    InputAdmissionErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - RunInProgress
+            - RunNotInFlight
+            - InputQueueFull
+            - NothingToContinue
+            - ContinueForbidden
+            - IdempotencyKeyReused
+            - InputPinned
+            - InputNotFound
+            - WithdrawForbidden
+            - InvalidRequest
+            - ConversationNotActive
+            - InputBlocked
+            - ShuttingDown
+            - RequesterNotAuthorized
+            - AuthorityUnavailable
+            - RequestIdMismatch
+        message:
+          type: string
+        conversationID:
+          type: string
+          format: uuid
+        activeRunId:
+          type: string
+          format: uuid
+        activeRunID:
+          type: string
+          format: uuid
+          description: Legacy spelling of `activeRunId`.
+        maxPending:
+          type: integer
+        inputId:
+          type: string
+          format: uuid
+        lifecycle:
+          type: string
+          enum: [archived, suspended, deleted]
+        guardrailIds:
+          type: array
+          description: The guardrails that blocked the input. Only an owner is told.
+          items:
+            type: string
+        reason:
+          type: string
+          description: Why a run chain's original sender could not be acted for, such as `no_requester_capture`.
+
+    InputDelivery:
+      type: string
+      enum: [steer, followup, reject]
+
+    InputOrigin:
+      type: string
+      enum: [interactive, channel, trigger]
+      description: Self-restriction only; a value that would widen what the input may do is ignored.
+
+    ChatRequestRunOptions:
+      type: object
+      description: Per-run overrides for the run this input opens. Any of them makes a steer ineligible.
+      properties:
+        model:
+          type: string
+          description: Model slug for this run only.
+        maxIterations:
+          type: integer
+          minimum: 1
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+          description: Narrows the run's tools to these names; never widens them.
+
+    PendingInputAttachment:
+      type: object
+      required: [blobId, name]
+      properties:
+        blobId:
+          type: string
+        name:
+          type: string
+        mimeType:
+          type: string
+
+    PendingInputContent:
+      type: object
+      required: [text, attachments]
+      properties:
+        text:
+          type: string
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingInputAttachment"
+
+    PendingInputRunOptions:
+      type: object
+      properties:
+        modelSlug:
+          type: string
+        maxIterations:
+          type: integer
+        toolWhitelist:
+          type: array
+          items:
+            type: string
+
+    PendingInput:
+      type: object
+      required: [inputId, conversationId, delivery, principal, acceptedAt, state]
+      properties:
+        inputId:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        delivery:
+          type: string
+          enum: [steer, followup]
+        targetRunId:
+          type: string
+          format: uuid
+          description: Set for a steer.
+        content:
+          $ref: "#/components/schemas/PendingInputContent"
+        trust:
+          type: string
+          enum: [system, user-direct, user-deferred, known-party, unknown-party]
+          description: How the input was authenticated. Absent for a direct API caller, which ranks as a user.
+        principal:
+          type: string
+        runOptions:
+          $ref: "#/components/schemas/PendingInputRunOptions"
+        idempotencyKey:
+          type: string
+        acceptedAt:
+          type: integer
+          format: int64
+          description: Milliseconds since the epoch.
+        state:
+          type: string
+          enum: [queued, pinned, held]
+        heldReason:
+          type: string
+
+    PendingInputListResponse:
+      type: object
+      required: [inputs]
+      properties:
+        inputs:
+          type: array
+          items:
+            $ref: "#/components/schemas/PendingInput"
+
+    WithdrawPendingInputResponse:
+      type: object
+      required: [inputId, disposition]
+      properties:
+        inputId:
+          type: string
+          format: uuid
+        disposition:
+          type: string
+          enum: [withdrawn]
 
     CancelConversationRunRequest:
       type: object
@@ -3609,16 +5400,28 @@ components:
         runId:
           type: string
           format: uuid
+        pending:
+          type: string
+          enum: [return, keep]
+          description: |
+            The caller's own queued inputs: `return` (default) withdraws them and returns their content on
+            `input.withdrawn`; `keep` converts them to followups. Everyone else's inputs become followups.
 
     CancelConversationRunResponse:
       type: object
-      required: [runId, outcome]
+      required: [runId, outcome, returnedInputIds]
       properties:
         runId:
           type: string
           format: uuid
         outcome:
           $ref: "#/components/schemas/ConversationRunOutcome"
+        returnedInputIds:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: The caller's queued inputs this cancel withdrew.
 
     CancelConversationRunConflictCode:
       type: string
@@ -3635,6 +5438,149 @@ components:
           format: uuid
         outcome:
           $ref: "#/components/schemas/ConversationRunOutcome"
+
+    PendingElicitationsResponse:
+      type: object
+      required: [elicitations]
+      properties:
+        elicitations:
+          type: array
+          items:
+            $ref: "#/components/schemas/ElicitationCard"
+
+    ElicitationCard:
+      type: object
+      description: |
+        A question an MCP server asks the person. `heading` and `notice` are the harness's words; everything else shown
+        (`untrustedMessage`, field labels and descriptions) is the server's, and must be presented as untrusted.
+      required: [id, serverName, heading, untrustedMessage, fields]
+      properties:
+        id:
+          type: string
+          description: The signal key that answers it.
+        serverName:
+          type: string
+        heading:
+          type: string
+        untrustedMessage:
+          type: string
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/ElicitationField"
+        url:
+          type: string
+          description: A link to open instead of a form, such as a sign-in. Show its host before opening it.
+        notice:
+          type: string
+          description: Why the question is asked again, when the last answer didn't fit the form.
+        conversationID:
+          type: string
+          format: uuid
+        runID:
+          type: string
+          format: uuid
+        expiresAtMs:
+          type: integer
+          format: int64
+          description: When the question lapses, in Unix milliseconds.
+
+    ElicitationField:
+      type: object
+      required: [name, label, type, required]
+      properties:
+        name:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [string, number, integer, boolean, multiselect]
+        required:
+          type: boolean
+        options:
+          type: array
+          items:
+            type: object
+            required: [value, label]
+            properties:
+              value:
+                type: string
+              label:
+                type: string
+        format:
+          type: string
+        defaultValue: {}
+
+    SignalRunRequest:
+      type: object
+      required: [value]
+      properties:
+        value:
+          description: The signal's value. Keep it small; send a reference (a job id, a document id), not a payload.
+        requestId:
+          type: string
+          description: Body spelling of the `Idempotency-Key` header; must match it when both are sent.
+
+    SignalRunResponse:
+      type: object
+      required: [result]
+      properties:
+        result:
+          type: string
+          enum: [delivered, duplicate]
+
+    PauseRunRequest:
+      type: object
+      required: [runId]
+      properties:
+        runId:
+          type: string
+          format: uuid
+        until:
+          type: number
+          description: Unix time in milliseconds at which the run resumes. Must be in the future, and no later than the longest park allowed from now.
+        requestId:
+          type: string
+          description: Body spelling of the `Idempotency-Key` header; must match it when both are sent.
+
+    ResumeRunRequest:
+      type: object
+      required: [runId]
+      properties:
+        runId:
+          type: string
+          format: uuid
+        requestId:
+          type: string
+          description: Body spelling of the `Idempotency-Key` header; must match it when both are sent.
+
+    RunControlResponse:
+      type: object
+      required: [runId, state]
+      properties:
+        runId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [pause-requested, running]
+        until:
+          type: integer
+          description: When the pause in force resumes by itself, if it is timed. Unix milliseconds.
+
+    RunControlConflictBody:
+      type: object
+      required: [code, runId]
+      properties:
+        code:
+          type: string
+          enum: [run_not_in_flight, signal_closed, run_parked, run_not_paused, idempotency_key_reused]
+        runId:
+          type: string
+          format: uuid
 
     EngineArtifactKeysResponse:
       type: object
@@ -3776,9 +5722,22 @@ components:
         inputTrust:
           type: string
           description: |
-            Optional user-input trust string. Known values include `direct_user_entry`, `automation`,
-            and `scripted`. Unknown non-empty values are accepted for forward compatibility and mapped
-            to the server trust-policy safe default class.
+            The server decides trust from how the request was authenticated. A caller may only lower it, to say it
+            is relaying someone else's words: `user-deferred`, `known-party` or `unknown-party`. An unrecognized
+            value counts as `unknown-party`; a claim of more trust is ignored.
+        kind:
+          type: string
+          enum: [message, continue]
+          description: "`message` (default) or `continue`, which carries no content: send an empty `message`."
+        delivery:
+          $ref: "#/components/schemas/InputDelivery"
+        runOptions:
+          $ref: "#/components/schemas/ChatRequestRunOptions"
+        inputOrigin:
+          $ref: "#/components/schemas/InputOrigin"
+        requestId:
+          type: string
+          description: Body spelling of the `Idempotency-Key` header; must match it when both are sent.
 
     TranscriptTailConflictBody:
       type: object
@@ -3806,6 +5765,192 @@ components:
           enum: [error]
         message:
           type: string
+
+    StandingGrantListResponse:
+      type: object
+      required: [grants, denied]
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/StandingGrant"
+        denied:
+          type: array
+          items:
+            $ref: "#/components/schemas/DeniedAutomationOperation"
+
+    AutomationReference:
+      type: object
+      required: [kind, id]
+      properties:
+        kind:
+          type: string
+          enum: [schedule, webhook]
+        id:
+          type: string
+
+    ApprovalDeciderIdentity:
+      type: object
+      description: Who made an approval decision.
+      required: [principal]
+      properties:
+        principal:
+          type: object
+          required: [kind]
+          properties:
+            kind:
+              type: string
+              enum: [account, api-key, host]
+              description: "`host` is the embedding host's own user, when the API runs without accounts."
+            id:
+              type: string
+        unverifiedLabel:
+          type: string
+          description: A name the client sent. It establishes no authority.
+
+    DeniedAutomationOperation:
+      type: object
+      required: [id, automation, automationName, generation, binding, operation, scopeLine, grantable, conversationID, firstDeniedAt, lastDeniedAt, denialCount]
+      properties:
+        id:
+          type: string
+        automation:
+          $ref: "#/components/schemas/AutomationReference"
+        automationName:
+          type: string
+        generation:
+          type: integer
+        ownerAccountID:
+          type: string
+          format: uuid
+        binding:
+          type: object
+          required: [toolName, argumentsFingerprint]
+          properties:
+            toolName:
+              type: string
+            argumentsFingerprint:
+              type: string
+        operation:
+          type: string
+        scopeLine:
+          type: string
+          description: Exactly what allowing it would authorize.
+        grantable:
+          type: boolean
+          description: False when the operation is one no standing grant may cover.
+        conversationID:
+          type: string
+          format: uuid
+        toolCallID:
+          type: string
+        firstDeniedAt:
+          type: string
+          format: date-time
+        lastDeniedAt:
+          type: string
+          format: date-time
+        denialCount:
+          type: integer
+        placement:
+          $ref: "#/components/schemas/ToolCallPlacement"
+
+    StandingGrant:
+      type: object
+      required: [id, automation, automationName, generation, binding, operation, senderVerdict, mintingDecision, mintedAt, useCount, state]
+      properties:
+        id:
+          type: string
+          description: "`g-` followed by eight hex characters; cited in every provenance note for a call it authorized."
+        automation:
+          $ref: "#/components/schemas/AutomationReference"
+        automationName:
+          type: string
+        generation:
+          type: integer
+          description: The automation's definition generation the grant is bound to.
+        binding:
+          type: object
+          required: [toolName, argumentsFingerprint]
+          properties:
+            toolName:
+              type: string
+            argumentsFingerprint:
+              type: string
+        operation:
+          type: string
+          description: A display line for the operation. The binding, never this, is what matches.
+        agent:
+          type: string
+        senderVerdict:
+          type: string
+        ownerAccountID:
+          type: string
+          format: uuid
+        mintingDecision:
+          type: object
+          description: The approval decision that minted the grant. The grant dies when this decision is withdrawn.
+          required: [decidedBy, decidedAt, approvalID, conversationID]
+          properties:
+            decidedBy:
+              $ref: "#/components/schemas/ApprovalDeciderIdentity"
+            approvalID:
+              type: string
+            conversationID:
+              type: string
+              format: uuid
+            toolCallID:
+              type: string
+            decidedAt:
+              type: string
+              format: date-time
+        mintedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        useCount:
+          type: integer
+        lastUsedAt:
+          type: string
+          format: date-time
+        state:
+          type: string
+          enum: [active, expired, revoked, invalidated]
+        invalidation:
+          type: string
+          enum: [definition-changed, automation-deleted, decision-withdrawn]
+        revokedAt:
+          type: string
+          format: date-time
+        revokedBy:
+          $ref: "#/components/schemas/ApprovalDeciderIdentity"
+        deviceID:
+          type: string
+          description: The device the operation was approved for. Absent for the Gateway. The grant covers no other machine.
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+          description: How much the operation could change when it was approved. The grant decides nothing above it. Absent from older grants, which go up to `execute`.
+
+    ToolApprovalOverruleRequest:
+      type: object
+      required: [toolName, arguments]
+      properties:
+        toolName:
+          type: string
+        arguments:
+          type: object
+          additionalProperties: true
+          description: The denied call's exact arguments.
+        route:
+          $ref: "#/components/schemas/ToolApprovalRoute"
+        decidedBy:
+          type: string
+          description: A name for the overruling person, recorded as an unverified label.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ExecApprovalGrantsResponse:
       type: object
@@ -4112,11 +6257,69 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ApprovalDecision:
       type: string
       description: The unified approval decision vocabulary. `timeout` and `cancelled` are produced by the core lifecycle, not by a client.
       enum: [allowOnce, allowAlways, deny, timeout, cancelled]
+
+    ApprovalAnswer:
+      type: object
+      required: [result, status]
+      properties:
+        result:
+          type: string
+          enum: [delivered, duplicate]
+          description: "`duplicate`: someone answered first. Their answer stands."
+        status:
+          $ref: "#/components/schemas/ToolApprovalResolutionStatus"
+          description: The decision that stands, which on a duplicate may not be the one sent.
+
+    ToolCallPlacement:
+      type: object
+      required: [risk]
+      properties:
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+        deviceId:
+          type: string
+          description: The device the call runs on. Absent for the Gateway.
+        deviceName:
+          type: string
+        agent:
+          type: object
+          required: [name, transport]
+          description: The agent that gets the work, when the call delegates.
+          properties:
+            name:
+              type: string
+            transport:
+              type: string
+              enum: [a2a, acp-stdio, custom-endpoint, device, in-process, unknown]
+            endpoint:
+              type: string
+              description: Where the work is sent, without credentials or a query. Only for an agent reached over the network.
+
+    DeviceVerification:
+      type: object
+      required: [signature, nonce, signedAt]
+      description: |
+        Proof that the person verified themselves on the signed-in device for this one answer. The device signs, with
+        its key, the lines `sah-device-approval-v1`, the approval's id, `approve` or `deny`, `nonce` and `signedAt`,
+        joined by newlines. It works once, within five minutes of `signedAt`.
+      properties:
+        signature:
+          type: string
+          description: Base64url.
+        nonce:
+          type: string
+          description: From the approval on the device's `approvals` frame, or from the body of a `DeviceVerificationRequired` refusal.
+        signedAt:
+          type: integer
+          description: Seconds since 1970.
 
     UnifiedApprovalResolutionRequest:
       type: object
@@ -4138,6 +6341,8 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     SimpleTypeResponse:
       type: object
@@ -4179,6 +6384,12 @@ components:
           type: string
         modeProfileID:
           type: string
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
 
     UpdateToolOverridesRequest:
       type: object

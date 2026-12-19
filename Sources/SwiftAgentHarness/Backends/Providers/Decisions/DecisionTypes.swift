@@ -264,16 +264,25 @@ public enum DecisionAnswer: Sendable, Codable, Hashable {
     }
 }
 
-/// Usage for `decide` calls. Only input tokens are billed; output tokens are informational.
+/// Usage for `decide` calls. A decider bills input tokens only and the rest is informational; an emulated call is a
+/// chat call and bills every kind.
 public struct DecisionUsage: Sendable, Codable, Hashable {
     public var inputTokens: Int?
     public var outputTokens: Int?
     public var cachedInputTokens: Int?
+    /// Tokens an emulating chat model spent thinking, not counted in ``outputTokens``.
+    public var reasoningTokens: Int?
 
-    public init(inputTokens: Int? = nil, outputTokens: Int? = nil, cachedInputTokens: Int? = nil) {
+    public init(
+        inputTokens: Int? = nil,
+        outputTokens: Int? = nil,
+        cachedInputTokens: Int? = nil,
+        reasoningTokens: Int? = nil
+    ) {
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cachedInputTokens = cachedInputTokens
+        self.reasoningTokens = reasoningTokens
     }
 
     public static func + (lhs: DecisionUsage, rhs: DecisionUsage) -> DecisionUsage {
@@ -284,7 +293,8 @@ public struct DecisionUsage: Sendable, Codable, Hashable {
         return DecisionUsage(
             inputTokens: add(lhs.inputTokens, rhs.inputTokens),
             outputTokens: add(lhs.outputTokens, rhs.outputTokens),
-            cachedInputTokens: add(lhs.cachedInputTokens, rhs.cachedInputTokens)
+            cachedInputTokens: add(lhs.cachedInputTokens, rhs.cachedInputTokens),
+            reasoningTokens: add(lhs.reasoningTokens, rhs.reasoningTokens)
         )
     }
 }

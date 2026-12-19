@@ -190,15 +190,8 @@ public actor ModelPoolCostLedger: DelegateCostTracking {
             ownerAccountIDByConversationID[conversationID] = resolvedAccountID
         }
 
-        let projected: Double
-        switch projectedCostUSD {
-        case .some(let value):
-            projected = max(0, value)
-        case .none:
-            if projectedCostFallback == .denyWhenUnknown {
-                throw LLMError.quotaExceeded
-            }
-            projected = 0
+        guard let projected = projectedCostFallback.usd(projected: projectedCostUSD) else {
+            throw LLMError.quotaExceeded
         }
 
         if let maxUSDPerCall, projected > maxUSDPerCall {
@@ -285,7 +278,15 @@ public actor ModelPoolCostLedger: DelegateCostTracking {
             applyPendingProjection(-accountReserved, toAccount: resolvedAccountID)
         }
 
-        let actual = max(0, actualCostUSD ?? 0)
+        // An unknown cost isn't zero: under an assumed price the call keeps counting at that price.
+        let actual: Double
+        if let actualCostUSD {
+            actual = max(0, actualCostUSD)
+        } else if case .assumeWhenUnknown(let usd) = policy.projectedCostFallback {
+            actual = max(0, usd)
+        } else {
+            actual = 0
+        }
         guard actual > 0 else { return }
         settledGlobalUSD += actual
         if let conversationID {

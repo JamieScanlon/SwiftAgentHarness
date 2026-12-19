@@ -20,7 +20,7 @@ public actor OrchestratorRuntimeService {
     private let orchestrationCore: AgentRuntimeOrchestrationCore
     nonisolated(unsafe) private var startup: ConversationStartupService!
     private let skillActivation: SkillActivationService
-    private let contextProjection: ContextProjectionService
+    let contextProjection: ContextProjectionService
     nonisolated(unsafe) private var spawn: (any SubAgentSpawnLifecycleServicing)!
     private let selection: ConversationSelectionAccessing
     nonisolated(unsafe) internal var modePolicy: (any OrchestratorModePolicyProviding)!
@@ -240,7 +240,8 @@ public actor OrchestratorRuntimeService {
     ) async -> OrchestratorAcquisition? {
         let bindingSource = await orchestratorBinding()
         let conversationID = conversation.id
-        let contextSnapshotSink: @Sendable (LLMResponse, LLMRequestConfig) async -> Void = { response, config in
+        let contextSnapshotSink: @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void = { response, config, startedAt in
+            await self.recordCacheTouch(conversationID: conversationID, model: model, response: response, startedAt: startedAt)
             if let agentRuntime = self.agentRuntime {
                 await agentRuntime.recordContextSnapshot(
                     for: conversationID,
@@ -284,7 +285,7 @@ public actor OrchestratorRuntimeService {
         guard let built = await buildOrchestrator(
             model: model,
             activeConversation: conversation,
-            contextSnapshotSink: { _, _ in },
+            contextSnapshotSink: { _, _, _ in },
             preDispatchEvaluator: preDispatchEvaluator
         ) else {
             return nil
@@ -323,7 +324,7 @@ public actor OrchestratorRuntimeService {
         if let existingOrchestrator {
             await existingOrchestrator.shutdown()
         } else {
-            await installedStartup.mcpManagerForOrchestration()?.shutdown()
+            await installedStartup.mcpConnectionsForOrchestration()?.shutdown()
             await installedStartup.a2aManagerForOrchestration()?.shutdown()
             await installedStartup.acpManagerForOrchestration()?.shutdown()
         }
@@ -366,11 +367,14 @@ public actor OrchestratorRuntimeService {
            let session = await deps.computerUse.sessions.session(for: conversationID) {
             nativeDialect = session.configuration.nativeDialect
         }
-        if enrichedMetadata.isEmpty, thinkingConfig == nil, nativeDialect == nil {
+        var payload: [String: JSON] = [:]
+        if let conversation {
+            payload.merge(await providerSessionParameters(for: conversation)) { _, new in new }
+        }
+        if enrichedMetadata.isEmpty, thinkingConfig == nil, nativeDialect == nil, payload.isEmpty {
             return nil
         }
 
-        var payload: [String: JSON] = [:]
         if let nativeDialect {
             payload[ComputerUseNativeDialect.parameterKey] = nativeDialect.wireParameters
         }
@@ -414,6 +418,125 @@ public actor OrchestratorRuntimeService {
         }
 
         return .object(payload)
+    }
+
+    /// The provider session identity and, when the binding takes one and caching is on, its wire form.
+    /// Records the completed request as a cache touch anchored at its start, with the TTL of the tier it reported.
+    func recordCacheTouch(conversationID: UUID, model: Model, response: LLMResponse, startedAt: Date) async {
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
+        guard let touch = CacheTouch.forRequest(
+            startedAt: startedAt,
+            capabilities: capabilities,
+            reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
+        ) else { return }
+        await selection.recordCacheTouch(conversationID: conversationID, touch: touch)
+    }
+
+    func cacheWarmObserver(conversationID: UUID, model: Model) -> CacheWarmRequestObserver {
+        let warmer = deps.cacheWarmer
+        let domain = deps.persistenceDomain
+        let compaction = deps.conversationTransformConfiguration.contextCompaction
+        let book = deps.cacheSharingBook
+        let precomputer = deps.compactionPrecomputer
+        let held = deps.precomputedSummaries
+        let contextProjection = self.contextProjection
+        return CacheWarmRequestObserver(
+            started: {
+                await warmer.noteRealRequestStarted(conversationID: conversationID)
+                await precomputer.noteRealRequestStarted(conversationID: conversationID)
+            },
+            completed: { llm, messages, config, response, startedAt in
+                let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: model))
+                guard let touch = CacheTouch.forRequest(
+                    startedAt: startedAt,
+                    capabilities: capabilities,
+                    reportedWriteTier: CanonicalUsageExtraction.cacheWriteTier(from: response.metadata)
+                ) else { return }
+                let entry = CacheSharingRequestBook.Entry(
+                    request: CacheWarmCapturedRequest(messages: messages, config: config, llm: llm, model: model),
+                    touch: touch,
+                    promptTokens: CacheWarmer.promptTokens(from: response.metadata)
+                )
+                await book.record(conversationID: conversationID, request: entry.request, touch: entry.touch, promptTokens: entry.promptTokens)
+                await held.discard(conversationID: conversationID)
+                let warming = await warmer.settings.mode != .off
+                let precomputing = await precomputer.enabled
+                guard warming || precomputing,
+                      let conversation = await domain.modelConversation(id: conversationID) else { return }
+                let interactive = conversation.origin == .user && conversation.parentConversationID == nil
+                if precomputing, CacheWarmer.window(after: response) == .idle {
+                    await precomputer.noteIdleStarted(CompactionPrecomputer.Candidate(
+                        conversationID: conversationID,
+                        entry: entry,
+                        compaction: compaction,
+                        interactive: interactive,
+                        plan: { await contextProjection.plannedCompaction(conversationID: conversationID) }
+                    ))
+                }
+                guard warming else { return }
+                let contextLimit = model.maxContextLength ?? compaction.fallbackContextLimitTokens
+                await warmer.noteRealRequestCompleted(
+                    conversationID: conversationID,
+                    request: CacheWarmCapturedRequest(
+                        messages: messages,
+                        config: config,
+                        llm: llm,
+                        model: model,
+                        projectionToken: CacheWarmProjectionToken.make(conversation)
+                    ),
+                    touch: touch,
+                    capabilities: capabilities,
+                    promptTokens: CacheWarmer.promptTokens(from: response.metadata),
+                    compactionThresholdTokens: ContextCompactionPolicy.proactiveThresholdTokens(modelContextLimitTokens: contextLimit, config: compaction),
+                    interactive: interactive,
+                    window: CacheWarmer.window(after: response)
+                )
+            }
+        )
+    }
+
+    /// The warmer's hooks into persistence; the series it starts outlive any single turn.
+    static func cacheWarmerEnvironment(
+        domain: ConversationPersistenceDomain,
+        recordTouch: @escaping @Sendable (UUID, CacheTouch) async -> Void,
+        logger: Logger?
+    ) -> CacheWarmerEnvironment {
+        CacheWarmerEnvironment(
+            isStillCurrent: { conversationID, request in
+                guard let conversation = await domain.modelConversation(id: conversationID) else { return false }
+                return CacheWarmProjectionToken.make(conversation) == request.projectionToken
+            },
+            recordTouch: recordTouch,
+            recordUsage: { usage in
+                logger?.info("[CacheWarmer] \(CacheWarmUsage.usageKind) conversation=\(usage.conversationID) window=\(usage.window.rawValue) read=\(usage.readTokens ?? 0) write=\(usage.writeTokens ?? 0) costUSD=\(usage.costUSD ?? 0)")
+            },
+            now: { Date() },
+            sleep: { seconds in try await Task.sleep(for: .seconds(seconds)) }
+        )
+    }
+
+    static func cacheBinding(for model: Model) -> ProviderBinding {
+        ProviderBinding(
+            providerId: model.modelProtocol.rawValue,
+            modelProtocol: model.modelProtocol,
+            endpointModelId: model.modelName,
+            serverURL: model.serverURL
+        )
+    }
+
+    private func providerSessionParameters(for conversation: ModelConversation) async -> [String: JSON] {
+        guard let sessionID = await selection.ensureProviderSessionID(conversationID: conversation.id)
+            ?? conversation.providerSessionID else { return [:] }
+        var parameters: [String: JSON] = [ProviderSessionAffinityWire.sessionIDKey: .string(sessionID.uuidString)]
+        let capabilities = ProviderRuntimeHooks.cacheCapabilities(binding: Self.cacheBinding(for: conversation.model))
+        if let wire = ProviderSessionAffinityWire.make(
+            sessionID: sessionID,
+            affinity: capabilities.sessionAffinity,
+            cachingEnabled: capabilities.ttlEligibility != .none
+        ) {
+            parameters[ProviderSessionAffinityWire.parameterKey] = wire.json
+        }
+        return parameters
     }
 
     /// Per-`updateConversation` options merged with ``OrchestratorConfig`` in SwiftAgentKit.
@@ -539,17 +662,21 @@ public actor OrchestratorRuntimeService {
             logger?.warning("[OrchestratorRuntimeService] \(diagnostic)")
         }
         var publishable: [LocalAgentDefinition] = []
+        var readOnlyAgents: Set<String> = []
         for definition in localAgents.definitions {
-            guard (try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID)) != nil else {
+            guard let profile = try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID) else {
                 logger?.error(
                     "[OrchestratorRuntimeService] local agent '\(definition.displayName)' not published: unknown modeProfileId '\(definition.modeProfileID)'"
                 )
                 continue
             }
             publishable.append(definition)
+            if InProcessLocalAgentToolProvider.hasOnlyReadingTools(definition, profile: profile.tools) {
+                readOnlyAgents.insert(definition.toolName)
+            }
         }
         guard !publishable.isEmpty else { return nil }
-        return InProcessLocalAgentToolProvider(definitions: publishable, logger: logger)
+        return InProcessLocalAgentToolProvider(definitions: publishable, readOnlyAgents: readOnlyAgents, logger: logger)
     }
 
     private func toolSchemaDispatchMaps(
@@ -633,8 +760,23 @@ public actor OrchestratorRuntimeService {
         let sessionKey = sessionKey ?? activeConversation?.id.uuidString ?? UUID().uuidString
         let conversationID = activeConversation?.id
         let topics = topicPublication
+        let deviceApprovals = deps.deviceApprovals
+        let devices = deps.devices
+        let principal = InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
         let execApprovalPending: @Sendable (ExecApprovalRequest) async -> Void = { request in
-            guard let conversationID, let topics else { return }
+            guard let conversationID else { return }
+            let name: String? = if let id = request.deviceID { (try? await devices.device(id))?.name } else { nil }
+            let placement = ToolCallPlacement(risk: .elevated, deviceId: request.deviceID, deviceName: name)
+            await deviceApprovals.asked(DeviceApprovalCard(
+                approvalId: request.id,
+                conversationId: conversationID,
+                title: request.title,
+                presentation: request.presentation.appendingContext([placement.cardLine]),
+                placement: placement,
+                requestedAt: Date(),
+                authority: .denied
+            ), principal: principal)
+            guard let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalRequired,
                 label: request.title,
@@ -649,6 +791,7 @@ public actor OrchestratorRuntimeService {
             )
         }
         let execApprovalCleared: @Sendable (String) async -> Void = { approvalID in
+            await deviceApprovals.settled(approvalID)
             guard let conversationID, let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalCleared,
@@ -680,10 +823,54 @@ public actor OrchestratorRuntimeService {
     }
 
     /// Publishes a transient surface intent on a conversation's events topic.
+    /// The calling run, read from the task-local conversation scope at tool-call time.
+    private func secretRunContextProvider() -> @Sendable () async -> SecretRunContext? {
+        let runtime = agentRuntime
+        let domain = deps.persistenceDomain
+        return {
+            guard let scope = ConversationScope.current,
+                  let conversation = await domain.modelConversation(id: scope.selfID),
+                  let runID = conversation.currentRunID else { return nil }
+            let origin = await runtime?.activeTurnConfiguration(conversationID: conversation.id, runID: runID)?.runLaneOrigin
+            return SecretRunContext.make(conversation: conversation, runID: runID, origin: origin, isSubAgent: scope.isSubAgent)
+        }
+    }
+
+    private func deviceRunContextProvider() -> DeviceToolProvider.RunContext {
+        let domain = deps.persistenceDomain
+        return {
+            guard let scope = ConversationScope.current,
+                  let runID = await domain.modelConversation(id: scope.selfID)?.currentRunID else { return nil }
+            return (scope.selfID, runID)
+        }
+    }
+
     func publishSurfaceIntent(_ intent: ClientSurfaceIntent, conversationID: UUID) async {
         guard let topics = topicPublication,
               let utf8 = try? String(data: JSONEncoder().encode(intent), encoding: .utf8) else { return }
         await topics.publishConversationTopicEventIfConfigured(conversationID: conversationID, payload: .surfaceIntentJSONUTF8(utf8))
+    }
+
+    private func deviceEscapePath(workspace: WorkspaceRef, ownerAccountID: UUID?) async -> DeviceEscapePath? {
+        guard deps.toolPolicy.perCallElevationMode(name: WorkspaceFilesystemToolProvider.bashToolName) != nil,
+              let id = deps.toolPolicy.elevatedPath.deviceID else { return nil }
+        return DeviceEscapePath(
+            deviceID: id,
+            deviceName: (try? await deps.devices.device(id))?.name ?? "a device that isn't enrolled",
+            principal: InputSubmitter.ownerPrincipal(accountID: ownerAccountID),
+            devices: deps.devices,
+            runner: deviceCallRunner(),
+            directory: workspace.deviceId == id ? workspace.root : nil
+        )
+    }
+
+    private func deviceCallRunner() -> DeviceCallRunner {
+        DeviceCallRunner(
+            devices: deps.devices,
+            calls: deps.deviceCalls,
+            parkAfter: DeviceToolProvider.parkAfter(toolCallTimeout: deps.toolPolicy.toolCallTimeoutSeconds),
+            runContext: deviceRunContextProvider()
+        )
     }
 
     private func buildToolManager(
@@ -775,9 +962,17 @@ public actor OrchestratorRuntimeService {
             ToolSearchToolProvider(
                 resolveConversationID: { ConversationScope.current?.selfID ?? searchConv?.id },
                 catalog: deps.deferredTools,
-                load: { [weak self] conversationID, names in
-                    await self?.persistLoadedDeferredTools(names, conversationID: conversationID)
+                logger: logger,
+                load: { [weak self] conversationID, names, queries in
+                    await self?.persistLoadedDeferredTools(names, conversationID: conversationID, trigger: .search, queries: queries)
                 }
+            )
+        )
+        let codeConv = activeConversation
+        providers.append(
+            CodeToolProvider(
+                installation: deps.codeMode,
+                resolveConversationID: { ConversationScope.current?.selfID ?? codeConv?.id }
             )
         )
         let modeConv = activeConversation
@@ -796,23 +991,24 @@ public actor OrchestratorRuntimeService {
         if let localAgentProvider = await makeLocalAgentDelegateProvider() {
             providers.append(localAgentProvider)
         }
-        let workspaceRoot: String?
+        var workspaceRoot: String?
+        var conversationWorkspace: WorkspaceRef?
         if let conv = activeConversation {
-            workspaceRoot = try? await deps.persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
+            workspaceRoot = try? await deps.persistenceDomain.resolveGatewayWorkspaceRoot(
                 conversationID: conv.id,
                 policy: deps.workspacePolicy
             )
-        } else {
-            workspaceRoot = nil
+            conversationWorkspace = (try? await deps.persistenceDomain.attachedWorkspace(conversationID: conv.id))
+                ?? workspaceRoot.map { .gateway(root: $0) }
         }
-        if let workspaceRoot {
+        if let workspace = conversationWorkspace {
             let memoryService = (deps.contextEngine as? DefaultContextEngine)?.memoryService
             var memoryDirectory: URL?
             var userMemoryDirectory: URL?
             if let memoryService, let conv = activeConversation,
                let context = try? memoryService.makeSessionContext(
                    conversationID: conv.id,
-                   cwd: workspaceRoot,
+                   workspace: workspace,
                    ownerAccountID: conv.ownerAccountID
                ) {
                 memoryDirectory = context.memoryDirectory
@@ -824,13 +1020,16 @@ public actor OrchestratorRuntimeService {
             let sessionKey = activeConversation?.id.uuidString ?? UUID().uuidString
             let conversationID = activeConversation?.id
             let approvalDelivery = await execApprovalDelivery(for: activeConversation, sessionKey: sessionKey)
+            // With the workspace on another device, the only files here are the conversation's own.
+            let filesRoot = workspaceRoot ?? memoryDirectory?.path ?? "/var/empty"
             let execRuntime = ExecRuntimeService(
-                workspaceRoot: workspaceRoot,
+                workspaceRoot: filesRoot,
                 approvalDelivery: approvalDelivery,
+                egressProvisioner: SecretsExecEgressProvisioner(service: deps.secrets, runContext: secretRunContextProvider()),
                 logger: logger
             )
-            let skillsDirectory = (deps.configurationSet.promptAssembly.skillsFolderPath)
-                .flatMap { SkillsDirectoryResolver.resolve(workspaceRoot: workspaceRoot, configuredPath: $0) }
+            let skillsDirectory = workspaceRoot == nil ? nil : (deps.configurationSet.promptAssembly.skillsFolderPath)
+                .flatMap { SkillsDirectoryResolver.resolve(workspaceRoot: filesRoot, configuredPath: $0) }
             let runtimeContext = ExecRuntimeContext(
                 sessionKey: sessionKey,
                 agentID: sessionKey,
@@ -867,41 +1066,67 @@ public actor OrchestratorRuntimeService {
                 }
                 return .cliDefault
             }
-            providers.append(
-                WorkspaceFilesystemToolProvider(
-                    workspaceRoot: workspaceRoot,
-                    execRuntime: execRuntime,
-                    runtimeContext: runtimeContext,
-                    perCallElevationModes: perCallElevationModes,
-                    elevatedAllowlist: elevatedAllowlist,
-                    resolveSenderIdentity: resolveSenderIdentity,
-                    onMemoryWrite: { path in
-                        guard let memoryService, let conv = activeConversation else { return }
-                        if let parentID = conv.parentConversationID {
-                            await memoryService.recordAuxiliaryMemoryWrite(path: path, conversationID: parentID)
-                        } else {
-                            await memoryService.recordMemoryWrite(path: path, conversationID: conv.id)
-                        }
-                    },
-                    validatePreCompactionFlushWrite: { path, priorContent, newContent in
-                        guard let memoryService, let conv = activeConversation else { return }
-                        let guardConversationID = conv.parentConversationID ?? conv.id
-                        if let message = await memoryService.validatePreCompactionFlushWrite(
-                            conversationID: guardConversationID,
-                            absolutePath: path,
-                            priorContent: priorContent,
-                            newContent: newContent
-                        ) {
-                            throw PreCompactionFlushWriteToolError(message: message)
-                        }
-                    },
-                    validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
-                    logger: logger,
-                    sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
-                    sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
-                    conversationID: conversationID
-                )
+            let escapePath = await deviceEscapePath(workspace: workspace, ownerAccountID: activeConversation?.ownerAccountID)
+            let files = WorkspaceFilesystemToolProvider(
+                workspaceRoot: filesRoot,
+                execRuntime: execRuntime,
+                runtimeContext: runtimeContext,
+                perCallElevationModes: perCallElevationModes,
+                elevatedAllowlist: elevatedAllowlist,
+                resolveSenderIdentity: resolveSenderIdentity,
+                onMemoryWrite: { path in
+                    guard let memoryService, let conv = activeConversation else { return }
+                    if let parentID = conv.parentConversationID {
+                        await memoryService.recordAuxiliaryMemoryWrite(path: path, conversationID: parentID)
+                    } else {
+                        await memoryService.recordMemoryWrite(path: path, conversationID: conv.id)
+                    }
+                },
+                validatePreCompactionFlushWrite: { path, priorContent, newContent in
+                    guard let memoryService, let conv = activeConversation else { return }
+                    let guardConversationID = conv.parentConversationID ?? conv.id
+                    if let message = await memoryService.validatePreCompactionFlushWrite(
+                        conversationID: guardConversationID,
+                        absolutePath: path,
+                        priorContent: priorContent,
+                        newContent: newContent
+                    ) {
+                        throw PreCompactionFlushWriteToolError(message: message)
+                    }
+                },
+                validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
+                logger: logger,
+                escapePath: escapePath,
+                sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
+                sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
+                conversationID: conversationID
             )
+            if workspace.isOnGateway {
+                providers.append(files)
+            } else {
+                let spills = SessionPersistenceConfiguration.sessionStoreRoot.map {
+                    SessionToolResultSpillStore(root: $0, agentId: SessionPersistenceConfiguration.sessionAgentId)
+                }
+                let (projectMemory, userMemory) = (memoryDirectory, userMemoryDirectory)
+                providers.append(DeviceWorkspaceToolProvider(
+                    workspace: workspace,
+                    session: sessionKey,
+                    gatewayFiles: files,
+                    isGatewayPath: { path in
+                        // A relative path is the workspace's.
+                        guard path.hasPrefix("/") else { return false }
+                        if let conversationID, spills?.isAllowlistedSpillPath(path, conversationId: conversationID) == true { return true }
+                        guard let projectMemory else { return false }
+                        return AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
+                            path, projectMemoryDirectory: projectMemory, userMemoryDirectory: userMemory
+                        )
+                    },
+                    memoryOnly: memoryWriteOnly,
+                    devices: deps.devices,
+                    runner: deviceCallRunner(),
+                    escapePath: escapePath
+                ))
+            }
             if let memoryDirectory {
                 if let memoryService, let conversationID,
                    let searchDependencies = await memoryService.memorySearchToolDependencies(conversationID: conversationID) {
@@ -913,11 +1138,7 @@ public actor OrchestratorRuntimeService {
             let workshopConfig = deps.configurationSet.skillWorkshop
             if workshopConfig.enabled,
                let skillsPath = deps.configurationSet.promptAssembly.skillsFolderPath {
-                let gitRoot = GitRootResolver.canonicalGitRoot(for: workspaceRoot)
-                let workspaceKey = AgentMemoryPathResolver.sanitizedProjectKey(
-                    canonicalGitRoot: gitRoot,
-                    cwd: workspaceRoot
-                )
+                let workspaceKey = workspace.projectDirectoryKey
                 let skillsRoot = URL(fileURLWithPath: skillsPath)
                 let store = SkillWorkshopProposalStore(workspaceKey: workspaceKey, config: workshopConfig)
                 let workshopService = SkillWorkshopService(
@@ -937,6 +1158,10 @@ public actor OrchestratorRuntimeService {
                 )
             }
         }
+        await deps.secrets.installSurfaceDeliveryIfNeeded { [weak self] intent, conversationID in
+            await self?.publishSurfaceIntent(intent, conversationID: conversationID)
+        }
+        providers.append(SecretsToolProvider(service: deps.secrets, runContext: secretRunContextProvider()))
         if deps.conversationTransformConfiguration.contextCompaction.manualToolEnabled {
             providers.append(
                 ContextCompactionToolProvider(
@@ -976,12 +1201,35 @@ public actor OrchestratorRuntimeService {
                 } else {
                     providers.append(ComputerUseToolProvider(session: session))
                 }
+                providers.append(CredentialFillToolProvider(session: session, service: deps.secrets, runContext: secretRunContextProvider()))
             } else {
                 providers.append(ComputerUseDelegateToolProvider(
-                    targets: await computerUse.registry.manifests,
+                    targets: await computerUse.registry.targets(
+                        principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
+                    ).map(\.manifest),
                     defaults: computerUse.defaults
                 ))
             }
+        }
+        let runner = deviceCallRunner()
+        providers.append(DeviceToolProvider(
+            devices: deps.devices,
+            calls: deps.deviceCalls,
+            principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID),
+            parkAfter: runner.parkAfter,
+            runContext: runner.runContext
+        ))
+        if let mcpConnections = await installedStartup.mcpConnectionsForOrchestration() {
+            let persistence = deps.persistenceDomain
+            providers.append(await mcpConnections.toolProvider(
+                principal: activeConversation?.ownerAccountID?.uuidString,
+                spiller: {
+                    guard let conversationID = ConversationScope.current?.selfID,
+                          let directory = await persistence.harnessSessionPersistence.toolResultSpillDirectory(conversationID: conversationID)
+                    else { return nil }
+                    return MCPDirectorySpiller(directory: directory)
+                }
+            ))
         }
         let runtimePipeline = await installedSessionCollaborator.runtimeToolResultMiddlewarePipeline()
         providers = providers.map { provider in
@@ -1236,6 +1484,8 @@ public actor OrchestratorRuntimeService {
         guard let rankedRegistryEntriesProvider = deps.rankedRegistryEntriesProvider else { return [] }
         let substitutionPolicy = deps.llmFactory.substitutionPolicy()
         guard case .enabled(let maxFallbackCandidates) = substitutionPolicy else { return [] }
+        // Someone who picked a model on their own device didn't agree to another machine seeing the conversation.
+        guard DeviceModelAddress(selectedModel.serverURL) == nil else { return [] }
 
         let routingQuery = activeConversation?.routingPrefs?.queryJSON?.trimmingCharacters(in: .whitespacesAndNewlines)
         let preferredUseClass = (routingQuery?.isEmpty == false) ? routingQuery : primaryEntry?.useClasses.first
@@ -1294,7 +1544,7 @@ public actor OrchestratorRuntimeService {
     func buildOrchestrator(
         model selectedModel: Model,
         activeConversation: ModelConversation?,
-        contextSnapshotSink: @escaping @Sendable (LLMResponse, LLMRequestConfig) async -> Void,
+        contextSnapshotSink: @escaping @Sendable (LLMResponse, LLMRequestConfig, Date) async -> Void,
         preDispatchEvaluator: ToolSystemLivePreDispatchPolicyEvaluator
     ) async -> BuiltOrchestrator? {
         let activeConversationID = activeConversation?.id
@@ -1310,6 +1560,8 @@ public actor OrchestratorRuntimeService {
                 nil
             }
             systemPrompt = try await SystemPrompt(
+                includeCurrentDateTime: deps.configurationSet.promptAssembly.systemPromptIncludesDate,
+                includeAgentSkills: modeCtx?.resolvedProfile.context.includeSkills,
                 skillLoader: skillLoader,
                 logger: logger,
                 interactionMode: interactionMode,
@@ -1390,9 +1642,13 @@ public actor OrchestratorRuntimeService {
                 coordinator: deps.invocationCoordinator
             )
         }
-        let trackedLLM = ContextTrackingLLM(baseLLM: baseRuntimeLLM, onCompleteResponse: contextSnapshotSink)
+        let trackedLLM = ContextTrackingLLM(
+            baseLLM: baseRuntimeLLM,
+            cacheWarmObserver: activeConversationID.map { cacheWarmObserver(conversationID: $0, model: effectivePrimaryModel) },
+            onCompleteResponse: contextSnapshotSink
+        )
         let llm = QueuedLLM(baseLLM: StatefulLLM(baseLLM: trackedLLM))
-        let mcpManager = await installedStartup.mcpManagerForOrchestration()
+        let mcpManager = await installedStartup.mcpConnectionsForOrchestration()?.manager
         let a2aManager = await installedStartup.a2aManagerForOrchestration()
         let acpManager = await installedStartup.acpManagerForOrchestration()
         let toolManager = await buildToolManager(
@@ -1422,7 +1678,8 @@ public actor OrchestratorRuntimeService {
             ),
             dispatchPlannerMode: orchestratorDispatchPlannerMode(deps.toolPolicy.dispatchPlannerMode),
             preDispatchPolicyEvaluator: preDispatchEvaluator,
-            pendingToolTimeout: deps.toolPolicy.pendingToolTimeoutSeconds
+            pendingToolTimeout: deps.toolPolicy.pendingToolTimeoutSeconds,
+            mcpToolDispatch: .host
         )
         let orchestrator = SwiftAgentKitOrchestrator(
             llm: llm,

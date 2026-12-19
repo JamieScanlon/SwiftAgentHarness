@@ -24,11 +24,32 @@ public struct ModelPoolAdvancedConfiguration: Sendable {
 }
 
 public enum BudgetPolicy: Sendable {
-    public enum ProjectedCostFallback: Sendable {
+    /// What a cap does with a call whose cost can't be projected because a price is missing. One rule for every cap.
+    public enum ProjectedCostFallback: Sendable, Hashable {
         /// Allow calls when projected cost is unknown (`projectedCostUSD == nil`).
         case allowWhenUnknown
         /// Deny calls when projected cost is unknown.
         case denyWhenUnknown
+        /// Count the call as costing this much, in the unit of the cap it is tested against.
+        case assumeWhenUnknown(usd: Double)
+
+        /// The amount to test against a cap, or `nil` when the call is denied outright.
+        public func usd(projected: Double?) -> Double? {
+            if let projected { return max(0, projected) }
+            switch self {
+            case .allowWhenUnknown: return 0
+            case .denyWhenUnknown: return nil
+            case .assumeWhenUnknown(let usd): return max(0, usd)
+            }
+        }
+    }
+
+    /// The unknown-cost rule. A disabled budget has no rule of its own, so it allows.
+    public var projectedCostFallback: ProjectedCostFallback {
+        switch self {
+        case .disabled: .allowWhenUnknown
+        case .enabled(_, _, _, _, let fallback): fallback
+        }
     }
 
     /// No spend tracking or rejection.

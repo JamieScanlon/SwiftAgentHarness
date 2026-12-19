@@ -6,6 +6,9 @@ import SwiftAgentKitOrchestrator
 // MARK: - Outbound (AgentRuntimeSessionService collaborators)
 
 protocol ToolApprovalRuntimeServicing: Sendable {
+    /// Whether a question from this run can reach a person: always, except on an automation's run whose owner has no
+    /// approval surface.
+    func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool
     func consumeTimedOutToolApprovalsForRuntime(
         conversationID: UUID,
         runID: UUID?,
@@ -24,6 +27,23 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         isElevated: Bool,
         arguments: JSON?
     ) -> ToolApprovalContractSpec
+    func placeCall(
+        _ call: ToolCallRequest,
+        entry: ToolRegistryEntry?,
+        isElevated: Bool,
+        known: ToolCallPlacement?,
+        conversationID: UUID,
+        approvalConversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute
+    ) async -> PlacedToolCall
+    func showOnDevices(
+        _ spec: ToolApprovalContractSpec,
+        conversationID: UUID,
+        runID: UUID?,
+        toolCallID: String?,
+        requestedAt: Date
+    ) async
     func registerPendingToolApproval(
         conversationID: UUID,
         runID: UUID?,
@@ -40,17 +60,35 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         isElevated: Bool,
         requestedAt: Date
     ) async -> Bool
-    func classifierAutoApproval(
+    func reviewFlaggedCall(
         conversationID: UUID,
         runID: UUID?,
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
+        isHumanOnly: Bool,
         transcript: [Message],
+        canAskPerson: Bool,
         iteration: Int?,
         modelID: UUID?,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter?
-    ) async -> Bool
+    ) async -> ApprovalReviewDecision?
+    func recordPersonApprovalDecision(conversationID: UUID) async
+    @discardableResult
+    func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant?
+    func automationApprovalContext(
+        conversationID: UUID,
+        runID: UUID?,
+        call: ToolCallRequest,
+        route: ToolApprovalRoute,
+        isHumanOnly: Bool
+    ) async -> AutomationApprovalContext?
+    /// Lists a call denied because nobody could be asked, for the grants ledger.
+    func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async
+    /// `onQueued` is called when another card holds the slot, before the wait for it.
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference, onQueued: @escaping @Sendable () -> Void) async -> Bool
+    func releaseAutomationApprovalSlot(_ reference: AutomationReference) async
     func toolApprovalResolution(
         conversationID: UUID,
         runID: UUID?,
@@ -63,8 +101,30 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         binding: ToolCallApprovalBinding,
         route: ToolApprovalRoute
     ) async throws -> ToolApprovalResolution
+    /// The conversation at the top of a sub-agent's chain, whose people decide about its calls.
+    func rootConversationID(for conversationID: UUID) async -> UUID
     /// The conversation a tool call's approval is asked and answered in.
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID
+    /// Decides a pending approval on the harness's behalf (a superseding steer, a cancel), waking its waiter.
+    func resolvePendingToolApproval(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute,
+        status: ToolApprovalResolutionStatus,
+        source: String,
+        reason: String?,
+        kind: ToolApprovalResolutionKind
+    ) async
+    /// Forgets a decided approval once its call has consumed it, so the same call can be asked about again.
+    func forgetToolApprovalResolution(
+        conversationID: UUID,
+        runID: UUID?,
+        binding: ToolCallApprovalBinding,
+        route: ToolApprovalRoute
+    ) async
+    /// Uses up an allowance that covers one call. `false` when an identical call already used it.
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) async -> Bool
 }
 
 protocol OrchestratorRuntimeToolPolicyServicing: Sendable {
@@ -93,6 +153,13 @@ protocol OrchestratorRuntimeToolPolicyServicing: Sendable {
         model: Model,
         conversation: ModelConversation?
     ) async -> SwiftAgentKitOrchestrator?
+    /// Adds deferred tools to the conversation's loaded set.
+    func persistLoadedDeferredTools(
+        _ names: [String],
+        conversationID: UUID,
+        trigger: DeferredToolLoadTrigger,
+        queries: [String]
+    ) async
 }
 
 protocol ContextProjectionTransformServicing: Sendable {
@@ -104,6 +171,17 @@ protocol ContextProjectionTransformServicing: Sendable {
         gatingOverride: ContextCompactionGatingOptions?
     ) async -> [Message]
     func cachedProjectedMemorySelectionKeys(conversationID: UUID) async -> Set<String>
+    /// Notes why the next request's prefix differs, so the cache miss is explained.
+    func recordCacheBreakEvent(conversationID: UUID, reason: CacheBreakEventReason) async
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult
+}
+
+extension ContextProjectionTransformServicing {
+    func commitSeries(
+        conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult { tools }
 }
 
 protocol SlashCommandRuntimeDispatching: Sendable {
@@ -281,25 +359,87 @@ extension OrchestratorRuntimeToolPolicyServicing {
     func skillCandidates(for conversation: ModelConversation) async -> [SkillCandidate] {
         []
     }
+
+    func persistLoadedDeferredTools(
+        _ names: [String],
+        conversationID: UUID,
+        trigger: DeferredToolLoadTrigger,
+        queries: [String]
+    ) async {}
 }
 
 extension ToolApprovalRuntimeServicing {
+    func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool { true }
+
+    func rootConversationID(for conversationID: UUID) async -> UUID { conversationID }
+
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID {
         conversationID
     }
 
-    /// Classifier-assisted gating is off unless the conformer implements it.
-    func classifierAutoApproval(
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) async -> Bool { true }
+
+    /// The approval reviewer is off unless the conformer implements it.
+    func reviewFlaggedCall(
         conversationID: UUID,
         runID: UUID?,
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
+        isHumanOnly: Bool,
         transcript: [Message],
+        canAskPerson: Bool,
         iteration: Int?,
         modelID: UUID?,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter?
-    ) async -> Bool {
-        false
+    ) async -> ApprovalReviewDecision? {
+        nil
     }
+
+    func recordPersonApprovalDecision(conversationID: UUID) async {}
+
+    func placeCall(
+        _ call: ToolCallRequest,
+        entry: ToolRegistryEntry?,
+        isElevated: Bool,
+        known: ToolCallPlacement?,
+        conversationID: UUID,
+        approvalConversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute
+    ) async -> PlacedToolCall {
+        PlacedToolCall(
+            approvalID: "", placement: known ?? ToolCallPlacement(risk: isElevated ? .elevated : .execute), conversationID: conversationID
+        )
+    }
+
+    func showOnDevices(
+        _ spec: ToolApprovalContractSpec,
+        conversationID: UUID,
+        runID: UUID?,
+        toolCallID: String?,
+        requestedAt: Date
+    ) async {}
+
+    @discardableResult
+    func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant? {
+        nil
+    }
+
+    func automationApprovalContext(
+        conversationID: UUID,
+        runID: UUID?,
+        call: ToolCallRequest,
+        route: ToolApprovalRoute,
+        isHumanOnly: Bool
+    ) async -> AutomationApprovalContext? {
+        nil
+    }
+
+    func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async {}
+
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference, onQueued: @escaping @Sendable () -> Void) async -> Bool { true }
+
+    func releaseAutomationApprovalSlot(_ reference: AutomationReference) async {}
 }

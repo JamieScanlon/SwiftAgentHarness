@@ -17,7 +17,7 @@ struct SubAgentACPDelegateStreamMappingTests {
             ),
             parentConversationID: UUID(),
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running
         )
@@ -63,7 +63,7 @@ struct SubAgentACPDelegateStreamMappingTests {
                 ),
                 parentConversationID: UUID(),
                 delegateToolName: "delegate_acp",
-                defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                defaultTrustLevel: TrustLevel.unknownParty.rawValue,
                 permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
                 status: .running
             )

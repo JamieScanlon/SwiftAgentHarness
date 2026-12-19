@@ -8,6 +8,11 @@ public struct PromptAssemblyConfiguration: Sendable, Equatable, Codable {
     public var subAgentContextTemplate: String
     public var assemblyCheckpointMode: SystemPromptAssemblyCheckpointMode
     public var assemblyCheckpointMaxFullTextBytes: Int
+    /// Carry per-turn content (today's date) in a turn-scoped message stored at run open instead of the system
+    /// prompt, so the prompt stays byte-identical across turns.
+    public var turnContextCarrier: Bool
+    /// Pin the system prompt for a prompt series on bindings that cache, and append later changes to the history.
+    public var pinnedPromptSeries: Bool
 
     public static let defaultSubAgentContextTemplate = """
 You are a sub-agent (depth {{subAgentDepth}}) delegated from root conversation {{subAgentRootConversationID}}. Your conversation ID is {{subAgentConversationID}}. Parent conversation: {{subAgentParentConversationID}}. Work only within this sub-agent thread; do not switch conversations or assume the user's foreground selection.
@@ -28,8 +33,12 @@ You are a sub-agent (depth {{subAgentDepth}}) delegated from root conversation {
         skillsFolderPath: String?,
         subAgentContextTemplate: String,
         assemblyCheckpointMode: SystemPromptAssemblyCheckpointMode,
-        assemblyCheckpointMaxFullTextBytes: Int
+        assemblyCheckpointMaxFullTextBytes: Int,
+        turnContextCarrier: Bool = true,
+        pinnedPromptSeries: Bool = true
     ) {
+        self.turnContextCarrier = turnContextCarrier
+        self.pinnedPromptSeries = pinnedPromptSeries
         self.includeCurrentDateTime = includeCurrentDateTime
         self.includeAgentSkills = includeAgentSkills
         self.skillsFolderPath = skillsFolderPath
@@ -37,6 +46,9 @@ You are a sub-agent (depth {{subAgentDepth}}) delegated from root conversation {
         self.assemblyCheckpointMode = assemblyCheckpointMode
         self.assemblyCheckpointMaxFullTextBytes = assemblyCheckpointMaxFullTextBytes
     }
+
+    /// Whether the system prompt itself renders today's date; with a turn carrier the date rides there instead.
+    public var systemPromptIncludesDate: Bool { includeCurrentDateTime && !turnContextCarrier }
 
     public static func load(from document: PromptConfigDocument) -> PromptAssemblyConfiguration {
         var config = PromptAssemblyConfiguration.default
@@ -46,6 +58,12 @@ You are a sub-agent (depth {{subAgentDepth}}) delegated from root conversation {
             }
             if let value = options["includeAgentSkills"] as? Bool {
                 config.includeAgentSkills = value
+            }
+            if let value = options["turnContextCarrier"] as? Bool {
+                config.turnContextCarrier = value
+            }
+            if let value = options["pinnedPromptSeries"] as? Bool {
+                config.pinnedPromptSeries = value
             }
             if let checkpoint = options["systemPromptAssemblyCheckpoint"] as? [String: Any] {
                 let modeRaw = (checkpoint["mode"] as? String)?
@@ -86,6 +104,10 @@ public struct PromptAssemblyConfigSnapshot: Sendable, Equatable, Codable {
     public var subAgentContextTemplate: String
     public var assemblyCheckpointMode: SystemPromptAssemblyCheckpointMode
     public var assemblyCheckpointMaxFullTextBytes: Int
+    public var turnContextCarrier: Bool?
+
+    /// Whether the system prompt itself renders today's date.
+    public var systemPromptIncludesDate: Bool { includeCurrentDateTime && turnContextCarrier != true }
 
     public init(from configuration: HarnessConfigurationSet) {
         let assembly = configuration.promptAssembly
@@ -96,6 +118,7 @@ public struct PromptAssemblyConfigSnapshot: Sendable, Equatable, Codable {
         self.subAgentContextTemplate = assembly.subAgentContextTemplate
         self.assemblyCheckpointMode = assembly.assemblyCheckpointMode
         self.assemblyCheckpointMaxFullTextBytes = assembly.assemblyCheckpointMaxFullTextBytes
+        self.turnContextCarrier = assembly.turnContextCarrier
     }
 
     public init(from assembly: PromptAssemblyConfiguration, strictAgentHarnessPrompts: Bool) {
@@ -106,6 +129,7 @@ public struct PromptAssemblyConfigSnapshot: Sendable, Equatable, Codable {
         self.subAgentContextTemplate = assembly.subAgentContextTemplate
         self.assemblyCheckpointMode = assembly.assemblyCheckpointMode
         self.assemblyCheckpointMaxFullTextBytes = assembly.assemblyCheckpointMaxFullTextBytes
+        self.turnContextCarrier = assembly.turnContextCarrier
     }
 
     public var asPromptAssemblyConfiguration: PromptAssemblyConfiguration {
@@ -115,7 +139,8 @@ public struct PromptAssemblyConfigSnapshot: Sendable, Equatable, Codable {
             skillsFolderPath: skillsFolderPath,
             subAgentContextTemplate: subAgentContextTemplate,
             assemblyCheckpointMode: assemblyCheckpointMode,
-            assemblyCheckpointMaxFullTextBytes: assemblyCheckpointMaxFullTextBytes
+            assemblyCheckpointMaxFullTextBytes: assemblyCheckpointMaxFullTextBytes,
+            turnContextCarrier: turnContextCarrier ?? false
         )
     }
 }

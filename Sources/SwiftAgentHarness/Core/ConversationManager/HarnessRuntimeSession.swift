@@ -33,6 +33,8 @@ public actor HarnessRuntimeSession {
         var preApprovedCallBindings: Set<ToolCallApprovalBinding> = []
         /// Durable `allow-always` rules from the permission store (full grammar).
         var preApprovedToolRules: [ToolPolicyRule] = []
+        /// Earlier decisions a flagged call may run under, kept apart so the match can name which one it was.
+        var priorDecisions: ToolPriorDecisions = .none
         /// When set, ``saveMessage`` verifies the active transcript ends with this harness-visible message id before appending.
         var expectedPreviousTailHarnessMessageID: UUID? = nil
         /// Optional trust class for user input (SwiftAgentKit ``Message/inputTrustRaw`` / JSON `inputTrust`).
@@ -54,6 +56,12 @@ public actor HarnessRuntimeSession {
         var turnModelSlug: String? = nil
         /// Resolved global run-lane origin for admission (interactive, cron trigger, sub-agent, etc.).
         var runLaneOrigin: RunLaneOriginKind = .interactive
+        /// Per-run iteration cap from the input's run options; `nil` uses the mode's.
+        var turnMaxIterations: Int? = nil
+        /// Per-run tool restriction from the input's run options; `nil` leaves the turn's tools as they are.
+        var turnToolAllowlist: Set<String>? = nil
+        /// See ``AgentRuntimeTurnConfiguration/resumedParkToolCallIDs``.
+        var resumedParkToolCallIDs: [String] = []
     }
 
     typealias ToolAvailabilitySnapshot = RuntimeToolAvailabilitySnapshot
@@ -77,6 +85,14 @@ public actor HarnessRuntimeSession {
         visibilityGrant: ToolVisibilityGrant = .inheritModeLists
     ) async {
         await conversationStartupService.setMCPManager(mcpManager, visibilityGrant: visibilityGrant)
+    }
+
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        await conversationStartupService.setMCPServerConnections(connections, visibilityGrant: visibilityGrant)
     }
 
     public func setResourceManager(_ resourceManager: ResourceManager) async {
@@ -106,6 +122,7 @@ public actor HarnessRuntimeSession {
     /// Conversation-plane persistence (**Strategy A** — ``ConversationPersistenceDomain``).
     internal let persistenceDomain: ConversationPersistenceDomain
     var conversationDomainServices: ConversationDomainServiceBundle { services.conversationDomainServices }
+    var projectsService: ProjectsService { services.projectsService }
     /// Optional fan-out for `conversation/{id}/events` checkpoint envelopes (wired from ``CommunicationLayer`` at startup).
     internal var conversationTopicPublisher: (any ConversationTopicPublishing)?
     /// Optional fan-out for `subagent/{conversationId}/{path}/{events|state}` lifecycle publications.
@@ -152,6 +169,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -203,7 +221,8 @@ public actor HarnessRuntimeSession {
                 toolResultFormattingConfiguration: transformConfig.toolResultFormatting,
                 logger: logger,
                 providerFactory: compactionProviderFactory,
-                scheduling: compactionScheduling
+                scheduling: compactionScheduling,
+                sharesConversationCache: true
             ),
             llmFactory: resolvedFactory,
             registryEntryProvider: registryEntryProvider,
@@ -224,6 +243,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -248,6 +268,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -275,6 +296,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -302,6 +324,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -335,6 +358,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -363,6 +387,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -396,6 +421,7 @@ public actor HarnessRuntimeSession {
             tenancyPolicy: tenancyPolicy,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -425,6 +451,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -479,6 +506,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector,
             logger: logger
@@ -533,6 +561,7 @@ public actor HarnessRuntimeSession {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -621,6 +650,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector,
             logger: logger
@@ -745,6 +775,7 @@ public actor HarnessRuntimeSession {
         runtimeExecutorFactory: @escaping AgentRuntimeExecutorFactory = AgentRuntimeExecutorFactories.defaultInternal,
         workspacePolicy: HarnessWorkspacePolicy = HarnessWorkspacePolicy(allowAmbientWorkspaceFallback: true),
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
+        standingGrantStore: (any StandingGrantStoring)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) {
@@ -790,6 +821,7 @@ public actor HarnessRuntimeSession {
             runtimeExecutorFactory: runtimeExecutorFactory,
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
+            standingGrantStore: standingGrantStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -827,6 +859,44 @@ public actor HarnessRuntimeSession {
         await memoryService.drainPendingWork(timeoutMs: timeoutMs)
     }
 
+    /// Re-renders the conversation's system prompt and tools at its next request: an operator-requested rebuild
+    /// point, which starts a new prompt series and pays one full cache write.
+    public func requestPromptRefresh(conversationID: UUID) async throws {
+        let domain = runtimeDependencies.persistenceDomain
+        guard await domain.modelConversation(id: conversationID) != nil else {
+            throw ConversationServiceError.conversationNotFound
+        }
+        try await domain.mutateConversationMetadata(conversationID: conversationID) {
+            PromptSeriesPolicy.bumpingRefreshGeneration(in: $0)
+        }
+    }
+
+    /// Sets the operator's cache-warming mode. A refresh repeats a conversation's last request at one output token
+    /// shortly before its cache entry expires, when the expected saving clears the settings' threshold.
+    ///
+    /// - Parameter decide: An extension hook that may veto a refresh (`false`), allow it (`true`), or defer to the
+    ///   policy (`nil`).
+    public func configureCacheWarming(
+        _ settings: CacheWarmingSettings,
+        decide: (@Sendable (CacheWarmDecisionContext) async -> Bool?)? = nil
+    ) async {
+        await runtimeDependencies.cacheWarmer.install(environment: cacheWarmerEnvironment())
+        await runtimeDependencies.cacheWarmer.configure(settings: settings, decisionOverride: decide)
+        await runtimeDependencies.compactionPrecomputer.configure(
+            enabled: settings.precomputeCompactionSummary,
+            minimumPromptTokens: settings.minimumPromptTokens
+        )
+    }
+
+    func cacheWarmerEnvironment() -> CacheWarmerEnvironment {
+        let domain = runtimeDependencies.persistenceDomain
+        return OrchestratorRuntimeService.cacheWarmerEnvironment(
+            domain: domain,
+            recordTouch: { conversationID, touch in _ = await domain.recordCacheTouch(conversationID: conversationID, touch: touch) },
+            logger: runtimeDependencies.logger
+        )
+    }
+
     /// Turns computer use on: conversations gain a `delegate_computer_use` tool that runs the computer-use
     /// specialist against the configuration's display targets. Installing again replaces the configuration.
     public nonisolated func installComputerUse(_ configuration: ComputerUseConfiguration) {
@@ -842,10 +912,27 @@ public actor HarnessRuntimeSession {
     ) {
         let installation = runtimeDependencies.computerUse
         installation.install(configuration, publish: publish)
+        configuration.registry.deviceDisplays.install(DeviceDisplays(
+            devices: runtimeDependencies.devices, connections: deviceConnections, liveView: configuration.deviceLiveView
+        ))
+        let domain = runtimeDependencies.persistenceDomain
+        installation.principal.install {
+            await domain.modelConversation(id: $0).map { InputSubmitter.ownerPrincipal(accountID: $0.ownerAccountID) }
+        }
         installation.replays.setDiscovery(ComputerUseReplayDiscovery.discovery(
             persistence: runtimeDependencies.persistenceDomain,
             installation: installation
         ))
+    }
+
+    /// Adds the models on the owner's enrolled devices to a model manager. They come and go with the devices'
+    /// connections, and a request for one whose device is away fails instead of going to another model.
+    /// - Parameter accountID: The owner's account, where the Gateway has accounts.
+    public nonisolated func offerDeviceModels(in modelManager: ModelManager, accountID: UUID? = nil) async {
+        let models = DeviceModels(devices: runtimeDependencies.devices, calls: runtimeDependencies.deviceCalls)
+        let principal = InputSubmitter.ownerPrincipal(accountID: accountID)
+        await modelManager.installDeviceEntries { await models.entries(principal: principal, localHosts: $0) }
+        runtimeDependencies.deviceConnections.onReachable.install { [weak modelManager] in await modelManager?.deviceModelsChanged() }
     }
 
     /// Per-conversation computer-use controls for an in-process surface: answer requests, stop, take over.
@@ -979,7 +1066,8 @@ public actor HarnessRuntimeSession {
         metadata: JSON? = nil,
         interactionMode: InteractionMode = .chat,
         modeProfileID: String? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) async throws -> UUID {
@@ -991,7 +1079,8 @@ public actor HarnessRuntimeSession {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -1485,7 +1574,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         candidateToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel],
+        trustLevelByToolName: [String: TrustLevel],
         preApprovedToolNames: Set<String>
     ) async -> ContextEnginePrepareSubagentSpawnResult {
         let response = await contextEngine.prepareSubagentSpawn(
@@ -1507,7 +1596,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         toolName: String,
         permissionPolicy: SubAgentPermissionPolicy?,
-        trustLevel: SubAgentTrustLevel?
+        trustLevel: TrustLevel?
     ) async -> ContextEngineSubagentEndedResult {
         let response = await contextEngine.onSubagentEnded(
             request: ContextEngineSubagentEndedRequest(

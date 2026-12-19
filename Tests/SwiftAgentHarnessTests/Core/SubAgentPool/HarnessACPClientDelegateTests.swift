@@ -64,7 +64,7 @@ struct HarnessACPClientDelegateTests {
         var runtimeConfiguration = AgentRuntimeTurnConfiguration(
             managerConfiguration: .init(enableTools: true, enableAgents: true)
         )
-        runtimeConfiguration.inputTrustRaw = SubAgentTrustLevel.unknownParty.rawValue
+        runtimeConfiguration.inputTrustRaw = TrustLevel.unknownParty.rawValue
         var resolved = ResolvedModeProfile.builtIn(for: conversation.interactionMode)
         resolved.tools = ModeProfileToolsSlice(
             allow: ["*"],

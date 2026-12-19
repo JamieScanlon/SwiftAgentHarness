@@ -104,6 +104,7 @@ One process pool, but every stateful backend partitioned by namespace: database 
 
 - [core/README.md](./README.md) — the single-user Gateway assumption this page relaxes
 - [library-vs-server-boundary.md](./library-vs-server-boundary.md) — the contract work that makes per-tenant instances cheap
+- [placement-and-devices.md](./placement-and-devices.md) — the sibling axis: one owner across many devices, and why that case needs device identity rather than tenancy
 - [communication-layer/README.md](./communication-layer/README.md) — connection auth, per-topic authorization, the server-scoped topic taxonomy re-scoped here
 - [model-pool/README.md](./model-pool/README.md) — budget scopes, scheduler, prompt/response cache, and the multi-tenant router alternative
 - [memory/README.md](./memory/README.md) — the recall and consolidation machinery that tenant walls must contain

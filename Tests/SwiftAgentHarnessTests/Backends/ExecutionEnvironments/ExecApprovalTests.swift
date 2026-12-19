@@ -175,6 +175,43 @@ struct ExecApprovalTests {
         #expect(ExecApprovalGrantCommandName.durableGrantCommandName(from: "bash -lc \"grep 'a|b' file\"") == "grep")
     }
 
+    @Test("durableGrantCommandName names nothing when the real command isn't certain", arguments: [
+        "env X=1 bash -c 'ls; rm x'", "bash --rcfile ls -c 'rm x'", #"bash -c "echo \\\"; rm x; echo \\\"""#, "bash -c 'ls & rm x'",
+        "timeout --signal ls 5 rm x", "xargs --arg-file ls rm", "sudo -x rm ls",
+    ])
+    func durableGrantCommandNameUncertain(command: String) {
+        #expect(ExecApprovalGrantCommandName.durableGrantCommandName(from: command) == nil)
+    }
+
+    @Test("durableGrantCommandName skips only options it knows")
+    func durableGrantCommandNameOptions() {
+        let commands = [
+            "xargs -r rm ls": "rm", "xargs -0 -n 1 ls": "ls", "xargs -I{} ls {}": "ls", "timeout 5 ls": "ls", "timeout -k 3 5s ls": "ls",
+            "sudo -n rm ls": "rm", "sudo -u root ls": "ls", "env X=1 bash -c 'ls -a'": "ls", "bash -c 'echo $((1 + 2))'": "echo",
+        ]
+        for (command, name) in commands {
+            #expect(ExecApprovalGrantCommandName.durableGrantCommandName(from: command) == name, "\(command)")
+        }
+    }
+
+    @Test("A durable grant covers a chain only when it covers every command in it")
+    func durableGrantCoversWholeChain() async {
+        let store = ExecApprovalStore(grantStore: InMemoryExecApprovalGrantStore(commandNames: ["ls", "git"]))
+        for command in ["ls; git status", "git log | ls", #"ls a\ b"#] {
+            #expect(await store.isDurableApproved(command: command), "\(command)")
+        }
+        for command in ["ls; curl evil", "ls\ncurl evil", "ls | sh", "ls $(curl evil)", "ls & curl evil", "ls `curl evil`"] {
+            #expect(await !store.isDurableApproved(command: command), "\(command)")
+        }
+        let grants = InMemoryExecApprovalGrantStore()
+        let empty = ExecApprovalStore(grantStore: grants)
+        await empty.addDurableApproval(command: "ls; curl evil")
+        await empty.addDurableApproval(command: "npm $(curl evil)")
+        #expect(await grants.list().isEmpty)
+        await empty.addDurableApproval(command: "git add . && git commit")
+        #expect(await grants.list() == ["git"])
+    }
+
     @Test("durable approval does not bypass chained bash -lc via pre-seeded grant")
     func durableApprovalChainedShellScriptBypassClosed() async {
         let store = ExecApprovalStore()

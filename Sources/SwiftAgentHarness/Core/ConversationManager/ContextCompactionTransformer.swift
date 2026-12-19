@@ -297,22 +297,36 @@ public struct ContextCompactionTransformer: ConversationTransforming {
         toolResultFormattingConfiguration: ToolResultFormattingConfiguration = .default,
         logger: Logger? = nil,
         providerFactory: (any ContextCompactionProviderFactoring)? = nil,
-        scheduling: ContextCompactionLLMScheduling? = nil
+        scheduling: ContextCompactionLLMScheduling? = nil,
+        sharesConversationCache: Bool = false
+    ) -> ContextCompactionTransformer {
+        makeProduction(
+            config: config,
+            toolResultFormattingConfiguration: toolResultFormattingConfiguration,
+            logger: logger,
+            providerFactory: providerFactory,
+            scheduling: scheduling,
+            cacheSharing: sharesConversationCache ? .shared : nil
+        )
+    }
+
+    static func makeProduction(
+        config: ContextCompactionConfiguration,
+        toolResultFormattingConfiguration: ToolResultFormattingConfiguration,
+        logger: Logger?,
+        providerFactory: (any ContextCompactionProviderFactoring)?,
+        scheduling: ContextCompactionLLMScheduling?,
+        cacheSharing: CacheSharingRequestBook?
     ) -> ContextCompactionTransformer {
         let resolvedFactory = providerFactory ?? DefaultContextCompactionProviderFactory()
-        if let provider = resolvedFactory.makeProvider(config: config, logger: logger, scheduling: scheduling) {
-            return ContextCompactionTransformer(
-                config: config,
-                toolResultFormattingConfiguration: toolResultFormattingConfiguration,
-                logger: logger,
-                summarizer: provider.summarizer,
-                turnSummarizer: provider.turnSummarizer
-            )
-        }
+        let provider = resolvedFactory.makeProvider(config: config, logger: logger, scheduling: scheduling)
+        let aux = provider?.summarizer ?? OllamaContextCompactionSummarizer(config: config, logger: logger, scheduling: nil)
         return ContextCompactionTransformer(
             config: config,
             toolResultFormattingConfiguration: toolResultFormattingConfiguration,
-            logger: logger
+            logger: logger,
+            summarizer: cacheSharing.map { CacheSharingCompactionSummarizer(fallback: aux, book: $0, logger: logger) } ?? aux,
+            turnSummarizer: provider?.turnSummarizer
         )
     }
 
@@ -367,11 +381,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
 
         let modelLimitForSplit = input.compactionModelContextLimitTokens ?? config.fallbackContextLimitTokens
         let splitBase = input.compactionSplitBaseMessages ?? input.messages
-        let segments = ContextCompactionCheckpointSupport.splitForCompaction(
-            splitBase,
-            config: config,
-            modelContextLimitTokens: modelLimitForSplit
-        )
+        let segments = input.segments(config: config, modelContextLimitTokens: modelLimitForSplit, splitBase: splitBase)
         let injectedPrefix = input.compactionInjectedPrefixMessages ?? []
         let head = injectedPrefix + segments.head
         let tail = segments.tail
@@ -398,6 +408,26 @@ public struct ContextCompactionTransformer: ConversationTransforming {
 
         let effectiveMiddle = input.compactionEffectiveMiddle ?? originalMiddleMessages
         let middleBudget = max(0, config.maxCompactedMiddleMessages)
+        if let held = input.compactionHeldSummary, middleBudget > 0 {
+            let reinjection = ContextCompactionReinjectionCollector.collectMessages(
+                head: head,
+                middle: effectiveMiddle,
+                tail: tail,
+                skills: input.compactionReinjectableSkills,
+                instructionContext: input.compactionPostCompactionInstructionContext,
+                config: config,
+                conversationID: input.conversation.conversationID
+            )
+            let output = summarizedOutput(
+                head: head,
+                summarizedMiddle: Self.validateCompactedMiddleMessages(held, maxMessages: middleBudget),
+                tail: tail,
+                originalMiddleMessages: originalMiddleMessages,
+                reinjectionMessages: reinjection
+            )
+            logContextOutput(output)
+            return output
+        }
         if middleBudget == 0 {
             var minimal: [Message] = []
             minimal.append(contentsOf: head)

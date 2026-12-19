@@ -270,12 +270,12 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         )
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
-        let cwd = try withCatalog { try catalog.fetchCatalogConversation(id: conversationID)?.cwd }
+        let workspace = try withCatalog { try catalog.fetchCatalogConversation(id: conversationID)?.workspace }
         let header = SessionJSONLHeader(
             version: SessionJSONLTranscriptFormat.currentWriteHeaderVersion,
             id: conversationID.uuidString,
             timestamp: iso.string(from: Date()),
-            cwd: cwd
+            workspace: workspace
         )
         try SessionJSONLTranscriptWriter.rewriteTranscript(
             fileURL: jsonlURL,
@@ -1119,6 +1119,63 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         try withCatalog { try catalog.upsertStateMeta(key: key, value: value) }
     }
 
+    func removeStateMetaValue(key: String) throws {
+        try withCatalog { try catalog.deleteStateMeta(key: key) }
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        try withCatalog { try catalog.fetchProjectLocations() }
+    }
+
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws {
+        try withCatalog { try catalog.upsertProjectLocation(location) }
+    }
+
+    func devices() throws -> [DeviceRecord] {
+        try withCatalog { try catalog.fetchDeviceTable(.devices) }
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.devices, id: device.deviceId, record: device) }
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        try withCatalog { try catalog.fetchDeviceTable(.sessions) }
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.sessions, id: session.sessionId, record: session) }
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        let records: [DeviceInstructionRecord] = try withCatalog { try catalog.fetchDeviceTable(.instructions, id: key) }
+        return records.first
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.instructions, id: record.key, record: record) }
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        try withCatalog { try catalog.fetchDeviceTable(.capabilities) }
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.capabilities, id: capabilities.deviceId, record: capabilities) }
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        try withCatalog { try catalog.fetchDeviceTable(.calls) }
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.calls, id: record.callId, record: record) }
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        try withCatalog { try catalog.deleteFromDeviceTable(.calls, id: callId) }
+    }
+
     // MARK: - README SessionBackend
 
     func createConversation(_ params: SessionConversationCreationParams) throws -> SessionCatalogRecord {
@@ -1247,14 +1304,14 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         switch patch.interactionModeRaw { case .unchanged: break; case .set(let v): record.interactionModeRaw = v }
         switch patch.modeProfileID { case .unchanged: break; case .set(let v): record.modeProfileID = v }
         switch patch.source { case .unchanged: break; case .set(let v): record.source = v }
-        switch patch.trustClass { case .unchanged: break; case .set(let v): record.trustClass = v }
+        switch patch.originTrust { case .unchanged: break; case .set(let v): record.originTrust = v }
         switch patch.parentConversationID { case .unchanged: break; case .set(let v): record.parentConversationID = v }
         switch patch.forkAnchorEntryID { case .unchanged: break; case .set(let v): record.forkAnchorEntryID = v }
         switch patch.headEntryId { case .unchanged: break; case .set(let v): record.headEntryId = v }
         switch patch.userID { case .unchanged: break; case .set(let v): record.userID = v }
         switch patch.lifecycleStateRaw { case .unchanged: break; case .set(let v): record.lifecycleStateRaw = v }
         switch patch.title { case .unchanged: break; case .set(let v): record.title = SessionTitleResolution.normalizedStoredTitle(v) }
-        switch patch.cwd { case .unchanged: break; case .set(let v): record.cwd = v }
+        switch patch.workspace { case .unchanged: break; case .set(let v): record.workspace = v }
         switch patch.endedAt { case .unchanged: break; case .set(let v): record.endedAt = v }
         switch patch.endReason { case .unchanged: break; case .set(let v): record.endReason = v }
         switch patch.toolCallCount { case .unchanged: break; case .set(let v): record.toolCallCount = v }

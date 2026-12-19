@@ -126,6 +126,8 @@ public struct ContextEngineSystemPromptAssemblyPolicyInput: Sendable {
     let routingPolicyTools: [String]
     let routingPolicySkills: [String]
     let providerContribution: SystemPromptContribution?
+    /// Pinned prompt series for a binding that caches; nil sends a fresh render every request.
+    let promptSeries: PromptSeriesPolicy?
 
     init(
         resolvedModeProfile: ResolvedModeProfile,
@@ -135,8 +137,10 @@ public struct ContextEngineSystemPromptAssemblyPolicyInput: Sendable {
         toolPolicySignature: String,
         routingPolicyTools: [String],
         routingPolicySkills: [String],
-        providerContribution: SystemPromptContribution? = nil
+        providerContribution: SystemPromptContribution? = nil,
+        promptSeries: PromptSeriesPolicy? = nil
     ) {
+        self.promptSeries = promptSeries
         self.resolvedModeProfile = resolvedModeProfile
         self.strictAgentHarnessPrompts = strictAgentHarnessPrompts
         self.includeAgentSkills = includeAgentSkills
@@ -219,6 +223,8 @@ public struct ContextEngineSystemPromptAssemblyArtifact: Sendable {
     let replaySpecDigest: String?
     let sectionProvenance: [String: String]?
     let frozenSkillsIndexXML: String?
+    /// What the assembly did to the pinned prompt series.
+    var promptSeries: PromptSeriesOutcome?
 
     init(
         metadata: [String: String],
@@ -464,6 +470,10 @@ public struct ContextEngineAssembleResult: Sendable {
     let compactionLowSavings: Bool
     let projectedMemorySelectionKeys: [String]
     let cacheExpiredHygieneWindow: Bool
+    /// Tool results TTL pruning cleared in this pass, for the caller to persist so later requests replay them.
+    let cacheTTLPruningTrim: ContextCacheTTLPruningTrim?
+    /// A pin or an update to append to the history as raw messages once the request that carries them is sent.
+    var promptSeriesMessages: [Message] = []
 
     init(
         messages: [Message],
@@ -479,7 +489,8 @@ public struct ContextEngineAssembleResult: Sendable {
         preCompactionMemoryFlush: ContextPreCompactionMemoryFlushSpec? = nil,
         compactionLowSavings: Bool = false,
         projectedMemorySelectionKeys: [String] = [],
-        cacheExpiredHygieneWindow: Bool = false
+        cacheExpiredHygieneWindow: Bool = false,
+        cacheTTLPruningTrim: ContextCacheTTLPruningTrim? = nil
     ) {
         self.messages = messages
         self.transformOutput = transformOutput
@@ -495,6 +506,7 @@ public struct ContextEngineAssembleResult: Sendable {
         self.compactionLowSavings = compactionLowSavings
         self.projectedMemorySelectionKeys = projectedMemorySelectionKeys
         self.cacheExpiredHygieneWindow = cacheExpiredHygieneWindow
+        self.cacheTTLPruningTrim = cacheTTLPruningTrim
     }
 }
 
@@ -550,7 +562,7 @@ public struct ContextEnginePrepareSubagentSpawnRequest: Sendable {
     let runID: UUID?
     let candidateToolNames: [String]
     let permissionPolicyByToolName: [String: SubAgentPermissionPolicy]
-    let trustLevelByToolName: [String: SubAgentTrustLevel]
+    let trustLevelByToolName: [String: TrustLevel]
     let preApprovedToolNames: Set<String>
     let compositionMode: SubagentPromptCompositionMode?
     let parentConversationID: UUID?
@@ -563,7 +575,7 @@ public struct ContextEnginePrepareSubagentSpawnRequest: Sendable {
         runID: UUID?,
         candidateToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel],
+        trustLevelByToolName: [String: TrustLevel],
         preApprovedToolNames: Set<String>,
         compositionMode: SubagentPromptCompositionMode? = nil,
         parentConversationID: UUID? = nil,
@@ -635,7 +647,7 @@ public struct ContextEngineSubagentEndedRequest: Sendable {
     let runID: UUID?
     let toolName: String
     let permissionPolicy: SubAgentPermissionPolicy?
-    let trustLevel: SubAgentTrustLevel?
+    let trustLevel: TrustLevel?
 }
 
 /// Deterministic CE artifact produced after sub-agent tool completion.
