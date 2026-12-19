@@ -220,6 +220,14 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     /// Records a location, replacing what was known about the same device and root.
     func recordProjectLocation(_ location: ProjectLocationRecord) throws
 
+    /// The owner's enrolled devices, revoked ones included.
+    func devices() throws -> [DeviceRecord]
+    /// Records a device, replacing what was known under the same id.
+    func saveDevice(_ device: DeviceRecord) throws
+    /// Every device sign-in, revoked ones included.
+    func deviceSessions() throws -> [DeviceSessionRecord]
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws
+
     /// README `agent_dir`.
     func sessionAgentDirectory(agentId: String) throws -> URL
 
@@ -641,6 +649,22 @@ extension HarnessSessionPersistence {
     func recordProjectLocation(_ location: ProjectLocationRecord) throws {
         _ = location
         throw SessionPersistenceError.unsupportedOperation("recordProjectLocation")
+    }
+
+    func devices() throws -> [DeviceRecord] {
+        throw SessionPersistenceError.unsupportedOperation("devices")
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDevice")
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        throw SessionPersistenceError.unsupportedOperation("deviceSessions")
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceSession")
     }
 
     func sessionAgentDirectory(agentId: String) throws -> URL {

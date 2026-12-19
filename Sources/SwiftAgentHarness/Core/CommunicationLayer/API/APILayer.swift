@@ -96,6 +96,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiComputerUseControl() async -> ComputerUseControlService?
     /// The secrets backend, for answering masked credential prompts; nil when the host has none.
     func apiSecrets() async -> SecretsService?
+    /// The owner's enrolled devices; nil when this boundary has no session store.
+    func apiDevices() async -> DevicesAPIService?
     /// The projects conversations work in; nil when this boundary has no session store.
     func apiProjects() async -> ProjectsService?
     /// A blob this conversation references: an attachment, a message image, or an image on a pending approval card.
@@ -671,6 +673,10 @@ extension APILayerConversationManaging {
     }
 
     func apiSecrets() async -> SecretsService? {
+        nil
+    }
+
+    func apiDevices() async -> DevicesAPIService? {
         nil
     }
 
@@ -1358,7 +1364,9 @@ public actor APILayer {
         // API route group (per-client selection scope via ``ClientSessionMiddleware``).
         let api = app.grouped("api").grouped(ClientSessionMiddleware(
             logger: logger,
-            accessTokenValidator: apiAccessTokenValidator
+            accessTokenValidator: apiAccessTokenValidator,
+            requiresCredential: tenancyPolicySettings.requireCredentialOnEveryRequest,
+            devices: { await chatGateway.conversation.apiDevices()?.service }
         ))
         let dependencies = APILayerRouteDependencies(
             gateway: chatGateway,

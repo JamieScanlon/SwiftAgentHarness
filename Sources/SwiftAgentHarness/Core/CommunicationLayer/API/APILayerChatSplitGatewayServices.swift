@@ -130,6 +130,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         await backend.apiSecrets()
     }
 
+    func apiDevices() async -> DevicesAPIService? {
+        await backend.apiDevices()
+    }
+
     func apiProjects() async -> ProjectsService? {
         await backend.apiProjects()
     }

@@ -1,0 +1,162 @@
+import Foundation
+import NIOCore
+import Testing
+import Vapor
+import VaporTesting
+@testable import SwiftAgentHarness
+
+@Suite("APILayer device routes")
+struct APILayerDevicesRouteTests {
+    private let clock = DeviceTestClock()
+    private let service: DeviceService
+    private let conversationID = UUID()
+
+    init() {
+        let clock = clock
+        service = DeviceService(store: TestDeviceStore(), now: { clock.now })
+    }
+
+    private func withRoutes(
+        requiresCredential: Bool = false,
+        runtime: any APILayerChatRuntimeManaging = ProtocolOnlyRuntimeGatewayStub(),
+        _ body: @escaping @Sendable (Application) async throws -> Void
+    ) async throws {
+        let conversation = InputRouteSupport.conversation(id: conversationID, currentRunID: nil)
+        let stub = ProtocolOnlyConversationGatewayStub(
+            conversationsByID: [conversationID: conversation],
+            devices: DevicesAPIService(service: service, openWork: { _ in DeviceOpenWork() })
+        )
+        let api = APILayer(port: 0)
+        await api.setTenancyPolicySettings(TenancyPolicySettings(
+            requireAuthenticatedOwnerOnMutations: false, requireCredentialOnEveryRequest: requiresCredential
+        ))
+        try await withApp { app async throws in
+            await api.configureRoutesForTesting(
+                app: app,
+                conversation: stub,
+                runtime: runtime,
+                modelProvider: APILayerRESTStubModelProvider(models: [APILayerRESTRouteTestSupport.makeTestModel()])
+            )
+            try await body(app)
+        }
+    }
+
+    private func call(
+        _ app: Application, _ method: HTTPMethod, _ path: String, token: String? = nil, body: [String: Any]? = nil
+    ) async throws -> (status: HTTPStatus, json: [String: Any]) {
+        var headers = HTTPHeaders()
+        if let token { headers.bearerAuthorization = BearerAuthorization(token: token) }
+        var buffer = ByteBuffer()
+        if let body {
+            headers.contentType = .json
+            buffer.writeData(try JSONSerialization.data(withJSONObject: body))
+        }
+        let response = try await app.testing().sendRequest(method, path, headers: headers, body: buffer)
+        let json = try? JSONSerialization.jsonObject(with: Data(response.body.readableBytesView)) as? [String: Any]
+        return (response.status, json ?? [:])
+    }
+
+    @Test("Pairing, confirming and signing in over the API")
+    func pairAndSignIn() async throws {
+        let mac = try await service.enrolled()
+        let phone = TestDevice()
+        try await withRoutes(requiresCredential: true) { app async throws in
+            let pairing = try await call(app, .POST, "/api/devices/pairings", token: mac.token)
+            #expect(pairing.status == .created)
+            let id = try #require(pairing.json["pairingId"] as? String)
+            let code = try #require(pairing.json["code"] as? String)
+            #expect(try await call(app, .GET, "/api/devices/pairings/\(id)", token: mac.token).json["device"] == nil)
+
+            let claim = try await call(app, .POST, "/api/devices/pairings/claim", body: [
+                "code": code, "name": "Phone", "class": "phone", "publicKey": phone.publicKey.text,
+                "signature": phone.sign(.pairing(code: code, publicKey: phone.publicKey)).base64URLEncodedString(),
+            ])
+            #expect(claim.status == .accepted)
+            let deviceID = try #require(claim.json["deviceId"] as? String)
+
+            let wrong = try await call(app, .POST, "/api/devices/pairings/\(id)/confirm", token: mac.token, body: ["fingerprint": "0000"])
+            #expect(wrong.status == .badRequest)
+            let confirmed = try await call(
+                app, .POST, "/api/devices/pairings/\(id)/confirm", token: mac.token, body: ["fingerprint": phone.publicKey.fingerprint]
+            )
+            #expect(confirmed.status == .created)
+            #expect(confirmed.json["class"] as? String == "phone")
+
+            let challenge = try #require(
+                try await call(app, .POST, "/api/devices/sign-in/challenge", body: ["deviceId": deviceID]).json["challenge"] as? String
+            )
+            let signIn = try await call(app, .POST, "/api/devices/sign-in", body: [
+                "deviceId": deviceID, "challenge": challenge,
+                "signature": phone.sign(.signIn(deviceID: deviceID, challenge: challenge)).base64URLEncodedString(),
+            ])
+            #expect(signIn.status == .ok)
+            let token = try #require(signIn.json["token"] as? String)
+            let listed = try await call(app, .GET, "/api/devices", token: token)
+            #expect((listed.json["devices"] as? [[String: Any]])?.count == 2)
+        }
+    }
+
+    @Test("Nobody without a trusted device can enroll, change or revoke one")
+    func anonymousIsRefused() async throws {
+        let mac = try await service.enrolled()
+        let watch = try await service.enrolled(name: "Watch", deviceClass: .watch)
+        let id = mac.identity.deviceId
+        try await withRoutes { app async throws in
+            for token in [nil, watch.token] {
+                #expect(try await call(app, .POST, "/api/devices/pairings", token: token).status == .forbidden)
+                #expect(try await call(app, .PATCH, "/api/devices/\(id)", token: token, body: ["name": "Mine"]).status == .forbidden)
+                #expect(try await call(app, .DELETE, "/api/devices/\(id)", token: token).status == .forbidden)
+            }
+            #expect(try await call(app, .GET, "/api/devices").status == .forbidden)
+            #expect(try await call(app, .DELETE, "/api/devices/sessions/\(watch.identity.sessionId)", token: watch.token).status == .noContent)
+        }
+    }
+
+    @Test("A revoked or lapsed token is refused by name everywhere, never treated as anonymous")
+    func deadTokens() async throws {
+        let mac = try await service.enrolled()
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        try await withRoutes { app async throws in
+            #expect(try await call(app, .GET, "/api/conversations", token: phone.token).status == .ok)
+            #expect(try await call(app, .DELETE, "/api/devices/\(phone.identity.deviceId)", token: mac.token).status == .noContent)
+            #expect(try await call(app, .GET, "/api/conversations", token: phone.token).status == .unauthorized)
+            clock.advance(by: 901)
+            let lapsed = try await call(app, .GET, "/api/conversations", token: mac.token)
+            #expect(lapsed.status == .unauthorized)
+            #expect(lapsed.json["code"] as? String == "DeviceTokenExpired")
+        }
+    }
+
+    @Test("A Gateway that requires a credential turns away a caller that dropped its token, but not its own process")
+    func requiredCredential() async throws {
+        let mac = try await service.enrolled()
+        try await withRoutes(requiresCredential: true) { app async throws in
+            let bare = try await call(app, .GET, "/api/conversations")
+            #expect(bare.status == .unauthorized)
+            #expect(bare.json["code"] as? String == "CredentialRequired")
+            #expect(try await call(app, .GET, "/api/devices").status == .unauthorized)
+            #expect(try await call(app, .GET, "/api/conversations", token: mac.token).status == .ok)
+            let own = try await EmbeddedHarnessInProcessHTTP.perform(
+                app: app, method: .GET, path: "/api/conversations", headers: HTTPHeaders(), body: ByteBuffer()
+            )
+            #expect(own.status == .ok)
+        }
+    }
+
+    @Test("A message from a device is the owner's, and records the session it came through")
+    func messageProvenance() async throws {
+        let mac = try await service.enrolled()
+        let runtime = InputRouteRuntimeStub { _ in
+            AppendInputOutcome(response: AppendInputResponseBody(.started(inputID: UUID(), runID: UUID(), messageID: UUID())))
+        }
+        let path = "/api/conversations/\(conversationID.uuidString)/messages"
+        try await withRoutes(runtime: runtime) { app async throws in
+            #expect(try await call(app, .POST, path, token: mac.token, body: ["message": "hi"]).status == .created)
+        }
+        let submitter = try #require(await runtime.recorder.commands.first).submitter
+        #expect(submitter.authSource == .deviceSession(mac.identity.sessionId))
+        #expect(submitter.inputTrustRaw == TrustLevel.userDirect.rawValue)
+        #expect(submitter.senderIsOwner == true)
+        #expect(submitter.principal == InputSubmitter.localPrincipal)
+    }
+}

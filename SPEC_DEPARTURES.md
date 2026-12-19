@@ -666,3 +666,30 @@ Spec: `surfaces/triggers/`.
 - Session-scoped rows die with the process but are not dropped on conversation reset (no lifecycle hook is wired).
 - `schedule_update`'s approval gate is a hard refusal rather than an approval prompt, pending the phase-3 tool
   consolidation.
+
+## Placement and devices
+
+Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
+
+### Departures
+
+1. **The Gateway's device id.** The machine running the Gateway is always the device `gateway`. It isn't enrolled and
+   has no key. The spec doesn't say what a workspace on the Gateway's own disk names.
+2. **`DeviceRecord.principal`.** A device record carries the principal it signs in as. The spec puts the principal only
+   on the session, which leaves nothing to say whose device it is before the first sign-in.
+3. **Two key types.** `publicKey` is `ed25519:…` or `p256:…`, because a Secure Enclave only holds P-256 keys.
+4. **Tokens don't survive a Gateway restart.** Sessions are stored and tokens aren't, so after a restart a device signs
+   in again with its key. A lapsed token answers `DeviceTokenExpired`; only a revoked one answers `DeviceRevoked`.
+5. **A Gateway still answers callers without a credential by default.** `requireCredentialOnEveryRequest` turns that
+   off. Existing local clients have no device key, so turning it on for everyone would lock them out. Until it is on,
+   a revoked device can still reach the API as an anonymous caller if it can reach the port.
+6. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
+   account token alone isn't enough. Listing and revoking work with an account token, so a lost phone can be cut off
+   from anywhere.
+
+### Questions for the spec
+
+1. **`RiskClass` is used but never defined.** Swift uses `read < write < execute < elevated`.
+2. **The first device.** Enrollment needs an already trusted device, and nothing says how the first one gets in. Swift
+   lets the process running the Gateway enroll it.
+3. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.

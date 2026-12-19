@@ -32,6 +32,14 @@ public enum HarnessRuntimeSessionFactory {
         let orchestratorSessionRuntimeService: OrchestratorSessionRuntimeService
         public let channelRegistryHolder: ChannelRegistryHolder
 
+        var devicesAPIService: DevicesAPIService {
+            let runtime = agentRuntimeSessionService
+            return DevicesAPIService(
+                service: orchestratorRuntimeService.deps.devices,
+                openWork: { try await runtime.openWork(deviceID: $0) }
+            )
+        }
+
         var projectsService: ProjectsService {
             let runtime = orchestratorRuntimeService
             return ProjectsService(

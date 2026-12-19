@@ -596,7 +596,24 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             lifecycle: conversation.lifecycle,
             parentChainState: capture.isDelegation ? await delegationChainState(parentRef: capture.authSource.ref) : nil
         )
-        return await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        guard let sessionID = capture.authSource.deviceSessionID else {
+            return await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        }
+        let identity: DeviceSessionIdentity
+        do {
+            switch try await deps.devices.sessionStanding(sessionID) {
+            case .revoked(let reason): return .revoked(reason: reason)
+            case .active(let active): identity = active
+            }
+        } catch {
+            return .unavailable(reason: "device_records_unavailable")
+        }
+        // The host's own check still has its say about the person behind the device.
+        let verdict = await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        if case .holds(nil) = verdict {
+            return .holds(ownerVerdict: identity.owns(conversationOwnedBy: conversation.ownerAccountID))
+        }
+        return verdict
     }
 
     /// The state of the parent chain a delegated child acts for. The delegation's `ref` is the parent conversation;

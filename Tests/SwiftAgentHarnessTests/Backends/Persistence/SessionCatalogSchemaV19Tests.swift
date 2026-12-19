@@ -64,7 +64,7 @@ struct SessionCatalogSchemaV19Tests {
 
         for _ in 0..<2 {
             let catalog = try SQLiteSessionCatalog(fileURL: url)
-            #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == 19)
+            #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == 20)
             let migrated = try rows.map { try #require(try catalog.fetchCatalogConversation(id: $0.id)) }
             #expect(migrated.map(\.workspace) == [.gateway(root: "/work/app"), nil, nil, .gateway(root: "/work/app")])
             #expect(migrated.map(\.originTrust) == [.userDirect, .userDeferred, nil, .unknownParty])

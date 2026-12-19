@@ -18,6 +18,13 @@ private struct RequestInputSourceKey: StorageKey {
 
 extension Request {
     var inProcessInputSource: InProcessInputSource? { storage[RequestInputSourceKey.self] }
+
+    /// Whether the harness's own process sent this request, with no wire in between.
+    var isInProcess: Bool { storage[InProcessRequestKey.self] == true }
+}
+
+private struct InProcessRequestKey: StorageKey {
+    typealias Value = Bool
 }
 
 /// Dispatches HTTP requests through a Vapor application's route pipeline without a listen socket.
@@ -50,6 +57,7 @@ enum EmbeddedHarnessInProcessHTTP {
             on: eventLoop
         )
         request.storage[RequestInputSourceKey.self] = source
+        request.storage[InProcessRequestKey.self] = true
 
         let response = try await app.responder.respond(to: request).get()
         let responseBody = try await response.body.collect(on: eventLoop).get()

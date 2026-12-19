@@ -545,6 +545,90 @@
       "tenancy_guard": "createMutation",
       "source_file": "Sources/SwiftAgentHarness/Surfaces/Triggers/HTTP/TriggerChannelAdminRouteRegistrar.swift",
       "handler_anchor": "channelsPath.post(\":channel\", \"resume\")"
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.get { req"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/devices/{deviceId}",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.patch(\":deviceId\")"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/{deviceId}",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.delete(\":deviceId\")"
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices/{deviceId}/work",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.get(\":deviceId\", \"work\")"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/sessions/{sessionId}",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.delete(\"sessions\", \":sessionId\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/devices/pairings",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"pairings\") {"
+    },
+    {
+      "method": "POST",
+      "path": "/api/devices/pairings/claim",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"pairings\", \"claim\")"
+    },
+    {
+      "method": "GET",
+      "path": "/api/devices/pairings/{pairingId}",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.get(\"pairings\", \":pairingId\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/devices/pairings/{pairingId}/confirm",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"pairings\", \":pairingId\", \"confirm\")"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/devices/pairings/{pairingId}",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.delete(\"pairings\", \":pairingId\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/devices/sign-in/challenge",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"sign-in\", \"challenge\")"
+    },
+    {
+      "method": "POST",
+      "path": "/api/devices/sign-in",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"sign-in\") {"
     }
   ]
 }

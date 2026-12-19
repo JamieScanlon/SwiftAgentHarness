@@ -572,6 +572,22 @@ extension ConversationPersistenceDomain {
         )
     }
 
+    func devices() throws -> [DeviceRecord] {
+        try stack.conversationManager.harnessSessionPersistence.devices()
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDevice(device)
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceSessions()
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceSession(session)
+    }
+
     func projectLocations() throws -> [ProjectLocationRecord] {
         try stack.conversationManager.harnessSessionPersistence.projectLocations()
     }

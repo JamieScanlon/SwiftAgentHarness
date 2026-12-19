@@ -6,7 +6,7 @@ import Vapor
 import VaporTesting
 @testable import SwiftAgentHarness
 
-private actor InputRouteRecorder {
+actor InputRouteRecorder {
     var commands: [AppendInputCommand] = []
     var cancels: [(InputSubmitter?, CancelPendingInputs)] = []
     var withdrawRequesters: [InputSubmitter] = []
@@ -23,7 +23,7 @@ private actor InputRouteRecorder {
 }
 
 /// Answers `appendInput` with a scripted outcome or error and records what the route sent.
-private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable {
+final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable {
     let recorder = InputRouteRecorder()
     let appendResult: @Sendable (AppendInputCommand) throws -> AppendInputOutcome
     let pending: [PendingInput]
@@ -136,7 +136,7 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
     }
 }
 
-private enum InputRouteSupport {
+enum InputRouteSupport {
     static func conversation(id: UUID, currentRunID: UUID? = nil) -> ModelConversation {
         var conversation = ModelConversation(
             id: id,

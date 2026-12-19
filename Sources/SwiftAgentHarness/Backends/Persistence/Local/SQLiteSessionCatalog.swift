@@ -20,7 +20,7 @@ enum SQLiteSessionCatalogError: Error, Sendable {
 /// Single-file SQLite catalog (`catalog.sqlite`). Not `Sendable`; owned by ``LocalHarnessSessionPersistence`` on one isolation domain.
 final class SQLiteSessionCatalog {
     /// Highest schema version this build can open (migrations target this); opening a newer DB yields ``SQLiteSessionCatalogError/schemaNewerThanBinary``.
-    static let kSupportedCatalogSchemaVersion = 19
+    static let kSupportedCatalogSchemaVersion = 20
 
     private var db: OpaquePointer?
     private let agentId: String
@@ -245,6 +245,7 @@ final class SQLiteSessionCatalog {
         try migrateSchemaV17ConversationKindColumns()
         try migrateSchemaV18RenameControlPlaneRevisionColumn()
         try migrateSchemaV19WorkspaceTrustAndProjects()
+        try migrateSchemaV20Devices()
         let v = try currentSchemaVersion()
         if v > Self.kSupportedCatalogSchemaVersion {
             throw SQLiteSessionCatalogError.schemaNewerThanBinary(found: v, supported: Self.kSupportedCatalogSchemaVersion)
@@ -610,6 +611,21 @@ final class SQLiteSessionCatalog {
             try exec("CREATE INDEX IF NOT EXISTS idx_project_locations_project ON project_locations(project_id);")
             try exec("CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);")
             try exec("UPDATE schema_version SET version = 19 WHERE id = 1;")
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func migrateSchemaV20Devices() throws {
+        guard try currentSchemaVersion() < 20 else { return }
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            for table in DeviceTable.allCases {
+                try exec("CREATE TABLE IF NOT EXISTS \(table.rawValue) (id TEXT PRIMARY KEY, record_json TEXT NOT NULL);")
+            }
+            try exec("UPDATE schema_version SET version = 20 WHERE id = 1;")
             try exec("COMMIT;")
         } catch {
             try? exec("ROLLBACK;")
@@ -2197,6 +2213,47 @@ final class SQLiteSessionCatalog {
             ))
         }
         return locations
+    }
+
+    // MARK: - Devices
+
+    enum DeviceTable: String, CaseIterable {
+        case devices
+        case sessions = "device_sessions"
+    }
+
+    func upsertDeviceTable(_ table: DeviceTable, id: String, record: some Encodable) throws {
+        guard let db else { return }
+        let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        let sql = """
+        INSERT INTO \(table.rawValue) (id, record_json) VALUES (?, ?)
+        ON CONFLICT(id) DO UPDATE SET record_json = excluded.record_json;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, id)
+        bindOptionalText(stmt, 2, json)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
+    /// A row that doesn't decode throws: skipping it could forget that a device was revoked.
+    func fetchDeviceTable<Record: Decodable>(_ table: DeviceTable) throws -> [Record] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT record_json FROM \(table.rawValue) ORDER BY id;", -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        var rows: [Data] = []
+        try forEachRow(stmt) { row in
+            rows.append(Data(String(cString: sqlite3_column_text(row, 0)).utf8))
+        }
+        return try rows.map { try JSONDecoder().decode(Record.self, from: $0) }
     }
 
     func fetchStateMeta(key: String) throws -> String? {

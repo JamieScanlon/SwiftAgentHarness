@@ -20,6 +20,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
     private let computerUse: ComputerUseInstallation?
     private let secrets: SecretsService?
     private let projects: ProjectsService?
+    private let devices: DevicesAPIService?
 
     init(
         catalog: any ConversationCatalogServicing,
@@ -33,8 +34,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         subAgentCompletion: any SubAgentCompletionIngressServicing,
         computerUse: ComputerUseInstallation? = nil,
         secrets: SecretsService? = nil,
-        projects: ProjectsService? = nil
+        projects: ProjectsService? = nil,
+        devices: DevicesAPIService? = nil
     ) {
+        self.devices = devices
         self.projects = projects
         self.secrets = secrets
         self.catalog = catalog
@@ -268,6 +271,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
 
     func apiSecrets() async -> SecretsService? {
         secrets
+    }
+
+    func apiDevices() async -> DevicesAPIService? {
+        devices
     }
 
     func apiProjects() async -> ProjectsService? {

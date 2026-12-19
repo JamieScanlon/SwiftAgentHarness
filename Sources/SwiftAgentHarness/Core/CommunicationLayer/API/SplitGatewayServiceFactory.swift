@@ -12,6 +12,7 @@ public struct HarnessRuntimeGraph {
     var computerUse: ComputerUseInstallation?
     var secrets: SecretsService?
     var projects: ProjectsService?
+    var devices: DevicesAPIService?
 }
 
 /// Explicit gateway service instances built without a monolithic host owner.
@@ -29,6 +30,7 @@ public struct HarnessServiceGraph {
     var computerUse: ComputerUseInstallation?
     var secrets: SecretsService?
     var projects: ProjectsService?
+    var devices: DevicesAPIService?
 
     var conversationAdapter: APILayerConversationAdapter {
         APILayerConversationAdapter(
@@ -43,7 +45,8 @@ public struct HarnessServiceGraph {
             subAgentCompletion: subAgentCompletion,
             computerUse: computerUse,
             secrets: secrets,
-            projects: projects
+            projects: projects,
+            devices: devices
         )
     }
 
@@ -82,7 +85,8 @@ public enum SplitGatewayServiceFactory {
             ),
             computerUse: runtimeGraph.computerUse,
             secrets: runtimeGraph.secrets,
-            projects: runtimeGraph.projects
+            projects: runtimeGraph.projects,
+            devices: runtimeGraph.devices
         )
     }
 
@@ -127,7 +131,8 @@ public enum SplitGatewayServiceFactory {
             subAgentCompletion: subAgentCompletion,
             computerUse: services.subAgentSpawnService.deps.computerUse,
             secrets: services.subAgentSpawnService.deps.secrets,
-            projects: services.projectsService
+            projects: services.projectsService,
+            devices: services.devicesAPIService
         )
     }
 
@@ -148,7 +153,8 @@ public enum SplitGatewayServiceFactory {
             subAgentCompletion: subAgentCompletion,
             computerUse: host.runtimeDependencies.computerUse,
             secrets: host.runtimeDependencies.secrets,
-            projects: await host.projectsService
+            projects: await host.projectsService,
+            devices: await host.services.devicesAPIService
         )
     }
 

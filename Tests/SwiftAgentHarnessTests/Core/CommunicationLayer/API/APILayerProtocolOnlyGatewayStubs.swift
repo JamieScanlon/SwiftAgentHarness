@@ -16,6 +16,7 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     private let previewContextCompactionResult: ContextCompactionPreviewResult?
     private let conversationsByID: [UUID: ModelConversation]
     private let computerUse: ComputerUseControlService?
+    private let devices: DevicesAPIService?
 
     init(
         defaultSystemPrompt: String = "",
@@ -29,8 +30,10 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
         resolveToolApprovalRouteError: APILayerConversationRouteError? = nil,
         previewContextCompactionResult: ContextCompactionPreviewResult? = nil,
         conversationsByID: [UUID: ModelConversation] = [:],
-        computerUse: ComputerUseControlService? = nil
+        computerUse: ComputerUseControlService? = nil,
+        devices: DevicesAPIService? = nil
     ) {
+        self.devices = devices
         self.defaultSystemPrompt = defaultSystemPrompt
         self.tools = tools
         self.conversationScopedTools = conversationScopedTools
@@ -87,6 +90,7 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     func apiListActiveSubAgentInvocations(parentConversationID: UUID) async -> [ActiveSubAgentInvocationInfo] { _ = parentConversationID; return [] }
     func apiCancelActiveSubAgentInvocation(parentConversationID: UUID, lifecycleID: String) async throws { _ = (parentConversationID, lifecycleID) }
     func apiComputerUseControl() async -> ComputerUseControlService? { computerUse }
+    func apiDevices() async -> DevicesAPIService? { devices }
     func apiPushCompletionAnnouncement(conversationID: UUID, announce: CompletionAnnouncePayload, toolMessageContent: String?) async throws { _ = (conversationID, announce, toolMessageContent) }
     func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?) async throws {
         _ = (conversationID, runID, toolName, route, status, source, reason, durable, decidedBy, expiresAt)

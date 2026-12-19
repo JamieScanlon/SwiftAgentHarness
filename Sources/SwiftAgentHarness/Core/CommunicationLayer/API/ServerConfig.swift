@@ -95,6 +95,8 @@ public struct ServerConfig {
 
     /// When true, mutating `/api` routes require a validated Bearer JWT owner and conversation rows must match that UUID.
     public var requireAuthenticatedTenantOnAPI: Bool = false
+    /// See ``TenancyPolicySettings/requireCredentialOnEveryRequest``.
+    public var requireCredentialOnEveryRequest: Bool = false
     /// Owner account UUIDs permitted to subscribe to `trace/server` when operator enforcement is active.
     public var serverTraceOperatorOwnerIDs: Set<UUID> = []
     /// When true, `trace/server` and `pool/health` subscribe require an allowlisted operator owner.
@@ -230,7 +232,10 @@ public struct ServerConfig {
 
     /// Tenancy policy derived from ``requireAuthenticatedTenantOnAPI``.
     public func tenancyPolicySettings() -> TenancyPolicySettings {
-        TenancyPolicySettings(requireAuthenticatedOwnerOnMutations: requireAuthenticatedTenantOnAPI)
+        TenancyPolicySettings(
+            requireAuthenticatedOwnerOnMutations: requireAuthenticatedTenantOnAPI,
+            requireCredentialOnEveryRequest: requireCredentialOnEveryRequest
+        )
     }
 
     /// Builds the JWT access-token validator when ``apiAccessTokenHS256Secret`` is non-empty.

@@ -28,6 +28,8 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
     private var pendingTasks: [PendingHarnessTask] = []
     private var stateMeta: [String: String] = [:]
     private var projectLocationRecords: [ProjectLocationRecord] = []
+    private var deviceRecords: [String: DeviceRecord] = [:]
+    private var deviceSessionRecords: [String: DeviceSessionRecord] = [:]
     private struct ScheduledDefinition: Sendable {
         var agentId: String?
         var payload: Data
@@ -983,6 +985,22 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
 
     func setStateMetaValue(key: String, value: String) throws {
         sync { stateMeta[key] = value }
+    }
+
+    func devices() throws -> [DeviceRecord] {
+        sync { Array(deviceRecords.values) }
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        sync { deviceRecords[device.deviceId] = device }
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        sync { Array(deviceSessionRecords.values) }
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        sync { deviceSessionRecords[session.sessionId] = session }
     }
 
     func projectLocations() throws -> [ProjectLocationRecord] {

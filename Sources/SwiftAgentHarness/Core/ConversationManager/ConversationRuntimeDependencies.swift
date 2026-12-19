@@ -27,6 +27,8 @@ struct ConversationRuntimeDependencies {
     /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
     /// installs a durable store.
     let secrets = SecretsService(store: InMemorySecretStore())
+    /// The owner's enrolled devices and their sign-ins.
+    let devices: DeviceService
     /// Computes compaction summaries while idle caches are still warm.
     let compactionPrecomputer = CompactionPrecomputer(
         summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
@@ -104,6 +106,7 @@ struct ConversationRuntimeDependencies {
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
+        self.devices = DeviceService(store: persistenceDomain, logger: logger)
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime

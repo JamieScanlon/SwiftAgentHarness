@@ -13,6 +13,7 @@ enum APILayerModuleAssembly {
             APILayerComputerUseModule(),
             APILayerSecretsModule(),
             APILayerProjectsModule(),
+            APILayerDevicesModule(),
         ]
     }
 }

@@ -73,7 +73,9 @@ enum APIInputAdmissionHTTP {
     /// can raise themselves.
     static func trust(claimed raw: String?, source: InProcessInputSource?) -> TrustLevel? {
         if let source { return source.trust }
-        let arrived: TrustLevel? = APISessionContext.authenticatedOwnerAccountID == nil ? nil : .userDirect
+        let arrived: TrustLevel? = APISessionContext.device == nil && APISessionContext.authenticatedOwnerAccountID == nil
+            ? nil
+            : .userDirect
         guard let claim = TrustLevel.decoding(stored: raw), claim.risk > TrustLevel.userDirect.risk else { return arrived }
         return claim
     }
@@ -115,9 +117,12 @@ enum APIInputAdmissionHTTP {
         // cannot see the human who actually spoke — the self-restriction is how that fact survives
         // the hop. Any other caller setting it merely restricts itself.
         if originSenderIsNonOwner == true { return false }
-        guard let senderPrincipal = APISessionContext.authenticatedOwnerAccountID,
+        let device = APISessionContext.device
+        guard device != nil || APISessionContext.authenticatedOwnerAccountID != nil,
               let conversation = await dependencies.conversation.apiGetConversation(id: conversationID)
         else { return nil }
+        if let device { return device.owns(conversationOwnedBy: conversation.ownerAccountID) }
+        guard let senderPrincipal = APISessionContext.authenticatedOwnerAccountID else { return nil }
         return ConversationOwnerResolution.isOwner(
             conversationOwnerAccountID: conversation.ownerAccountID,
             authenticatedOwnerAccountID: senderPrincipal
@@ -160,6 +165,7 @@ enum APIInputAdmissionHTTP {
     /// (its automation, trigger, or the channel binding that mapped the sender), else the embedded host.
     static func authSource(source: InProcessInputSource?, origin: InputOrigin) -> InputAuthSource {
         if let automation = source?.automation { return automation.authSource }
+        if let device = APISessionContext.device { return .deviceSession(device.sessionId) }
         if let account = APISessionContext.authenticatedOwnerAccountID {
             return InputAuthSource(kind: .session, ref: account.uuidString.lowercased())
         }
