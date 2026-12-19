@@ -509,7 +509,7 @@ Runtime selection rules:
 4. In `auto` mode, registered plugin runtimes can claim provider/model pairs.
 5. **Explicit plugin runtimes fail closed by default.** `runtime: "codex"` means Codex-or-error unless `fallback: "native"` is set in the same scope. Don't silently route back to the native runtime just because defaults set a fallback at a broader scope.
 
-The `AgentHarness` pattern: a swappable executor that owns the model loop, native thread state, native compaction, and native tool execution, while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch.
+The swappable-executor pattern: an executor that owns the model loop, native thread state, native compaction, and native tool execution, while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch.
 
 
 This is heavy machinery; only invest if you have a real need (cross-product runtime federation, embedded vendor agents, etc.). For a coding-agent CLI, native is fine.

@@ -97,7 +97,7 @@ Because the recall sub-agent runs on a (potentially) different model and overlap
 
 Give users a way to pause the feature without config surgery, and operators a way to see what it's doing:
 
-- **Session toggle** — a `/active-memory status|on|off` command scoped to the current session, with an explicit `--global` form that writes config. Session-scoped should be the default; hidden personalization needs a low-friction off switch.
+- **Session toggle** — a `/recall status|on|off` command scoped to the current session, with an explicit `--global` form that writes config. Session-scoped should be the default; hidden personalization needs a low-friction off switch.
 - **Status line (verbose mode)** — one line per turn: `status=ok elapsed=842ms query=recent summary=34 chars`. Elapsed time is the number operators tune against.
 - **Debug summary (trace mode)** — the actual recalled text, formatted for humans. Sanitize it (strip control characters, collapse whitespace) before display.
 - **Delivery placement** — send diagnostic lines *after* the main reply as a follow-up message, not before it. On messaging channels, a pre-reply diagnostic bubble flashes before every answer and reads as jank.

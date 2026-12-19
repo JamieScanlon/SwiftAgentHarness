@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-The Conversation Manager owns the **conversation as a first-class addressable resource**: CRUD, branching, mode (chat / agent), attached resources, system-prompt overrides, lifecycle. Conversations are the unit of identity for the agent — its messages, its tools, its budget, its in-flight runs, its sub-agents — and they're addressed by id, not by client connection. **Multiple clients can attach to one conversation; client disconnect doesn't kill the conversation.** Sub-agent runs are nested conversations owned here. Persistence is a backend driver, not part of this layer.
+The Conversation Manager owns the **conversation as a first-class addressable resource**: CRUD, branching, mode (an id into the mode registry), workspace, attached resources, system-prompt overrides, lifecycle. Conversations are the unit of identity for the agent — its messages, its tools, its budget, its in-flight runs, its sub-agents — and they're addressed by id, not by client connection. **Multiple clients can attach to one conversation; client disconnect doesn't kill the conversation.** Sub-agent runs are nested conversations owned here. Persistence is a backend driver, not part of this layer.
 
 The Manager is the entry point for the harness's external API: every operation a client wants to perform — list my conversations, create a new one, attach to an existing one, send input, switch mode, branch from a point — is a method call on this layer. The Communication Layer translates wire RPCs into Manager calls; the Manager doesn't know clients exist.
 
@@ -31,6 +31,7 @@ type Conversation = {
   id: string                                    // stable, addressable
   parentId?: string                             // if branched or sub-agent
   ownerAccountId: string
+  workspace?: WorkspaceRef                      // where this conversation's files live; see "Workspace" below
 
   metadata: {
     title: string                               // user-set or auto-derived
@@ -41,7 +42,7 @@ type Conversation = {
 
   state: {
     lifecycle: "active" | "suspended" | "archived" | "deleted"
-    mode: "chat" | "agent"                      // see "mode" below
+    mode: string                                // ModeProfile id: "chat", "agent", "plan", custom. See "Mode" below
     runStatus: "idle" | "running" | "awaiting-approval" | "parked" | "recovering" | "cancelled" | "errored"
     currentRunId?: string                       // if a run is in flight (running, awaiting approval, or parked)
     pauseRequested?: boolean                    // pauseRun accepted; the run parks at its next steering boundary
@@ -85,7 +86,7 @@ interface Message {
   ts: number
   // Concrete subtypes implement specific payloads:
 }
-interface InputMessage extends Message { trustClass: TrustLevel; content: InputContent }
+interface InputMessage extends Message { trust?: TrustLevel; content: InputContent }  // TrustLevel: see triggers § Trust as an explicit enum
 interface AssistantMessage extends Message { content: AssistantContent; effort?: EffortLevel }  // effort the reply was generated at, replayed as a marker
 interface ToolCallMessage extends Message { toolName: string; arguments: unknown }
 interface ToolResultMessage extends Message { forToolCallId: string; result: ToolResult }
@@ -291,13 +292,27 @@ Recommend copy-on-branch for the default backend. Conversations aren't usually h
 
 The Manager publishes a `branched` event on both the parent's and the new conversation's lifecycle topic. Clients can render a tree view of related conversations from the `parentId` graph.
 
-### Mode: chat vs agent (and possibly more)
+### Mode
 
 `mode` is a property of the conversation, **owned by the Manager and read by other inner-ring layers** to alter behavior. The Manager doesn't enforce mode — it stores the value, runs transition hooks, appends a `ModeChangeMessage` to `rawEvents`, and publishes a `modeChanged` event on `conversation/{id}/state`. Each consuming layer (Tool System, Context Engine, Agent Runtime, Model Pool, Sub-Agent Pool) decides what its slice of the active mode means.
 
 A first-class field on the conversation rather than a per-turn flag because switching mid-conversation is user-meaningful, history should reflect it, multi-client UIs need to render it, and sub-agents/branches need something to inherit. Per-turn settings belong in `runOptions`.
 
 The recommended treatment is **mode as an id into a `ModeRegistry` of `ModeProfile` records** rather than a hard-coded enum, so adding a mode is registering a profile (not editing every consuming layer). For the full design — profile shape, per-layer slices, system-prompt assembly under modes, transition hooks, sub-agent inheritance, and the cross-cutting anti-patterns — see [modes.md](./modes.md). Planning specifically decomposes into three independently-adoptable concerns (constraint regime, plan artifact, progress tracking) layered on the mode machinery — see [planning.md](./planning.md).
+
+### Workspace
+
+A conversation that works on files names its workspace explicitly. Never let it fall back to the process's current directory:
+
+```ts
+type WorkspaceRef = {
+  deviceId: string       // the host that holds the checkout; the Gateway's own disk is a device too
+  root: string           // canonical root path on that host
+  projectId?: string     // stable project id, shared by every worktree and clone (memory § Project identity)
+}
+```
+
+The device is part of the address because a path names a place on one machine. Once a user has two machines, or a sandbox holds a remote-canonical copy, `~/code/app` is ambiguous, and every tool that resolves a relative path, every memory lookup keyed on the project, and every approval card that says where a command will run needs the device to be correct. The Manager stores the reference. Changing it appends a raw event, as a mode change does, so history shows which machine each turn worked against. Placement rules (which tools run where, what happens when the device is offline) are in [placement-and-devices.md](../placement-and-devices.md); how a backend reaches the files is in [execution environments](../../backends/execution-environments/README.md).
 
 ### Attached resources
 
@@ -352,7 +367,7 @@ The Manager exposes run operations distinct from conversation operations:
 
 | Operation | Notes |
 |---|---|
-| `appendInput(conversationId, input, trustClass, runOptions?)` | Append user/trigger/channel input. If no run is in progress, start one and return its runId. If one is, steer the input into it, queue it as a followup, or reject it, and return the applied mode. Also carries the content-less `continue` input. See [runs.md § Input admission](./runs.md#input-admission-while-a-run-is-in-flight-steering) |
+| `appendInput(conversationId, input, trust, runOptions?)` | Append user/trigger/channel input. If no run is in progress, start one and return its runId. If one is, steer the input into it, queue it as a followup, or reject it, and return the applied mode. Also carries the content-less `continue` input. See [runs.md § Input admission](./runs.md#input-admission-while-a-run-is-in-flight-steering) |
 | `withdrawInput(conversationId, inputId)` | Withdraw a queued input before delivery. See [runs.md § The pending-input queue](./runs.md#the-pending-input-queue) |
 | `cancelRun(conversationId, runId)` | Signal cancellation to the runtime, or close a parked run directly. See [runs.md § Cancellation](./runs.md#cancellation-contract) |
 | `pauseRun(conversationId, runId)` / `resumeRun(conversationId, runId)` | Park the run at its next steering boundary, and wake it. See [runs.md § Deliberate pause](./runs.md#deliberate-pause) |

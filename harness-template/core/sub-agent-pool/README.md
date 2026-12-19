@@ -317,7 +317,7 @@ This is the most architecturally heavy form of pluggability available in this la
 
 This is heavy machinery; only invest if you have a real need (cross-product runtime federation, embedded vendor agents, explicitly multi-vendor deployments). For a coding-agent CLI, native is fine.
 
-The `AgentHarness` plugin slot registers an executor that owns model loop / native thread state / native compaction / native tool execution while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch. See [agent-orchestration.md → "AgentHarness"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
+The swappable-executor plugin slot registers an executor that owns model loop / native thread state / native compaction / native tool execution while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch. See [agent-orchestration.md → "Swappable executor"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
 
 Practical detail (the runtime-ownership matrix, selection-rule edge cases, fallback semantics) lives in [agent-orchestration.md → "Agent harness as a swappable executor"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
 

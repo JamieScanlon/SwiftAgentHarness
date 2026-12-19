@@ -12,7 +12,7 @@ The field splits into two poles, and both are wrong at the edges. **Coding harne
 
 ### The stranding problem — and why project keying is still right
 
-Keying agent memory on the canonical git root ([memory.md § layout](./memory.md#agent-written-memory-layout)) is correct for most of what agents learn: project facts, feedback about a repo's conventions, references to a team's dashboards. Per-project keying gives relevance (no cross-contamination of recall), privacy (client A's context never loads into client B's sessions), and blast-radius containment (one poisoned store doesn't follow the user everywhere).
+Keying agent memory per project ([memory.md § layout](./memory.md#agent-written-memory-layout), by project id) is correct for most of what agents learn: project facts, feedback about a repo's conventions, references to a team's dashboards. Per-project keying gives relevance (no cross-contamination of recall), privacy (client A's context never loads into client B's sessions), and blast-radius containment (one poisoned store doesn't follow the user everywhere).
 
 But it systematically strands one class of memory: facts about *the user*. "Prefers concise answers." "Is a data scientist, weak on frontend." "Always wants tests run before commit." Learned in one repo, these are true in every repo — yet the location-keyed store files them where they happened to be observed, and every new project starts the learning curve over. The inverse failure afflicts profile-keyed harnesses: with one flat store per user, project facts from every context interleave, and nothing isolates client A from client B.
 

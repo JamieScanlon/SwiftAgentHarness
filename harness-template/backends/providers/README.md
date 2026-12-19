@@ -408,7 +408,7 @@ The provider exposes `failoverError(err)` returning a classification; the Pool d
 
 Cheap-summarizer, classifier, embedder, recall-sub-agent — all of these are Pool-level routing decisions implemented via the Pool's capability query (Recommendation: [Model Pool capability query](../../core/model-pool/#capability-query-as-the-routing-surface)). They're not provider-plugin concerns.
 
-The places `agents.defaults.compaction.model`, `agents.defaults.subagents.model`, and `active-memory.model` accept `provider/model-id` overrides is *configuration* — the user names a model; the Pool resolves it through the same provider plugins as the primary; nothing provider-specific kicks in.
+The places the compaction model, the sub-agent default model and the pre-reply recall model accept `provider/model-id` overrides is *configuration* — the user names a model; the Pool resolves it through the same provider plugins as the primary; nothing provider-specific kicks in.
 
 A useful pattern for the Pool's "any cheap text model" fallback: an explicit auxiliary-client fallback chain (e.g., OpenRouter → custom portal → direct API-key providers). On the Model Pool side this is a role binding's `fallback` list — see [model-classes § Roles](../../core/model-pool/model-classes.md#roles-the-selection-surface-for-internal-callers), where the cheap-summarizer slot is the `background-small` role.
 

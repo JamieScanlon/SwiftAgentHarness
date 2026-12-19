@@ -178,9 +178,9 @@ The ladder appears in the tool description and in the CU sub-agent's system prom
 | **Managed browser** (local or hosted Chromium over CDP) | process (local) / container / remote-browser | dom, pixels | background | Web tasks. The default for anything that happens in a browser. |
 | **Desktop container** (Linux + virtual framebuffer + window manager, VNC observer) | container | pixels, accessibility (where available) | background (own display) | General GUI tasks with no user data |
 | **Local VM** (macOS or Linux guest with an in-guest driver) | vm | pixels, accessibility | background (own display) | Desktop apps that need a real OS, with clean snapshots |
-| **Host desktop** (the user's own machine) | host | pixels, accessibility, ocr | background-first, foreground by consent | Tasks that need the user's apps, files, and sign-ins |
+| **Host desktop** (the user's own machine: the Gateway's host, or an enrolled device reached over its session) | host | pixels, accessibility, ocr | background-first, foreground by consent | Tasks that need the user's apps, files, and sign-ins |
 | **User's real browser** (attached via extension or remote-debugging) | host | dom, pixels | background | Logged-in web tasks, with the user present |
-| **Paired device** (phone, second machine) | remote-device | pixels, accessibility | device-specific | Mobile flows. Phones need a host-side automation channel: Android through its debug bridge and UI automation service, iOS only on a developer-provisioned device through the platform's UI-testing agent. A consumer iPhone without that tool chain is not a target. |
+| **Paired device** (a phone or second machine automated *from another host*) | remote-device | pixels, accessibility | device-specific | Mobile flows on a device that doesn't run the harness's app. An enrolled device that does exposes its own screen as a host-desktop target over its session instead ([placement-and-devices.md](../../core/placement-and-devices.md)). Phones need a host-side automation channel: Android through its debug bridge and UI automation service, iOS only on a developer-provisioned device through the platform's UI-testing agent. A consumer iPhone without that tool chain is not a target. |
 
 Rules:
 
@@ -303,7 +303,9 @@ The Tool System registers **one computer-use tool family** per session, bound to
 type LeaseRequest = {
   target: string                       // display-target id
   conversation: string; agent: string
-  initiator: TrustClass                // trust of whoever started the work (operator, non-owner, trigger)
+  initiator: {                         // who started the work: the operator (owner verdict true), a non-owner, or a trigger
+    trust: TrustLevel; ownerVerdict: boolean | null
+  }
   userPresent: boolean                 // an interactive user is attached and can answer approvals now
   foundLocked?: boolean                // the target was locked when the user was asked for grants (or at lease)
   remoteUnlock?: boolean               // the unlock card was answered from a surface not on the target

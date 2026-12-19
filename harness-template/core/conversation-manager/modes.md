@@ -6,7 +6,7 @@ Treat the conversation's `state.mode` as an **id into a `ModeRegistry` of `ModeP
 
 The system prompt is assembled by the Context Engine each turn from a **sectioned template** (Identity / Capabilities / Constraints / Mode directive / Memory / Skills / Tool guidance / Attachments / Extra instructions). A profile's `context` slice plugs into specific sections — directive, suppressions, overrides — rather than blob-prepending a string.
 
-A `PermissionMode` registry (`default` / `plan` / `acceptEdits` / `bypassPermissions` / `dontAsk` / `auto`) plus `EnterPlanModeTool` / `ExitPlanModeTool` transition tools and a `prepareContextForPlanMode` hook are the closest single-binary-CLI realization, narrowed to the permission slice. The recommendation here generalizes that shape to all five inner-ring slices.
+A permission-mode registry (default / plan / accept-edits / bypass / don't-ask / auto) plus enter- and exit-plan-mode transition tools and a plan-mode context-preparation hook are the closest single-binary-CLI realization, narrowed to the permission slice. The recommendation here generalizes that shape to all five inner-ring slices.
 
 ---
 
@@ -233,7 +233,7 @@ The assembled prompt lands as a `SystemPromptAssembly` checkpoint in `derivedEve
 
 ### Mode-transition hooks
 
-Some modes need to do work on enter or exit beyond what the per-turn slices express. Plan mode, for example, can run a `prepareContextForPlanMode` function on enter (sets up the plan file, attaches a plan-mode system message reminding the agent of the plan-file path) and a transition hook on exit (clears the plan-mode flag, archives the plan). The plan artifact these hooks provision has its own lifecycle contract — identity, fork/resume semantics, compaction survival, tiered recovery — specified in [planning.md](./planning.md).
+Some modes need to do work on enter or exit beyond what the per-turn slices express. Plan mode, for example, can run a context-preparation hook on enter (sets up the plan file, attaches a plan-mode system message reminding the agent of the plan-file path) and a transition hook on exit (clears the plan-mode flag, archives the plan). The plan artifact these hooks provision has its own lifecycle contract — identity, fork/resume semantics, compaction survival, tiered recovery — specified in [planning.md](./planning.md).
 
 The profile's `hooks.onEnter` and `hooks.onExit` are async functions the Conversation Manager runs synchronously around the mode change:
 
@@ -291,7 +291,7 @@ interface ModeChangeMessage extends Message {
 
 ### Mode-callable transition tools
 
-A strong pattern: expose mode transitions as **tools the model can call**. `EnterPlanModeTool` and `ExitPlanModeTool` are tools whose only effect is to call `manager.update(...)` with the appropriate target mode (and run the hooks).
+A strong pattern: expose mode transitions as **tools the model can call**. `enter_plan_mode` and `exit_plan_mode` are tools whose only effect is to call `manager.update(...)` with the appropriate target mode (and run the hooks).
 
 This is the cleanest answer to "how does the agent know it's done planning?" — it calls the exit tool, the Runtime sees the mode flip, the next turn assembles under the new mode. The exit tool's prompt should make the contract explicit ("call this when your plan is complete; do not ask the user textually whether to proceed"). 
 
@@ -416,7 +416,7 @@ Treat each mode as a skill loaded by the Skills registry; switching modes loads 
 
 ### Permission-only modes (single-binary CLI alternative)
 
-A registry of named modes that *only* affect the permission slice — `default` / `plan` / `acceptEdits` / `bypassPermissions` / `dontAsk` / `auto`. Other slices (model selection, compaction, runtime bounds) are not part of the profile.
+A registry of named modes that *only* affect the permission slice — default / plan / accept-edits / bypass / don't-ask / auto. Other slices (model selection, compaction, runtime bounds) are not part of the profile.
 
 **When this works:** when permission policy is the dominant axis modes vary along. Permission modes capture nuanced auto-approval patterns without needing the full profile shape.
 

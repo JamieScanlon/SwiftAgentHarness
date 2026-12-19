@@ -175,7 +175,7 @@ Before the summarizer runs, run a **silent turn** that reminds the agent to dump
 
 Soft-threshold headroom (`softThresholdTokens`, default 8k) can flush **before** the hard proactive compaction trigger so the flush sub-agent is not competing with a critically full context. Soft band: flush-only; hard band: flush then summarize. See [memory-aware-compaction.md](../memory/memory-aware-compaction.md).
 
-Compaction and flush observability is checkpoint- and log-based today; plugin hooks are spec'd but not emitted — see [memory-aware-compaction.md § Observability (deferred)](../memory/memory-aware-compaction.md#observability-deferred) and the [extensibility assessment](../../cross-cutting/extensibility/README.md).
+Observe compaction and flushes through the checkpoint log and the observe-only `before_compaction` / `after_compaction` hooks ([memory-aware-compaction § Post-compaction](../memory/memory-aware-compaction.md#post-compaction-restore-what-the-summary-cant-carry), [extensibility § Hooks](../../cross-cutting/extensibility/README.md#hooks-interception)). Hooks can watch a cycle; they never block or rewrite it.
 
 ### Identifier preservation
 
@@ -205,7 +205,7 @@ For projects that want to swap out *only* the summarization step (not the entire
 
 **Same-model summarization vs. auxiliary model.** Same model gives consistent style and tool-use awareness; auxiliary model is cheap. Both patterns are common; Expose it as a plain `agents.defaults.compaction.model` config string accepting any `provider/model-id`. If you're cost-constrained at scale this is worth implementing — but ship same-model first.
 
-**Replace the whole context-assembly pipeline.** Make the entire ingest → assemble → compact → afterTurn pipeline a single plugin slot (`plugins.slots.contextEngine`). The interface has six well-named lifecycle hooks (`bootstrap`, `ingest`, `ingestBatch`, `assemble`, `compact`, `afterTurn`) plus optional `prepareSubagentSpawn` / `onSubagentEnded`. `assemble()` returns `{messages, estimatedTokens, systemPromptAddition?}` — the engine can inject dynamic recall guidance into the system prompt alongside the messages it returns. `ownsCompaction: true` disables the runtime's auto-compaction; `delegateCompactionToRuntime(...)` lets engines opt back in. Use this when you need a different *entire* context strategy (e.g. retrieval-first, episodic memory, custom token-budgeting); use the compaction-provider slot above when you only want to swap the summarization step.
+**Replace the whole context-assembly pipeline.** Make the entire ingest → assemble → compact → afterTurn pipeline a single exclusive plugin slot. The interface has six well-named lifecycle hooks (`bootstrap`, `ingest`, `ingestBatch`, `assemble`, `compact`, `afterTurn`) plus optional `prepareSubagentSpawn` / `onSubagentEnded`. `assemble()` returns `{messages, estimatedTokens, systemPromptAddition?}` — the engine can inject dynamic recall guidance into the system prompt alongside the messages it returns. `ownsCompaction: true` disables the runtime's auto-compaction; `delegateCompactionToRuntime(...)` lets engines opt back in. Use this when you need a different *entire* context strategy (e.g. retrieval-first, episodic memory, custom token-budgeting); use the compaction-provider slot above when you only want to swap the summarization step.
 
 ---
 

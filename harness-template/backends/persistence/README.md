@@ -41,7 +41,7 @@ The eight inner-ring layers, the surfaces (triggers / channels), and the auxilia
 | Token / cost rollups | catalog | Model Pool (writes), Conversation Manager (reads) | columns on `conversations` + `messages` |
 | Memory store | **out of scope** | Memory subsystem (inner-ring peer layer) | see [`core/memory/`](../../core/memory/) |
 
-**Memory is deliberately not in this backend's surface.** Memory is one of the eight inner-ring layers — its own peer subsystem with write-side concerns (consolidation, decay, scoring) that warrant a dedicated backend lane. Pluggable memory backends — `memory-core`, `memory-lancedb`, `memory-wiki`, QMD, Honcho — sit on the same Protocol shape conceptually but evolve at their own cadence. Don't bake memory schema into the conversation persistence layer.
+**Memory is deliberately not in this backend's surface.** Memory is one of the eight inner-ring layers — its own peer subsystem with write-side concerns (consolidation, decay, scoring) that warrant a dedicated backend lane. Pluggable memory backends — a SQLite-backed store, a vector database, a wiki layer, external memory services — sit on the same Protocol shape conceptually but evolve at their own cadence. Don't bake memory schema into the conversation persistence layer.
 
 **Binary bytes never live inline in the transcript or the catalog.** A user-uploaded image, a generated audio clip, a fetched PDF, a screenshot from a channel — the *metadata* (`id`, `kind`, `name`, `mimeType`, `size`, `trust`, `addedAt`) is owned by the Conversation Manager as an `AttachedResource` (see [conversation-manager § Attached resources](../../core/conversation-manager/#attached-resources)), but the bytes live in a dedicated **media/blob store** keyed by a content hash. The transcript carries a reference (`blobId` / `mediaId`), never the base64. Two reasons this is its own retention class and not a corner of `cache/`: (1) durable attachments must outlive compaction and survive a catalog rebuild, which `cache/` explicitly may not; (2) channel-inbound media is *ephemeral* — it exists only long enough to be delivered into a turn or out to a platform — and wants a short TTL, the opposite lifecycle. **The ephemeral-vs-durable split is the single design call the reference harnesses get wrong by omission**: Most OSS harnesses implement only the ephemeral side (a short-TTL `media/` dir), with no substantive blob handling for the durable case. Specify both lifecycles explicitly.
 
@@ -79,19 +79,26 @@ The types callers receive and pass. Schema-defined as TypeBox / Zod / protobuf p
 
 ```python
 @dataclass(frozen=True)
+class WorkspaceRef:                   # where the conversation's files live; see conversation-manager § Workspace
+    device_id: str                     # the host holding the checkout (the Gateway's own disk is a device too)
+    root: str                          # canonical root path on that host
+    project_id: str | None             # stable project id; see memory § Project identity
+
+@dataclass(frozen=True)
 class Conversation:
     id: str
     agent_id: str
     source: Literal["cli", "channel", "trigger", "acp", "delegate", ...]
-    trust_class: Literal["user", "owner", "channel-trusted", "channel-untrusted", "system"]
+    origin_trust: Literal["system", "user-direct", "user-deferred", "known-party", "unknown-party"]
+                                       # TrustLevel of the source that opened it; never "owner" (a verdict) or a rank
     parent_id: str | None              # lineage; None for roots
     parent_entry_id: str | None        # which entry in the parent we forked from
     user_id: str | None
     model: str | None
-    mode: Literal["chat", "agent"]
+    mode: str                          # ModeProfile id: "chat", "agent", "plan", or a registered custom id
     lifecycle_state: Literal["open", "paused", "compacted", "ended"]
     title: str | None                  # UNIQUE among non-NULL titles
-    cwd: str | None
+    workspace: WorkspaceRef | None     # never a bare path: a path without a device is ambiguous
     started_at: float
     ended_at: float | None
     end_reason: str | None
@@ -144,9 +151,9 @@ class WriteLock(Protocol):
 class SessionBackend(Protocol):
     # ── Conversation lifecycle (catalog) ───────────────────────────────────
     def create_conversation(
-        self, *, agent_id: str, source: str, trust_class: str,
+        self, *, agent_id: str, source: str, origin_trust: str,
         parent_id: str | None = None, parent_entry_id: str | None = None,
-        cwd: str | None = None, model: str | None = None, mode: str = "agent",
+        workspace: WorkspaceRef | None = None, model: str | None = None, mode: str = "agent",
         title: str | None = None,
     ) -> Conversation: ...
 
@@ -154,7 +161,7 @@ class SessionBackend(Protocol):
 
     def list_conversations(
         self, *, agent_id: str | None = None, source: str | None = None,
-        cwd: str | None = None, lifecycle_state: str | None = None,
+        project_id: str | None = None, lifecycle_state: str | None = None,
         since: float | None = None, limit: int = 50, cursor: str | None = None,
     ) -> ConversationPage: ...        # cursor-paginated
 
@@ -218,7 +225,7 @@ class SessionBackend(Protocol):
     # ── Sub-conversations ──────────────────────────────────────────────────
     def fork_conversation(
         self, parent_id: str, *, from_entry_id: str, mode: str | None = None,
-    ) -> Conversation: ...            # in-place fork; new conversation inherits agent_id + cwd.
+    ) -> Conversation: ...            # in-place fork; new conversation inherits agent_id + workspace.
 
     def list_children(self, parent_id: str) -> list[Conversation]: ...
 
@@ -316,7 +323,7 @@ What each inner-ring layer actually calls. Sketches, not exhaustive.
 
 ```python
 # Create from CLI start-up
-conv = backend.create_conversation(agent_id=agent.id, source="cli", trust_class="user", cwd=cwd, mode="agent")
+conv = backend.create_conversation(agent_id=agent.id, source="cli", origin_trust="user-direct", workspace=workspace, mode="agent")
 
 # Resume by id
 conv = backend.get_conversation(conversation_id)
@@ -363,7 +370,7 @@ with backend.acquire_write_lock(conv.id):
 delegate_conv = backend.create_conversation(
     agent_id=parent.agent_id, source="delegate",
     parent_id=parent.id, parent_entry_id=spawning_entry_id,
-    trust_class=parent.trust_class,
+    origin_trust=parent.origin_trust,
 )
 # ... runtime drives delegate_conv as any other conversation ...
 backend.update_conversation(delegate_conv.id, cost=accumulated_cost)
@@ -388,8 +395,8 @@ if not backend.dedupe_check_and_set(envelope.idempotency_key, ttl_seconds=300):
 
 session_key = resolve_dm_scope(envelope, channel.dm_scope)
 conv_id = backend.resolve_by_title(session_key) or backend.create_conversation(
-    agent_id=channel.agent_id, source="channel", trust_class=channel.trust_class,
-    title=session_key, cwd=None, mode="agent",
+    agent_id=channel.agent_id, source="channel", origin_trust=channel.trust_level,
+    title=session_key, workspace=None, mode="agent",
 ).id
 runtime.enqueue(conv_id, envelope)
 
@@ -558,7 +565,7 @@ One `catalog.sqlite` per harness install (or per-agent if your isolation model d
 
 **Tables:**
 
-- `conversations` — id (PK), parent_session_id (FK self), source (cli / channel / trigger / acp / etc.), trust_class, user_id, agent_id, model, model_config (JSON), system_prompt_hash, started_at, ended_at, end_reason, message_count, tool_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, billing_provider, estimated_cost_usd, actual_cost_usd, title (UNIQUE NULLS-allowed), cwd, mode (chat / agent), lifecycle_state (open / paused / compacted / ended).
+- `conversations` — id (PK), parent_session_id (FK self), source (cli / channel / trigger / acp / etc.), origin_trust, user_id, agent_id, model, model_config (JSON), system_prompt_hash, started_at, ended_at, end_reason, message_count, tool_call_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, billing_provider, estimated_cost_usd, actual_cost_usd, title (UNIQUE NULLS-allowed), workspace_device_id, workspace_root, project_id, mode (ModeProfile id), lifecycle_state (open / paused / compacted / ended).
 - `messages` — id, conversation_id, role, content, tool_call_id, tool_calls (JSON), tool_name, timestamp, token_count, finish_reason, reasoning, reasoning_details, sequence (monotonically increasing per conversation, used by Comm Layer replay). Index on `(conversation_id, sequence)`.
 - `messages_fts` — FTS5 virtual table over `messages.content`, kept in sync via INSERT / UPDATE / DELETE triggers.
 - `tasks` — scheduled task registry.
@@ -599,7 +606,7 @@ _CHECKPOINT_EVERY_N_WRITES = 50
 
 **Transcript JSONL (per-file):** at most one writer at a time, but writers can come from *any process* (server, CLI client, scheduler, sub-agent runner, compaction job). Use a process-aware file lock.
 
-**SwiftAgentHarness implementation note (X4):** The production server is a **single writer per session store** — `ConversationPersistenceDomain` (actor) owns catalog + transcript mutations, and the runtime holds one active run per conversation. In that deployment the pid+starttime lockfile is **defense-in-depth**, not the primary correctness mechanism. It becomes **required** only when a second process (CLI alongside server, external repair) writes the same `SAH_SESSION_STORE_ROOT`. See [`Sources/SwiftAgentHarness/Backends/Persistence/README.md`](../../../Sources/SwiftAgentHarness/Backends/Persistence/README.md).
+**Single-writer deployments.** When one server process owns every catalog and transcript mutation (one writer per session store, one active run per conversation), the pid+starttime lockfile is defense-in-depth, not the primary correctness mechanism. It becomes **required** as soon as a second process — a CLI running alongside the server, an external repair tool — can write the same store root.
 
 The lock is:
 
@@ -790,7 +797,7 @@ The intuitive design: every `/fork` writes a new JSONL file with a `parentSessio
 - **One table for transcripts, idempotency dedupe, and conversation metadata** — three retention classes (long-lived, short-TTL, queryable), three lock contention profiles, one bottleneck. Separate them.
 - **Engine-artifact cache as source of truth** — if a derived view disagrees with the JSONL, the JSONL wins. Make the loader enforce this; make the directory layout reflect it (`cache/` separate from `agents/`).
 - **Plain PID file lock without process start-time** — PID recycling masks dead holders; reused PIDs look alive forever. The lock-payload `starttime` field is what makes the staleness check correct.
-- **Memory schema baked into conversation persistence** — couples two subsystems that evolve at different rates. Memory has its own backends (`memory-core`, `memory-lancedb`, `memory-wiki`, QMD, Honcho). Keep the surfaces separate.
+- **Memory schema baked into conversation persistence** — couples two subsystems that evolve at different rates. Memory has its own backends (a SQLite-backed store, a vector database, a wiki layer, external memory services). Keep the surfaces separate.
 - **Base64 bytes inlined in the transcript or catalog** — bloats the JSONL (which is read in full on every lineage walk and assemble), bloats every catalog row scan, and breaks the append-mostly model. Store bytes in the blob store; the transcript carries a `blobId`.
 - **One TTL for all media** — durable user attachments and 2-minute channel uploads share neither lifecycle nor directory. A single TTL either deletes attachments the user wanted kept or never reaps transient inbound media. Two lanes, two policies.
 - **Per-conversation media filenames with no content addressing** — identical bytes attached to N conversations become N files, and delete becomes a guessing game about who else references them. Content-address (sha256) so dedupe and reference-counting fall out for free; keep the original name as metadata, not as the key.

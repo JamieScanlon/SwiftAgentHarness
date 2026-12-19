@@ -52,11 +52,19 @@ Trust is not a boolean. Five levels capture distinctions the existing harnesses 
 |------------------|------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `system`         | Harness-installed cron (`catch-up`, `morning-checkin`, `dream`)  | Pass through unmodified. Provenance reminder still injected.                                                                                              |
 | `user-direct`    | The human typing right now                                       | Pass through unmodified. No provenance reminder — this is the baseline turn.                                                                              |
-| `user-deferred`  | A user-authored cron prompt firing later                         | Scan at *create* time (the `_scan_cron_prompt`). At fire time, treat the body as user-authored. Validation lives at the registration boundary. |
+| `user-deferred`  | A user-authored cron prompt firing later                         | Scan at *create* time (the registration-time prompt scan). At fire time, treat the body as user-authored. Validation lives at the registration boundary. |
 | `known-party`    | Authenticated webhook route, authorized channel sender           | Wrap with content envelope; preserve sender metadata.                                                                                                     |
 | `unknown-party`  | Anonymous webhook, web_fetch result, untrusted email             | Full envelope: random-ID boundary markers, LLM-special-token sanitization, security-warning preamble.                                                     |
 
 The level is set by the adapter, not inferred from content. An adapter knows whether it validated a signature; the prompt builder doesn't.
+
+This is the template's **one stored trust vocabulary**. Every input, attachment and conversation that records trust records a `TrustLevel`:
+
+```ts
+type TrustLevel = "system" | "user-direct" | "user-deferred" | "known-party" | "unknown-party"
+```
+
+Two related notions are deliberately *not* trust levels and are never stored: whether the sender is the **owner** (a verdict resolved from tool policy's sender identity, re-resolved when it matters) and the **trust rank** used to compare inputs (derived from the level plus that verdict). Both are defined in [runs § Trust rank and the owner verdict](../../core/conversation-manager/runs.md#trust-rank-and-the-owner-verdict).
 
 The `permanent` flag pattern — a system escape hatch that the user-facing tool can't set — is the right shape for marking `system`-level entries on disk. The `hook:gmail:` / `hook:webhook:` session-key prefix pattern is the right shape for carrying `known-party` / `unknown-party` provenance forward through downstream code without threading the answer through every function signature.
 

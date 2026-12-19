@@ -4,7 +4,7 @@
 
 Expose the inner ring as a **schema-defined wire protocol** with two planes: an **HTTP control plane** for CRUD, list, search, and capability queries, and a **WebSocket data plane** that multiplexes a fixed taxonomy of pub/sub topics over one connection per client. The data plane's dominant traffic is **streaming model output on `conversation/{id}/events`** — token deltas, reasoning blocks, and tool-call deltas, interleaved in one ordered stream per conversation — and every other property of the wire (envelope shape, backpressure rules, replay window sizing, multiplexing) is sized for that case. Every resource topic supports **reconcile-and-watch** (snapshot then tail change events) with per-subscription **sequence numbers and a replay window** so dropped clients reconnect cleanly. The schema is the source of truth and client SDKs are generated from it. The Communication Layer is a peer of the other inner-ring layers, not a sub-concern of the Conversation Manager — the other layers publish events into it; it routes them to subscribed clients without knowing what the events mean.
 
-The recommended shape is a TypeBox-defined Gateway WebSocket protocol with generated Swift bindings, consumed by native client apps. The pattern is the most fully-realized approach; other harnesses ship pieces of it.
+The schema can be written in any schema language that generates typed clients (TypeBox, Zod, protobuf). What matters is that native and web clients consume generated bindings rather than hand-written ones.
 
 ---
 
@@ -144,7 +144,7 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | Topic | Carries |
 |---|---|
 | `conversation/{id}/events` | combined feed: persisted Message envelopes (from `rawEvents`), persisted Checkpoint envelopes (from `derivedEvents`), and transient runtime progress; see "Conversation events: persisted arrays vs transient progress" below |
-| `conversation/{id}/state` | active model id, mode (chat/agent), attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with a park summary: what it waits on and its deadline, and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
+| `conversation/{id}/state` | active model id, mode id, workspace, attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with a park summary: what it waits on and its deadline, and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
 | `model/{id}/state` | derived state (idle / thinking / generating / queued), in-flight count, rate-limit window, latency window |
 | `subagent/{conversationId}/{path}/events` | nested-agent activity addressable by parent conversation + path within fan-out tree |
 
@@ -157,6 +157,8 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | `skills/registry` | snapshot of discoverable skills; events on load/unload |
 | `sub-agents/registry` | snapshot of available agent delegates (in-process and remote) |
 | `pool/health` | aggregate Model Pool / Sub-Agent Pool health, queue depths, error rates |
+| `devices/registry` | enrolled devices, presence derived from live client instances, and the capabilities each currently offers ([placement-and-devices](../placement-and-devices.md#presence-and-attention)) |
+| `attention` | which device the owner is most plausibly using; a routing hint for approvals and notifications, never an authorization input |
 
 **Trace-scoped (opt in, high volume, observability-shaped).**
 
@@ -279,6 +281,26 @@ The TypeBox→Swift pipeline pattern is the proof point: the iOS app, the macOS 
 
 The cost of doing this on day one is small: a build step. The cost of retrofitting it after three clients have diverged is a multi-week migration with subtle wire-format bugs.
 
+### Identity, sessions and revocation
+
+Every connection and every control-plane request authenticates as one of a small set of credential kinds. They are the `authSource.kind` values that a run's requester capture records ([runs § Requester authority](../conversation-manager/runs.md#requester-authority-captured-at-open-checked-at-resume)):
+
+| Kind | Used by | Bound to |
+|---|---|---|
+| `session` | Interactive surfaces | A principal **and** a device. Minted by device-key sign-in ([placement-and-devices § A device is an identity](../placement-and-devices.md#a-device-is-an-identity-not-a-user)). |
+| `api-key` | Scripts and other services | A principal, with named scopes |
+| `channel-binding` | Messaging-channel adapters | The binding. The *sender* of each message is resolved separately by tool policy ([permissions § Sender identity](../tool-system/permissions.md#sender-identity-whose-turn-is-it)). |
+| `trigger` | Trigger adapters | The trigger registration |
+| `delegation` | Sub-agent runs | The parent conversation and run chain |
+| `embedded` | The in-process client in embedded mode | The process; there is no wire |
+
+A **session** is a server-side record: `{sessionId, principal, deviceId, createdAt, lastSeenAt, revokedAt?}`. Its bearer token is short-lived and refreshed with the device key. A single-device deployment can mint sessions from a local login and treat the machine as the one implicit device.
+
+- **Identity is resolved server-side from the credential.** Principal, device and trust level are never read from a request body, a header the proxy forgot to strip, or a topic string the client composed.
+- **Authenticate once per connection, authorize per subscription** (below), never per message.
+- **Revocation is pushed, not polled.** Revoking a session, a device (all its sessions), an API key or a channel binding closes every live connection authenticated by it with a typed `revoked` close reason, and refuses signals it sends afterwards. "Trust the connection thereafter" holds only until the credential behind the connection is revoked.
+- **Expired is not revoked.** A client whose token expired re-authenticates and resumes from its seq cursor. Requester-authority checks treat an expired session as still valid and a revoked one as refused.
+
 ### Subscription authorization and trust class
 
 Two checks per subscription request:
@@ -299,7 +321,7 @@ The server's behavior under sustained client backpressure should be principled, 
 
 ### How the inner ring publishes
 
-In-process publish API for the other six layers:
+In-process publish API for the other seven layers:
 
 ```ts
 type CommLayer = {
@@ -312,6 +334,29 @@ type CommLayer = {
 Each inner-ring layer publishes its own events. The Model Pool publishes `model/{id}/state` and `models/registry`. The Conversation Manager publishes `conversation/{id}/state` and `conversation/{id}/events`. The Agent Runtime publishes loop-phase transitions onto the conversation's events topic. The Tool System publishes `tools/registry` and contributes tool-call events to the conversation. Crucially: layers don't subscribe to each other through the Comm Layer — that would route in-process events through serialization unnecessarily. The Comm Layer is *the way out*; in-process coordination uses direct calls or a separate in-process event bus.
 
 A useful design rule: a layer's `publish*` calls should be the *only* way that layer surfaces information to clients. If a layer also exposes a method that returns state, the Comm Layer should call that method to compose the initial snapshot — that way the snapshot and the change events are two views of the same source of truth, and they can't drift.
+
+### Device sessions and outbound invoke
+
+When one owner uses several devices ([placement-and-devices.md](../placement-and-devices.md)), a device is also a capability host: the Gateway calls tools, models and display targets that live on it. Those calls travel over the device's own connection, so the Communication Layer owns them and offers one outbound call next to the publish API:
+
+```ts
+type CommLayer = {
+  // publishSnapshot / publishEvent / registerRpc, as above
+  invoke(deviceId: string, call: DeviceInvoke, opts: { deadline: number }): Promise<DeviceInvokeResult>
+}
+
+type DeviceInvokeResult =
+  | { kind: "result"; callId: string; value: unknown }
+  | { kind: "host_unavailable"; callId: string; dispatched: false; lastSeenAt?: number }
+  | { kind: "interrupted"; callId: string; outcomeUnknown: true }   // acknowledged, then the connection dropped
+```
+
+- **`invoke` is the only outbound path to a device.** The `device:{id}` adapters under the Tool System, Model Pool and Sub-Agent Pool are backends that call it. None of them holds a socket.
+- **The Communication Layer correlates; it does not retry.** It reports `dispatched: false` when the device was not connected, and `outcomeUnknown` when the connection dropped after the device acknowledged the call. Parking across the gap, the device-side journal and the reconnect `reconcile` handshake are specified in [placement § Device-hosted calls](../placement-and-devices.md#device-hosted-calls-at-most-once-across-disconnects).
+- **Replies are not inputs.** Anything a device sends on its own initiative still arrives through the normal inbound path, as a request or a trust-classed input envelope. `invoke` results are correlated replies and are never admitted as conversation input.
+- **Capability manifests are requests.** A device publishes its manifest through an ordinary RPC, authorized by its session and its enrollment grants.
+
+This is the only place a backend consumes the Communication Layer; see [layer-dependencies](../layer-dependencies.md).
 
 ### Embedded mode
 

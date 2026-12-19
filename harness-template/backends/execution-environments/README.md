@@ -9,10 +9,10 @@ The prescriptive shape:
 1. **Mode × scope × backend** as three orthogonal configuration axes — *when* to sandbox (`off`/`non-main`/`all`), *how many* containers (`agent`/`session`/`shared`), and *which runtime* (`docker`/`ssh`/`openshell`/...). 
 2. **Backend registry** as the dispatch primitive — a named `SandboxBackendFactory` registered on a process-global map, with a `SandboxBackendManager` for lifecycle (`describeRuntime`, `removeRuntime`).
 3. **`SandboxBackendHandle` as the single uniform interface** — `id`, `runtimeId`, `workdir`, `buildExecSpec(...)`, `runShellCommand(...)`, `finalizeExec?`, `createFsBridge?`. Tool System sees one shape; backends ship one implementation.
-4. **Three workspace-canonicality models** — *host-canonical* (Docker bind-mount or local), *remote-canonical* (SSH seed-once), and *mirror* (OpenShell sync-before-and-after-exec). Each implies different file-tool semantics; document the choice. 
+4. **Workspace-canonicality models** — *host-canonical* (Docker bind-mount or local), *remote-canonical* (SSH seed-once), *mirror* (OpenShell sync-before-and-after-exec), and *device-canonical* (the files live on an enrolled user device). Each implies different file-tool semantics; document the choice. 
 5. **Filesystem confinement at the runtime seam, not at every call site** — a `path-policy` module rewrites every tool-supplied path into a relative workspace path or rejects it; symlink/hardlink escapes resolve to deepest existing ancestor and re-check. 
 6. **A single supervised process registry for background work** — `bash-process-registry` tracks long-running PIDs with TTL, log buffer, exit notification, abort token. Foreground vs background is a flag on the bash tool, not two tools.
-7. **Escape hatches as a typed concept, not an env-var override** — *elevated mode* runs a sandboxed agent's exec on the host via a configured `escape path` (`gateway` by default, `node` for paired node hosts), with allowlist gating per surface. 
+7. **Escape hatches as a typed concept, not an env-var override** — *elevated mode* runs a sandboxed agent's exec on the host via a configured `escape path` (`gateway` by default, `device:<id>` for an enrolled user device), with allowlist gating per surface. 
 8. **Approval gates live at the exec layer, not in the tool runner** — a request/followup module pair at the exec boundary implements the loop; approvals can defer to native UI cards (Slack/Discord/Teams) and fall back to `/approve`. (See also [Tool System permissions](../../core/tool-system/permissions.md).)
 
 This is the recommended design. The right programming model: one abstract base with `_run_bash()` + `cleanup()`, concrete implementations per backend, a uniform `execute()` wrapper that handles snapshot-sourcing, CWD persistence, and interrupt handling. The right registration shape: typed plugin manifest, factory function, optional manager, registered by name. The right minimal seam: three callbacks (exec, readFile, writeFile) any extension can stub to delegate to anywhere. A single-binary single-host design is the *non-default* — it works for an IDE-coupled coding agent but breaks the moment you want multi-tenancy, untrusted code, or remote execution. Delegating the sandbox primitive to an Anthropic-supplied tool is a viable point on the design space — at the cost of inheriting that tool's capabilities.
@@ -219,13 +219,14 @@ The other key field is `finalizeExec?`. For backends that pool a transport per c
 
 ### Workspace-canonicality as a declared property
 
-There are three workspace models, and the choice cascades into how every file tool behaves:
+There are three workspace models, and the choice cascades into how every file tool behaves. All three are relative to *a host*: a workspace is addressed as `(deviceId, root)` ([conversation-manager § Workspace](../../core/conversation-manager/README.md#workspace)), and when that device is an enrolled user device rather than the Gateway's host, the backend reaches it over the device's session ([placement-and-devices.md](../../core/placement-and-devices.md)):
 
 | Model | Source of truth | When to use |
 |---|---|---|
 | **Host-canonical** | Host filesystem | Local exec, Docker bind-mount, OpenShell `mirror` mode (between turns) |
 | **Remote-canonical** | The backend's own filesystem | SSH (seed-once-then-canonical), OpenShell `remote` mode, Modal/Daytona ephemeral sandboxes |
 | **Mirror** | Host between turns, backend during turn | OpenShell `mirror` mode (sync-before, sync-after) |
+| **Device-canonical** | An enrolled user device's filesystem | A repo on the user's laptop or desktop while the runner is on the Gateway. Behaves like remote-canonical (file tools go through the bridge, media is staged), with the bridge carried by the device session instead of SSH, and the extra failure mode that the host can be offline. |
 
 The choice has user-visible consequences and should be explicit in the manifest. The big ones:
 
@@ -301,11 +302,11 @@ Treat elevation as a session-scoped *mode* with three levels:
 - **`/elevated full`** — exec runs outside the sandbox; approvals are skipped.
 - **`/elevated off`** — back to sandboxed exec (default).
 
-The escape path is configurable per backend: by default `gateway` (the host process running the Gateway), or `node` when a paired companion-app node host is present and the session's exec target is `node`.
+The escape path is configurable per backend: by default `gateway` (the host process running the Gateway), or `device:<id>` to run the escaped command on an enrolled user device ([placement-and-devices.md](../../core/placement-and-devices.md)). There is no separate pairing for this: a device that may host exec is one whose enrollment grants allow capability hosting, and the escaped command goes through its session like any other device-hosted call.
 
 Two design choices worth borrowing verbatim:
 
-1. **Per-sender allowlist.** `tools.elevated.allowFrom: { discord: ["user-id-123"] }` — elevation requires both the agent to be in an elevated mode *and* the sender to be on the allowlist. The two checks are independent because the sandbox boundary is about *what the agent can do*, and the elevation boundary is about *who can authorize the escape*.
+1. **Per-sender allowlist.** An elevation allowlist keyed by surface and sender (for example, one Discord user id) — elevation requires both the agent to be in an elevated mode *and* the sender to be on the allowlist. The two checks are independent because the sandbox boundary is about *what the agent can do*, and the elevation boundary is about *who can authorize the escape*.
 2. **Inline directives.** `/elevated full run the deployment script` applies elevation to *that message only*, not the session. Useful for one-off escapes without leaving the session elevated. Reference: same doc, "Resolution order".
 
 The anti-pattern: leaving the sandbox via env-var override (`SANDBOX_DISABLED=1`) or a `dangerouslyDisableSandbox` per-tool flag. Such a flag without a session/sender allowlist machinery lets the model request it without an out-of-band approval. Pair the flag with elevation, or it becomes a security hole.
@@ -459,7 +460,7 @@ The piece worth borrowing: **the settings-to-payload converter shape.** `build_s
 
 - **Process-group leak on abort.** When the local backend spawns subprocesses with `os.setsid` (into their own process group, which is correct) but the abort handler kills only the immediate child, backgrounded grandchildren are reparented to init (`PPID=1`) and survive forever. Kill the whole process group. Use a try/finally pattern around the wait loop.
 
-- **Sandbox escape as a global env-var override.** `SANDBOX_DISABLED=1` or `dangerouslyDisableSandbox: true` per-call without an allowlist of who can request it lets the model ask for elevation directly. Pair escape hatches with a per-surface allowlist (`tools.elevated.allowFrom: { discord: ["user-id"] }`) and a typed *elevation mode*; never expose them as model-controllable flags.
+- **Sandbox escape as a global env-var override.** `SANDBOX_DISABLED=1` or `dangerouslyDisableSandbox: true` per-call without an allowlist of who can request it lets the model ask for elevation directly. Pair escape hatches with a per-surface sender allowlist and a typed *elevation mode*; never expose them as model-controllable flags.
 
 - **Approval logic per tool.** Every tool growing its own `requires_approval` flag and its own approval-message format is how the surface fragments. Centralize at the exec layer; let surfaces (Slack/Discord/Teams) implement their UI, but the classification stays in one place.
 
