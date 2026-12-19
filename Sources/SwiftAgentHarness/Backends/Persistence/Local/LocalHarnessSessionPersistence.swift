@@ -1144,7 +1144,8 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
     }
 
     func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
-        try withCatalog { try catalog.fetchDeviceTable(.instructions, id: key).first }
+        let records: [DeviceInstructionRecord] = try withCatalog { try catalog.fetchDeviceTable(.instructions, id: key) }
+        return records.first
     }
 
     func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
