@@ -137,10 +137,48 @@ private struct ToolApprovalResolutionRequest: Content {
     let decidedBy: String?
     /// ISO-8601 time after which a standing grant minted by this answer stops authorizing.
     let expiresAt: String?
+    /// The id from the card. With it, `toolName` and `runID` only have to agree.
+    let approvalId: String?
+    /// A device's proof that the person verified themselves there.
+    let verification: ApprovingDevice.Verification?
 
     var expiryDate: Date? {
         guard let expiresAt else { return nil }
         return ISO8601DateFormatter().date(from: expiresAt)
+    }
+}
+
+/// What a surface learns about its answer. `status` is the decision that stands, which on a duplicate may not be the one
+/// it sent.
+private struct APILayerApprovalAnswer: Encodable {
+    var result: String
+    var status: ToolApprovalResolutionStatus
+
+    static func delivered(_ status: ToolApprovalResolutionStatus) -> Response {
+        APILayerApprovalAnswer(result: "delivered", status: status).response
+    }
+
+    static func response(for error: ToolApprovalResolutionError) -> Response {
+        switch error {
+        case .ambiguousPendingApproval(let toolName, let pendingCount):
+            APILayerRESTErrorResponse.error(
+                status: .badRequest, message: "ambiguous pending approval for \(toolName); supply arguments (\(pendingCount) pending)"
+            )
+        case .pendingApprovalNotFound(let toolName):
+            APILayerRESTErrorResponse.error(status: .badRequest, message: "no pending approval found for \(toolName)")
+        case .alreadyAnswered(let status):
+            APILayerApprovalAnswer(result: "duplicate", status: status).response
+        case .closed(let toolName):
+            APILayerDevicesModule.errorResponse(
+                status: .conflict, code: "ApprovalClosed", message: "Nobody waits for an answer about \(toolName) any more"
+            )
+        }
+    }
+
+    private var response: Response {
+        var headers = HTTPHeaders()
+        headers.add(name: .contentType, value: "application/json")
+        return Response(status: .ok, headers: headers, body: .init(data: (try? JSONEncoder().encode(self)) ?? Data("{}".utf8)))
     }
 }
 
@@ -1360,19 +1398,16 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                     reason: body.reason,
                     durable: body.durable ?? false,
                     arguments: body.arguments,
-                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy),
-                    expiresAt: body.expiryDate
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy, verification: body.verification),
+                    expiresAt: body.expiryDate,
+                    approvalID: body.approvalId
                 )
                 await dependencies.notifyConversationStateChanged(conversationID)
-                return Response(status: .ok)
+                return APILayerApprovalAnswer.delivered(body.status)
             } catch let error as ToolApprovalResolutionError {
-                let message: String = switch error {
-                case .ambiguousPendingApproval(let toolName, let pendingCount):
-                    "ambiguous pending approval for \(toolName); supply arguments (\(pendingCount) pending)"
-                case .pendingApprovalNotFound(let toolName):
-                    "no pending approval found for \(toolName)"
-                }
-                return APILayerRESTErrorResponse.error(status: .badRequest, message: message)
+                return APILayerApprovalAnswer.response(for: error)
+            } catch let error as DeviceError {
+                return APILayerDevicesModule.response(for: error)
             } catch is APILayerConversationAPIError {
                 return APILayerRESTErrorResponse.error(status: .notImplemented, message: "Tool approval resolution not supported")
             } catch is APILayerConversationRouteError {
@@ -2766,6 +2801,7 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         var durable: Bool?
         var reason: String?
         var answeredOffTarget: Bool?
+        var verification: ApprovingDevice.Verification?
     }
 
     /// Unified resolve body on the spec's decision vocabulary. `decision` is
@@ -2779,6 +2815,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         /// The client's own word that it is away from what the approval is about, such as a phone answering
         /// for a Mac. It only ever makes the harness stricter.
         var answeredOffTarget: Bool?
+        /// A device's proof that the person verified themselves there.
+        var verification: ApprovingDevice.Verification?
     }
 
     private struct ExecApprovalGrantsResponse: Content {
@@ -2824,7 +2862,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved: body.approved,
                 durable: body.durable ?? false,
                 reason: body.reason ?? "denied via api.rest",
-                answeredOffTarget: body.answeredOffTarget ?? false
+                answeredOffTarget: body.answeredOffTarget ?? false,
+                verification: body.verification
             ) {
             case .forbidden(let response):
                 return response
@@ -2868,6 +2907,11 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved = false
                 durable = false
             }
+            if let target = ToolApprovalTarget(approvalID: id) {
+                return await Self.answerToolApproval(
+                    target, approved: approved, durable: durable, reason: body.reason, verification: body.verification, dependencies: dependencies
+                )
+            }
             switch await Self.resolveExecApprovalViaREST(
                 id: id,
                 dependencies: dependencies,
@@ -2875,7 +2919,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved: approved,
                 durable: durable,
                 reason: body.reason ?? "denied via api.rest",
-                answeredOffTarget: body.answeredOffTarget ?? false
+                answeredOffTarget: body.answeredOffTarget ?? false,
+                verification: body.verification
             ) {
             case .forbidden(let response):
                 return response
@@ -2884,6 +2929,45 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
             case .resolved:
                 return Response(status: .ok)
             }
+        }
+    }
+
+    /// A tool approval answered by its id alone, as a device does from its card.
+    private static func answerToolApproval(
+        _ target: ToolApprovalTarget,
+        approved: Bool,
+        durable: Bool,
+        reason: String?,
+        verification: ApprovingDevice.Verification?,
+        dependencies: APILayerRouteDependencies
+    ) async -> Response {
+        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: target.conversationID) {
+            return forbidden
+        }
+        let status: ToolApprovalResolutionStatus = approved ? .approved : .denied
+        do {
+            try await dependencies.conversation.apiResolveToolApproval(
+                conversationID: target.conversationID,
+                runID: target.runID,
+                toolName: target.toolName,
+                route: target.route,
+                status: status,
+                source: "api.rest",
+                reason: reason,
+                durable: durable,
+                arguments: nil,
+                decidedBy: APISessionContext.approvalDecider(verification: verification),
+                expiresAt: nil,
+                approvalID: target.approvalID
+            )
+            await dependencies.notifyConversationStateChanged(target.conversationID)
+            return APILayerApprovalAnswer.delivered(status)
+        } catch let error as ToolApprovalResolutionError {
+            return APILayerApprovalAnswer.response(for: error)
+        } catch let error as DeviceError {
+            return APILayerDevicesModule.response(for: error)
+        } catch {
+            return APILayerRESTErrorResponse.error(status: .notFound, message: "Approval not found")
         }
     }
 
@@ -2900,7 +2984,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         approved: Bool,
         durable: Bool,
         reason: String?,
-        answeredOffTarget: Bool
+        answeredOffTarget: Bool,
+        verification: ApprovingDevice.Verification?
     ) async -> ExecApprovalRESTResolveOutcome {
         guard let pendingScope = await store.pendingScope(id: id) else {
             return .notFound
@@ -2909,6 +2994,18 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
             conversationID: pendingScope.conversationID
         ) {
             return .forbidden(forbidden)
+        }
+        if let device = APISessionContext.device {
+            do {
+                guard let devices = await dependencies.conversation.apiDevices() else { throw DeviceError.unavailable }
+                // These approvals all leave the sandbox.
+                try await devices.service.authorizeDecision(
+                    by: ApprovingDevice(deviceId: device.deviceId, verification: verification),
+                    over: .elevated, approvalID: id, approved: approved
+                )
+            } catch {
+                return .forbidden(APILayerDevicesModule.response(for: error as? DeviceError ?? .unavailable))
+            }
         }
         let strictTenancy = dependencies.tenancyPolicy.requireAuthenticatedOwnerOnMutations
         guard let resolution = await store.resolve(

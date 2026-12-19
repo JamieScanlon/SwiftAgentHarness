@@ -310,11 +310,24 @@ struct DeviceToolRunTests {
         let id = try await Self.start(rig)
         await waitUntil { await rig.parks(nil, id).contains { $0.kind == .approval } }
         #expect(await rig.work.started.isEmpty)
+        // The card says where the call would run before anyone answers, and it is on the owner's device.
+        await waitUntil { await !rig.gateway.lifecycleEvents(id, .toolApprovalRequired).isEmpty }
+        let asked = try #require(await rig.gateway.lifecycleEvents(id, .toolApprovalRequired).first)
+        #expect(asked.approvalPlacement == ToolCallPlacement(risk: .execute, deviceId: rig.identity.deviceId, deviceName: "Studio Mac"))
+        #expect(asked.approvalPresentation?.blocks.contains(.context("Runs on: Studio Mac")) == true)
+        func shown() -> [DeviceApprovalCard]? {
+            link.sent.compactMap { if case .approvals(let cards) = $0 { cards } else { nil } }.last
+        }
+        await waitUntil { shown()?.count == 1 }
+        #expect(shown()?.first?.approvalId == asked.approvalID)
+        #expect(shown()?.first?.authority == .allowed)
         let park = try #require(await rig.parks(nil, id).first)
         try await rig.gateway.host.toolApprovalRuntimeService.resolveToolApprovalForAPI(
             conversationID: id, runID: park.runId, toolName: Self.tool, route: .user, status: .approved, source: "test", reason: nil
         )
         await waitUntil { await rig.work.started.count == 1 }
+        await waitUntil { shown()?.isEmpty == true }
+        #expect(shown()?.isEmpty == true)
         await link.cut()
         await waitUntil { await rig.parks(nil, id).contains { $0.kind == .tool } }
         await rig.work.release()

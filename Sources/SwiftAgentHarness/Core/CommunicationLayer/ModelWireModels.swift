@@ -1705,6 +1705,12 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var parentToolCallID: String?
     /// `tool.dispatched` and `approval.*`: the automated decision's typed facts.
     public var approval: ApprovalDecisionDetail?
+    /// `tool.approval*`: the id an answer names. The same on every device.
+    public var approvalID: String?
+    /// `tool.approval*`: where the call runs and how much it can change.
+    public var approvalPlacement: ToolCallPlacement?
+    /// `tool.approvalResolved`: who answered and on which device, when a person did.
+    public var approvalDecidedBy: ApprovalDeciderIdentity?
     public var updatedAt: Date
 
     public init(
@@ -1765,8 +1771,14 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         park: ParkSummary? = nil,
         parentToolCallID: String? = nil,
         approval: ApprovalDecisionDetail? = nil,
+        approvalID: String? = nil,
+        approvalPlacement: ToolCallPlacement? = nil,
+        approvalDecidedBy: ApprovalDeciderIdentity? = nil,
         updatedAt: Date = Date()
     ) {
+        self.approvalID = approvalID
+        self.approvalPlacement = approvalPlacement
+        self.approvalDecidedBy = approvalDecidedBy
         self.parentToolCallID = parentToolCallID
         self.approval = approval
         self.schemaVersion = schemaVersion

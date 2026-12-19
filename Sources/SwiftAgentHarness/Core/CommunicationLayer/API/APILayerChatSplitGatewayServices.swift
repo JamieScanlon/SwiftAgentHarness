@@ -237,7 +237,8 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         durable: Bool,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await mapConversationNotFound {
             try await backend.apiResolveToolApproval(
@@ -251,7 +252,8 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
                 durable: durable,
                 arguments: arguments,
                 decidedBy: decidedBy,
-                expiresAt: expiresAt
+                expiresAt: expiresAt,
+                approvalID: approvalID
             )
         }
     }

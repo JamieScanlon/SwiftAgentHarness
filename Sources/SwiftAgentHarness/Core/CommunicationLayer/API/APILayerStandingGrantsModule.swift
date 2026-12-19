@@ -21,6 +21,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
         /// A name for the deciding person, recorded as an unverified label.
         var decidedBy: String?
         var expiresAt: String?
+        var verification: ApprovingDevice.Verification?
     }
 
     private struct OverruleRequest: Content {
@@ -28,6 +29,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
         var arguments: JSON
         var route: ToolApprovalRoute?
         var decidedBy: String?
+        var verification: ApprovingDevice.Verification?
     }
 
     func registerRoutes(on api: RoutesBuilder, dependencies: APILayerRouteDependencies) {
@@ -77,7 +79,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
             do {
                 return Self.json(try await dependencies.conversation.apiAllowDeniedAutomationOperation(
                     id: deniedID,
-                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy),
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy, verification: body.verification),
                     expiresAt: expiry,
                     ownerAccountID: owner
                 ))
@@ -124,7 +126,7 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
                     toolName: body.toolName,
                     arguments: body.arguments,
                     route: body.route ?? .user,
-                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy)
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy, verification: body.verification)
                 )
                 guard overruled else {
                     return APILayerRESTErrorResponse.error(
@@ -157,6 +159,8 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
             return APILayerRESTErrorResponse.error(status: .conflict, message: "This operation can't become a standing grant")
         case DeniedAutomationOperationError.notAuthorized:
             return APILayerRESTErrorResponse.error(status: .forbidden, message: "No approval authority over this automation")
+        case let error as DeviceError:
+            return APILayerDevicesModule.response(for: error)
         case ToolApprovalOverruleError.ownerRequired:
             return APILayerRESTErrorResponse.error(status: .forbidden, message: "An authenticated owner is required")
         case is APILayerConversationAPIError:

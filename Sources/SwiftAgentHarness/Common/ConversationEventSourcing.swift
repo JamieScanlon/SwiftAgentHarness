@@ -146,6 +146,9 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     var parentToolCallID: String? = nil
     /// The automated decision's typed reason, on `tool.dispatched` and `approval.*` audit rows.
     var approval: ApprovalDecisionDetail? = nil
+    var approvalPlacement: ToolCallPlacement? = nil
+    /// Who answered an approval, and on which device.
+    var approvalDecidedBy: ApprovalDeciderIdentity? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {

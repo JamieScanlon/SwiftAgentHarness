@@ -176,6 +176,8 @@ public enum DeviceError: Error, Sendable, Equatable {
     /// The grants go beyond those of the device handing them out.
     case grantsTooBroad
     case notPermitted
+    /// The grants allow this only after the person has verified themselves on the device.
+    case verificationRequired
     /// The device's grants don't let it offer anything.
     case mayNotHost
     /// Device records couldn't be read or written, so nothing can be said about the device.
@@ -195,6 +197,7 @@ public enum DeviceError: Error, Sendable, Equatable {
         case .alreadyEnrolled: "DeviceAlreadyEnrolled"
         case .grantsTooBroad: "DeviceGrantsTooBroad"
         case .notPermitted: "DeviceNotPermitted"
+        case .verificationRequired: "DeviceVerificationRequired"
         case .mayNotHost: "DeviceMayNotHost"
         case .unavailable: "DeviceRecordsUnavailable"
         }
@@ -214,6 +217,7 @@ public enum DeviceError: Error, Sendable, Equatable {
         case .alreadyEnrolled: "This key was enrolled before; the device must create a new one"
         case .grantsTooBroad: "A device can only hand out grants it holds itself"
         case .notPermitted: "This needs a trusted device"
+        case .verificationRequired: "Verify yourself on this device to approve this"
         case .mayNotHost: "This device isn't allowed to offer tools"
         case .unavailable: "Device records could not be read or written"
         }

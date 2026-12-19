@@ -125,6 +125,8 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
 
     public func availableTools() async -> [ToolDefinition] { Self.toolDefinitions }
 
+    static let toolNames = Set(toolDefinitions.map { ToolNamePolicyNormalization.canonical($0.name) })
+
     static var toolDefinitions: [ToolDefinition] {
         [
             ToolDefinition(
@@ -213,6 +215,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         var tags = [ToolHost.workspace.policyTag]
         if name == readFileToolName { tags.append(ToolRegistryResultFormattingPolicy.exactContentObservationPolicyTag()) }
         if name == bashToolName { tags.append(ToolPolicyTag(rawValue: bashSandboxAdapterTag)) }
+        if name == writeFileToolName || name == editFileToolName { tags.append(RiskClass.write.policyTag) }
         return tags
     }
 

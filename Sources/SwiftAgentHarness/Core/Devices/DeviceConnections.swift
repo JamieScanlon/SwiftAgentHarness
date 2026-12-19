@@ -39,6 +39,8 @@ public actor DeviceConnections {
     private var publishedRegistries: [String: DevicesRegistryPayload] = [:]
     private var attended: [String: AttentionPayload] = [:]
     private var decay: [String: Task<Void, Never>] = [:]
+    /// Told of each new connection once it is up.
+    nonisolated let onJoin = LateBound<@Sendable (DeviceSessionIdentity) async -> Void>()
 
     init(devices: DeviceService, calls: DeviceCalls = DeviceCalls(), logger: Logger? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.devices = devices
@@ -80,7 +82,16 @@ public actor DeviceConnections {
         }
         await devices.recordSeen(identity.deviceId)
         await refresh(principal: identity.principal)
+        guard connections[id] != nil else { return nil }
+        await onJoin.value?(identity)
         return connections[id] == nil ? nil : id
+    }
+
+    /// Sends a frame to every app the device has connected. One that fails is on its way out and needs no telling.
+    func send(_ frame: DeviceServerFrame, to deviceID: String) async {
+        for connection in connections.values where connection.identity.deviceId == deviceID {
+            try? await connection.transport.send(frame.json)
+        }
     }
 
     func receive(_ frame: DeviceClientFrame, from id: ConnectionID) async {

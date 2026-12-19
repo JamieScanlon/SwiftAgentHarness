@@ -325,7 +325,7 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
         case .unknownDevice, .unknownSession, .pairingNotFound: .notFound
         case .pairingNotClaimed, .alreadyEnrolled: .conflict
         case .tooManyAttempts: .tooManyRequests
-        case .grantsTooBroad, .notPermitted, .mayNotHost: .forbidden
+        case .grantsTooBroad, .notPermitted, .verificationRequired, .mayNotHost: .forbidden
         case .unavailable: .serviceUnavailable
         }
         return errorResponse(status: status, code: error.code, message: error.message)

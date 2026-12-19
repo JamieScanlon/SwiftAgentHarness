@@ -76,6 +76,7 @@ struct ApprovalParkDetail: Codable, Sendable, Equatable {
     var isElevated: Bool
     /// The tool carries the human-only tag, which the call alone doesn't show.
     var isHumanOnly: Bool?
+    var placement: ToolCallPlacement?
 }
 
 /// A stored wait in the catalog. Written right after the `run_parked` entry; removed when the call wakes or the run

@@ -756,8 +756,20 @@ public actor OrchestratorRuntimeService {
         let sessionKey = sessionKey ?? activeConversation?.id.uuidString ?? UUID().uuidString
         let conversationID = activeConversation?.id
         let topics = topicPublication
+        let deviceApprovals = deps.deviceApprovals
+        let principal = InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
         let execApprovalPending: @Sendable (ExecApprovalRequest) async -> Void = { request in
-            guard let conversationID, let topics else { return }
+            guard let conversationID else { return }
+            await deviceApprovals.asked(DeviceApprovalCard(
+                approvalId: request.id,
+                conversationId: conversationID,
+                title: request.title,
+                presentation: request.presentation.appendingContext([ToolCallPlacement(risk: .elevated).cardLine]),
+                placement: ToolCallPlacement(risk: .elevated),
+                requestedAt: Date(),
+                authority: .denied
+            ), principal: principal)
+            guard let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalRequired,
                 label: request.title,
@@ -772,6 +784,7 @@ public actor OrchestratorRuntimeService {
             )
         }
         let execApprovalCleared: @Sendable (String) async -> Void = { approvalID in
+            await deviceApprovals.settled(approvalID)
             guard let conversationID, let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalCleared,

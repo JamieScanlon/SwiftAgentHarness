@@ -39,6 +39,7 @@ extension AgentRuntimeSessionService {
         route: ToolApprovalRoute,
         isElevated: Bool,
         isHumanOnly: Bool = false,
+        placement: ToolCallPlacement? = nil,
         timeoutMs: Int?
     ) async {
         guard let toolCallID = call.id else { return }
@@ -71,7 +72,8 @@ extension AgentRuntimeSessionService {
                 argumentsJSON: Self.encodedArguments(call.arguments),
                 route: route,
                 isElevated: isElevated,
-                isHumanOnly: isHumanOnly
+                isHumanOnly: isHumanOnly,
+                placement: placement
             )
         )
         await deps.inputAdmission.addPark(conversationID: conversationID, park: park)
@@ -207,6 +209,10 @@ extension AgentRuntimeSessionService {
             route: approval.route,
             isHumanOnly: approval.isHumanOnly ?? false
         )
+        let placed = await toolApproval.placeCall(
+            call, entry: nil, isElevated: approval.isElevated, known: approval.placement,
+            conversationID: conversationID, approvalConversationID: approval.approvalConversationId, runID: park.runId, route: approval.route
+        )
         _ = await toolApproval.registerPendingToolApproval(
             conversationID: approval.approvalConversationId,
             runID: park.runId,
@@ -221,6 +227,7 @@ extension AgentRuntimeSessionService {
             isElevated: approval.isElevated,
             arguments: call.arguments
         )
+        spec.place(placed)
         spec.addToCard(
             context: automation.map { [$0.scopeLine] } ?? [],
             offersAllowAlways: automation?.grantable ?? true
@@ -242,8 +249,13 @@ extension AgentRuntimeSessionService {
                 approvalResolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
                 approvalPresentation: spec.presentation,
                 toolCallID: toolCallID,
-                source: "runtime.parkRearmed"
+                source: "runtime.parkRearmed",
+                approvalID: spec.approvalID,
+                approvalPlacement: spec.placement
             )
+        )
+        await toolApproval.showOnDevices(
+            spec, conversationID: approval.approvalConversationId, runID: park.runId, toolCallID: toolCallID, requestedAt: park.parkedAt
         )
         let binding = ToolCallApprovalBinding.from(call: call)
         let runID = park.runId

@@ -288,7 +288,7 @@ extension SlashCommandDispatchService {
             invocationRequest: invocationRequest,
             rawText: rawText
         )
-        let spec = toolApproval.approvalContractSpec(
+        var spec = toolApproval.approvalContractSpec(
             toolName: toolName,
             route: route,
             isElevated: decision.isElevated,
@@ -299,6 +299,10 @@ extension SlashCommandDispatchService {
             name: toolName,
             arguments: ToolCallApprovalBinding.orchestratorPolicyArguments(for: invocationRequest)
         )
+        spec.place(await toolApproval.placeCall(
+            approvalCall, entry: entry, isElevated: decision.isElevated, known: nil,
+            conversationID: conversationID, approvalConversationID: conversationID, runID: conversation.currentRunID, route: route
+        ))
         _ = await toolApproval.registerPendingToolApproval(
             conversationID: conversationID,
             runID: conversation.currentRunID,
@@ -328,8 +332,13 @@ extension SlashCommandDispatchService {
                 executionEnvironmentKind: dispatchContext.executionEnvironmentKind,
                 executionEnvironmentAdapterID: dispatchContext.executionEnvironmentAdapterID,
                 executionIsolationLevel: dispatchContext.executionIsolationLevel,
-                source: "slash.toolDispatch"
+                source: "slash.toolDispatch",
+                approvalID: spec.approvalID,
+                approvalPlacement: spec.placement
             )
+        )
+        await toolApproval.showOnDevices(
+            spec, conversationID: conversationID, runID: conversation.currentRunID, toolCallID: invocationRequest.toolCallID, requestedAt: Date()
         )
         let binding = ToolCallApprovalBinding.from(call: approvalCall)
         let resolution: ToolApprovalResolution

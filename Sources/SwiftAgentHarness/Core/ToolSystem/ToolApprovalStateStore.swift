@@ -97,6 +97,8 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
     let timeoutMs: Int?
     let timeoutBehavior: ToolPolicyConfiguration.ApprovalTimeoutBehavior
     var presentation: ApprovalPresentation?
+    var approvalID: String?
+    var placement: ToolCallPlacement?
 
     init(
         title: String,
@@ -114,6 +116,13 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
         self.presentation = presentation
     }
 
+    /// Says on the card where the call runs.
+    mutating func place(_ placed: PlacedToolCall) {
+        approvalID = placed.approvalID
+        placement = placed.placement
+        presentation = (presentation ?? .standard(title: title)).appendingContext([placed.placement.cardLine])
+    }
+
     /// Adds what the card should say beyond the ordinary prompt, and drops *allow always* where it isn't offered.
     mutating func addToCard(context: [String], offersAllowAlways: Bool) {
         if !context.isEmpty {
@@ -123,6 +132,14 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
             presentation = (presentation ?? .standard(title: title)).removingDecision(.allowAlways)
         }
     }
+}
+
+/// A call about to be asked about, once it is settled where it runs.
+struct PlacedToolCall: Sendable, Equatable {
+    var approvalID: String
+    var placement: ToolCallPlacement
+    /// The conversation the call runs in, which a sub-agent's card isn't shown in.
+    var conversationID: UUID
 }
 
 struct ToolApprovalTimedOutResolution: Sendable, Equatable {
@@ -159,6 +176,27 @@ private struct ToolApprovalStateKey: Hashable, Sendable {
     }
 }
 
+/// What an approval's id says about the call it asks about.
+struct ToolApprovalTarget: Sendable, Equatable {
+    let approvalID: String
+    let conversationID: UUID
+    let runID: UUID?
+    let toolName: String
+    let route: ToolApprovalRoute
+
+    /// `nil` for the id of another kind of approval.
+    init?(approvalID: String) {
+        let parts = approvalID.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 6, parts[0] == "tool", let conversationID = UUID(uuidString: parts[1]),
+              let route = ToolApprovalRoute(rawValue: parts[5]) else { return nil }
+        self.approvalID = approvalID
+        self.conversationID = conversationID
+        runID = UUID(uuidString: parts[2])
+        toolName = parts[3]
+        self.route = route
+    }
+}
+
 enum ToolApprovalWaitError: Error, Sendable {
     case pendingRequestNotFound
 }
@@ -180,9 +218,75 @@ actor ToolApprovalStateStore {
     private var pendingArguments: [ToolApprovalStateKey: JSON] = [:]
     /// The automation whose run asked, kept so an answer that arrives after the run ended still knows it.
     private var pendingAutomations: [ToolApprovalStateKey: PendingApprovalAutomation] = [:]
+    private var placements: [ToolApprovalStateKey: PlacedToolCall] = [:]
+    /// Asks with an answer being recorded, so a second one doesn't change it halfway.
+    private var answering: Set<ToolApprovalStateKey> = []
+    /// Told when an ask is over, however it ended.
+    nonisolated let onSettled = LateBound<@Sendable (_ approvalID: String) async -> Void>()
 
     init(coordinator: ApprovalCoordinator = ApprovalCoordinator()) {
         self.coordinator = coordinator
+    }
+
+    // MARK: - Where a call runs
+
+    func place(
+        _ placement: ToolCallPlacement, callIn callConversationID: UUID,
+        conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding, route: ToolApprovalRoute
+    ) async -> PlacedToolCall {
+        let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        if let earlier = placements[key]?.placement, earlier.deviceId != placement.deviceId {
+            // The answer was for another machine.
+            await forgetResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        }
+        let placed = PlacedToolCall(approvalID: key.coordinatorID, placement: placement, conversationID: callConversationID)
+        placements[key] = placed
+        return placed
+    }
+
+    /// Without a run, the latest call of this kind in the conversation.
+    func placement(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding, route: ToolApprovalRoute) -> ToolCallPlacement? {
+        let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        return (placements[key] ?? placements.first { $0.key.conversationID == conversationID && $0.key.binding == binding }?.value)?.placement
+    }
+
+    /// What was approved for one machine says nothing about another: after a conversation moves to a workspace on a
+    /// different machine, its file and shell tools are asked about again.
+    func dropApprovals(forCallsIn callConversationID: UUID, notOn deviceID: String?) async {
+        for (key, placed) in placements where placed.conversationID == callConversationID
+            && placed.placement.deviceId != deviceID && WorkspaceFilesystemToolProvider.toolNames.contains(key.toolName) {
+            await forgetResolution(conversationID: key.conversationID, runID: key.runID, binding: key.binding, route: key.route)
+        }
+    }
+
+    // MARK: - Answers
+
+    /// Claims an ask for one answer. The first wins; a later one is told so and changes nothing.
+    func beginAnswer(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding, route: ToolApprovalRoute) async throws {
+        let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        // Never asked about: a decision made ahead of the call, which may still change.
+        guard specs[key] != nil else { return }
+        guard answering.insert(key).inserted else { throw ToolApprovalResolutionError.closed(toolName: key.toolName) }
+        var ended = resolutions[key].flatMap { $0.status == .pending ? nil : $0 }
+        if ended == nil, let outcome = await coordinator.resolution(id: key.coordinatorID) { ended = persist(outcome: outcome, for: key) }
+        guard let ended else { return }
+        answering.remove(key)
+        throw ended.isPersonDecision
+            ? ToolApprovalResolutionError.alreadyAnswered(ended.status) : ToolApprovalResolutionError.closed(toolName: key.toolName)
+    }
+
+    func endAnswer(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding, route: ToolApprovalRoute) {
+        answering.remove(ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route))
+    }
+
+    func isPending(approvalID: String) -> Bool {
+        keyByID[approvalID].flatMap { resolutions[$0] }?.status == .pending
+    }
+
+    private func settled(_ key: ToolApprovalStateKey) {
+        guard let onSettled = onSettled.value else { return }
+        let id = key.coordinatorID
+        Task { await onSettled(id) }
     }
 
     func setResolution(
@@ -221,6 +325,7 @@ actor ToolApprovalStateStore {
         )
         resolutions[key] = resolution
         guard status != .pending else { return }
+        settled(key)
         _ = await coordinator.resolve(
             id: key.coordinatorID,
             decision: status == .approved ? (resolvedDecision ?? .allowOnce) : .deny,
@@ -312,6 +417,7 @@ actor ToolApprovalStateStore {
         toolCallIDs[key] = nil
         pendingArguments[key] = nil
         pendingAutomations[key] = nil
+        placements[key] = nil
         await coordinator.forget(id: key.coordinatorID)
     }
 
@@ -343,8 +449,15 @@ actor ToolApprovalStateStore {
         runID: UUID?,
         toolName: String,
         route: ToolApprovalRoute,
-        arguments: JSON?
+        arguments: JSON?,
+        approvalID: String? = nil
     ) throws -> ToolCallApprovalBinding {
+        if let approvalID {
+            guard let key = keyByID[approvalID], key.conversationID == conversationID, key.runID == runID, key.route == route,
+                  key.toolName == ToolNamePolicyNormalization.canonical(toolName)
+            else { throw ToolApprovalResolutionError.pendingApprovalNotFound(toolName: toolName) }
+            return key.binding
+        }
         if let arguments {
             return ToolCallApprovalBinding.from(toolName: toolName, arguments: arguments)
         }
@@ -356,6 +469,12 @@ actor ToolApprovalStateStore {
         )
         switch pending.count {
         case 0:
+            // Perhaps it was pending until another device answered.
+            let canonical = ToolNamePolicyNormalization.canonical(toolName)
+            let answered = specs.keys.filter {
+                $0.conversationID == conversationID && $0.runID == runID && $0.route == route && $0.toolName == canonical
+            }
+            if answered.count == 1 { return answered[0].binding }
             throw ToolApprovalResolutionError.pendingApprovalNotFound(toolName: toolName)
         case 1:
             return pending[0]
@@ -613,6 +732,8 @@ actor ToolApprovalStateStore {
     }
 
     private func persist(outcome: ApprovalOutcome, for key: ToolApprovalStateKey) -> ToolApprovalResolution {
+        // An answer recorded here says more than its outcome: who gave it.
+        if let recorded = resolutions[key], recorded.status != .pending { return recorded }
         let resolution = ToolApprovalResolution(
             status: ToolApprovalResolutionStatus(decision: outcome.decision),
             decidedAt: outcome.decidedAt,
@@ -622,6 +743,7 @@ actor ToolApprovalStateStore {
             decision: outcome.decision
         )
         resolutions[key] = resolution
+        settled(key)
         return resolution
     }
 
@@ -638,6 +760,7 @@ actor ToolApprovalStateStore {
     }
 
     private func markCancelled(key: ToolApprovalStateKey) {
+        settled(key)
         let resolution = ToolApprovalResolution(
             status: .denied,
             decidedAt: Date(),

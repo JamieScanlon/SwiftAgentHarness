@@ -18,10 +18,14 @@ enum APISessionContext {
 
     /// Who a decision on this request counts as: the authenticated account, or the host's own user when the API runs
     /// without accounts. `unverifiedLabel` is the name the client sent, if any.
-    static func approvalDecider(unverifiedLabel: String? = nil) -> ApprovalDeciderIdentity {
+    static func approvalDecider(
+        unverifiedLabel: String? = nil,
+        verification: ApprovingDevice.Verification? = nil
+    ) -> ApprovalDeciderIdentity {
         ApprovalDeciderIdentity(
             principal: authenticatedOwnerAccountID.map(ApprovalPrincipal.account) ?? .host,
-            unverifiedLabel: unverifiedLabel
+            unverifiedLabel: unverifiedLabel,
+            device: device.map { ApprovingDevice(deviceId: $0.deviceId, verification: verification) }
         )
     }
 }

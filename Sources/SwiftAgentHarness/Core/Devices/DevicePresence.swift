@@ -192,6 +192,8 @@ public enum DeviceServerFrame: Sendable, Equatable {
     case cancel(callId: String)
     /// These results are stored, so the device may forget the calls.
     case settled(callIds: [String])
+    /// Every open approval this device should show. It replaces the list sent before; a new connection starts with none.
+    case approvals([DeviceApprovalCard])
 
     private struct Frame: Codable {
         var kind: String
@@ -199,6 +201,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         var callIds: [String]?
         var callId: String?
         var call: DeviceInvoke?
+        var approvals: [DeviceApprovalCard]?
     }
 
     public var json: String {
@@ -209,6 +212,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case .invoke(let call): Frame(kind: "invoke", call: call)
         case .cancel(let id): Frame(kind: "cancel", callId: id)
         case .settled(let ids): Frame(kind: "settled", callIds: ids)
+        case .approvals(let cards): Frame(kind: "approvals", approvals: cards)
         }
         return DeviceFrameCoding.text(frame)
     }
@@ -225,6 +229,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case "invoke": return frame.call.map(DeviceServerFrame.invoke)
         case "cancel": return frame.callId.map(DeviceServerFrame.cancel)
         case "settled": return frame.callIds.map(DeviceServerFrame.settled)
+        case "approvals": return frame.approvals.map(DeviceServerFrame.approvals)
         default: return nil
         }
     }

@@ -23,12 +23,14 @@ struct APILayerDevicesRouteTests {
     private func withRoutes(
         requiresCredential: Bool = false,
         runtime: any APILayerChatRuntimeManaging = ProtocolOnlyRuntimeGatewayStub(),
+        onResolveToolApproval: @escaping @Sendable (String?, ApprovalDeciderIdentity?) throws -> Void = { _, _ in },
         _ body: @escaping @Sendable (Application) async throws -> Void
     ) async throws {
         let conversation = InputRouteSupport.conversation(id: conversationID, currentRunID: nil)
         let stub = ProtocolOnlyConversationGatewayStub(
             conversationsByID: [conversationID: conversation],
-            devices: DevicesAPIService(service: service, connections: connections, openWork: { _ in DeviceOpenWork() })
+            devices: DevicesAPIService(service: service, connections: connections, openWork: { _ in DeviceOpenWork() }),
+            onResolveToolApproval: onResolveToolApproval
         )
         let api = APILayer(port: 0)
         await api.setTenancyPolicySettings(TenancyPolicySettings(
@@ -188,6 +190,72 @@ struct APILayerDevicesRouteTests {
         func send(_ text: String) async throws {
             let ws = try #require(socket.withLock { $0 })
             try await ws.send(text)
+        }
+    }
+
+    @Test("A device answers a tool approval by the id on its card, and hears what became of its answer")
+    func answersApproval() async throws {
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        let id = "tool|\(conversationID.uuidString)|\(UUID().uuidString)|bash|abc123|user"
+        let path = "/api/approvals/" + id.replacingOccurrences(of: "|", with: "%7C")
+        let seen = Mutex<[(String?, ApprovalDeciderIdentity?)]>([])
+        let failure = Mutex<(any Error)?>(nil)
+        try await withRoutes(onResolveToolApproval: { approvalID, decidedBy in
+            seen.withLock { $0.append((approvalID, decidedBy)) }
+            if let error = failure.withLock({ $0 }) { throw error }
+        }) { app async throws in
+            let body: [String: Any] = ["decision": "allowOnce", "verification": ["signature": "c2ln", "signedAt": 1_800_000_000]]
+            let delivered = try await call(app, .POST, path, token: phone.token, body: body)
+            #expect(delivered.status == .ok)
+            #expect(delivered.json["result"] as? String == "delivered" && delivered.json["status"] as? String == "approved")
+            let (approvalID, decider) = try #require(seen.withLock { $0.first })
+            #expect(approvalID == id)
+            #expect(decider?.device == ApprovingDevice(
+                deviceId: phone.identity.deviceId, verification: .init(signature: "c2ln", signedAt: 1_800_000_000)
+            ))
+
+            failure.withLock { $0 = ToolApprovalResolutionError.alreadyAnswered(.denied) }
+            let late = try await call(app, .POST, path, token: phone.token, body: body)
+            #expect(late.status == .ok)
+            #expect(late.json["result"] as? String == "duplicate" && late.json["status"] as? String == "denied")
+
+            let refusals: [(any Error, HTTPStatus, String)] = [
+                (ToolApprovalResolutionError.closed(toolName: "bash"), .conflict, "ApprovalClosed"),
+                (DeviceError.notPermitted, .forbidden, "DeviceNotPermitted"),
+                (DeviceError.verificationRequired, .forbidden, "DeviceVerificationRequired"),
+                (DeviceError.revoked, .unauthorized, "DeviceRevoked"),
+            ]
+            for (error, status, code) in refusals {
+                failure.withLock { $0 = error }
+                for (path, body) in [
+                    (path, ["decision": "allowOnce"]),
+                    ("/api/conversations/\(conversationID.uuidString)/tool-approvals", ["toolName": "bash", "status": "approved"]),
+                ] {
+                    let refused = try await call(app, .POST, path, token: phone.token, body: body)
+                    #expect(refused.status == status, "\(path)")
+                    #expect(refused.json["code"] as? String == code)
+                }
+            }
+        }
+    }
+
+    @Test("Leaving the sandbox takes a device that may approve that much, over every route")
+    func execApprovals() async throws {
+        let mac = try await service.enrolled(grants: .unrestricted)
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        try await withRoutes { app async throws in
+            for route in ["approvals", "exec-approvals"] {
+                let id = "exec-\(UUID().uuidString)"
+                await ExecApprovalStore.shared.registerPending(
+                    id: id, command: "make-\(id)", scope: ExecApprovalScope(conversationID: conversationID, ownerAccountID: nil)
+                )
+                let refused = try await call(app, .POST, "/api/\(route)/\(id)", token: phone.token, body: ["approved": true])
+                #expect(refused.status == .forbidden)
+                #expect(refused.json["code"] as? String == "DeviceNotPermitted")
+                #expect(await ExecApprovalStore.shared.pendingScope(id: id) != nil, "still open for a device that may")
+                #expect(try await call(app, .POST, "/api/\(route)/\(id)", token: mac.token, body: ["approved": true]).status == .ok)
+                #expect(await ExecApprovalStore.shared.pendingScope(id: id) == nil)
+            }
         }
     }
 

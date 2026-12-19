@@ -704,6 +704,26 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 13. **A Gateway crash during an unparked device call** gives the model `interrupted`, like any other call that was
     running. The device stops and forgets that call at the next `reconcile`, because nothing waits for it any more.
 
+14. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
+    one of them or inside one. The device checks again on every call.
+15. **No elevated commands in a device's workspace.** Commands there run in the device's own sandbox and can't leave it.
+16. **A risk class is worked out when the tool doesn't give one.** A read-only tool is `read`, file edits are `write`, an
+    elevated call is `elevated`, and everything else is `execute`.
+17. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
+    same across devices and restarts. The same call asked about twice in one run has one id.
+18. **What an answer covers.** Rules and standing grants for file and shell tools hold only for the machine they were
+    given for. Rules given before devices existed hold for the Gateway.
+19. **Slash commands can't carry a verification,** so a device that has to verify the person first is refused there and
+    has to answer from its card.
+
+### Gaps
+
+1. **No compaction hooks.** The spec adds the workspace to `before_compaction` and `after_compaction`. Swift has no plugin
+   hook system for them to run in.
+2. **No `sessionPatch`.** The spec renames its `permissionMode` to `mode`. Swift's slash commands have no such field.
+3. **Remotes that name a disk path, and shallow clones,** don't identify a project, because neither says the same thing on
+   another machine. Such a checkout gets an id of its own.
+
 ### Questions for the spec
 
 1. **`RiskClass` is used but never defined.** Swift uses `read < write < execute < elevated`.
@@ -713,3 +733,5 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 4. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.
 5. **A lost acknowledgment.** When grace runs out without an acknowledgment, the spec says "nothing ran". The device
    may have sent one that was lost as the connection dropped, so the call may have run. Swift follows the spec's table.
+6. **How long the attended device has an approval to itself.** The spec says "a short delay". Swift waits 15 seconds.
+7. **How fresh a local verification has to be.** Swift takes a device's signature for one answer, for five minutes.

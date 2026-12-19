@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.44.0
+  version: 1.45.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -112,6 +112,11 @@ info:
     **v1.43.0:** Trust uses one vocabulary everywhere: `system`, `user-direct`, `user-deferred`, `known-party`, `unknown-party`. The server sets it from how a request was authenticated; **`inputTrust`** on a message can only lower it, and a sender id in the body no longer counts as the authenticated principal. **`PendingInput.trustClass`** is now the optional **`trust`**.
 
     **v1.44.0:** Enrolled devices under **`/devices`**: pairing from a trusted device, sign-in with the device's own key, grants, and revocation. A device token (`sahd_…`) goes in the same `Authorization: Bearer` header; one that has lapsed or been revoked answers **401** on every route instead of counting as anonymous. With `ServerConfig.requireCredentialOnEveryRequest` every request needs a credential except claiming a pairing and signing in. Tools that run on a device are listed with **`source: device`**.
+
+    **v1.45.0:** Approvals say where a call runs, and devices answer them within their grants. `POST /approvals/{id}`
+    takes tool approvals too, by the id on the card, and `tool-approvals` takes `approvalId`. Answers report
+    `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
+    not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` when `verification` would do).
 
 servers:
   - url: "{origin}/api"
@@ -900,7 +905,23 @@ paths:
               $ref: "#/components/schemas/ToolApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid conversation id or request body
           content:
@@ -2117,6 +2138,12 @@ paths:
       responses:
         "200":
           description: Approval resolution accepted
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid exec approval id or request body
           content:
@@ -2704,6 +2731,8 @@ paths:
                 expiresAt:
                   type: string
                   format: date-time
+                verification:
+                  $ref: "#/components/schemas/DeviceVerification"
       responses:
         "200":
           description: The minted grant
@@ -2787,7 +2816,23 @@ paths:
               $ref: "#/components/schemas/UnifiedApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid approval id or request body
           content:
@@ -4111,6 +4156,11 @@ components:
           type: string
           format: date-time
           description: When a standing grant minted by this answer stops authorizing. Omit for a grant that lasts until revoked.
+        approvalId:
+          type: string
+          description: The id from the card. With it, `arguments` isn't needed, and `toolName` and `runID` have to agree.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ConversationCheckpointInvalidateRequest:
       type: object
@@ -5632,6 +5682,8 @@ components:
           format: date-time
         denialCount:
           type: integer
+        placement:
+          $ref: "#/components/schemas/ToolCallPlacement"
 
     StandingGrant:
       type: object
@@ -5704,6 +5756,9 @@ components:
           format: date-time
         revokedBy:
           $ref: "#/components/schemas/ApprovalDeciderIdentity"
+        deviceID:
+          type: string
+          description: The device the operation was approved for. Absent for the Gateway. The grant covers no other machine.
 
     ToolApprovalOverruleRequest:
       type: object
@@ -5720,6 +5775,8 @@ components:
         decidedBy:
           type: string
           description: A name for the overruling person, recorded as an unverified label.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ExecApprovalGrantsResponse:
       type: object
@@ -6026,11 +6083,53 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ApprovalDecision:
       type: string
       description: The unified approval decision vocabulary. `timeout` and `cancelled` are produced by the core lifecycle, not by a client.
       enum: [allowOnce, allowAlways, deny, timeout, cancelled]
+
+    ApprovalAnswer:
+      type: object
+      required: [result, status]
+      properties:
+        result:
+          type: string
+          enum: [delivered, duplicate]
+          description: "`duplicate`: someone answered first. Their answer stands."
+        status:
+          $ref: "#/components/schemas/ToolApprovalResolutionStatus"
+          description: The decision that stands, which on a duplicate may not be the one sent.
+
+    ToolCallPlacement:
+      type: object
+      required: [risk]
+      properties:
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+        deviceId:
+          type: string
+          description: The device the call runs on. Absent for the Gateway.
+        deviceName:
+          type: string
+
+    DeviceVerification:
+      type: object
+      required: [signature, signedAt]
+      description: |
+        Proof that the person verified themselves on the signed-in device for this one answer. The device signs, with
+        its key, the lines `sah-device-approval-v1`, the approval's id, `approve` or `deny`, and `signedAt`, joined by
+        newlines. Good for five minutes.
+      properties:
+        signature:
+          type: string
+          description: Base64url.
+        signedAt:
+          type: integer
+          description: Seconds since 1970.
 
     UnifiedApprovalResolutionRequest:
       type: object
@@ -6052,6 +6151,8 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     SimpleTypeResponse:
       type: object

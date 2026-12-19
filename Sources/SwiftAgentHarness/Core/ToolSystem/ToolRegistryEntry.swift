@@ -93,6 +93,8 @@ struct ToolRegistryEntry: Sendable {
     let spillExempt: Bool
     /// The machine the tool runs on.
     let host: ToolHost
+    /// How much a call can change, when the tool says.
+    let risk: RiskClass?
     /// Keywords `tool_search` matches besides the name and description.
     let searchHint: String?
     /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
@@ -133,10 +135,12 @@ struct ToolRegistryEntry: Sendable {
         callers: Set<ToolCaller>? = nil,
         loading: ToolLoading? = nil,
         outputSchema: JSON? = nil,
-        host: ToolHost = .gateway
+        host: ToolHost = .gateway,
+        risk: RiskClass? = nil
     ) {
         self.definition = definition
         self.host = host
+        self.risk = risk
         self.outputSchema = outputSchema
         self.searchHint = searchHint
         self.declaredLoading = loading
@@ -311,7 +315,8 @@ struct ToolRegistryEntry: Sendable {
             callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
             loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags),
             outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags),
-            host: host
+            host: host,
+            risk: RiskClass(policyTags: descriptor.policyTags)
         )
     }
 

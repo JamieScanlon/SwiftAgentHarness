@@ -70,7 +70,7 @@ public actor DeviceHost {
 
     private func receive(_ frame: DeviceServerFrame) async {
         switch frame {
-        case .closing: break
+        case .closing, .approvals: break
         case .hostRefused(let reason): refusal = reason
         case .reconcile(let ids): await report(on: ids)
         case .invoke(let call): await take(call)

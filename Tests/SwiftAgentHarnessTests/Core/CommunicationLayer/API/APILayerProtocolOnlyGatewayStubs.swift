@@ -17,6 +17,7 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     private let conversationsByID: [UUID: ModelConversation]
     private let computerUse: ComputerUseControlService?
     private let devices: DevicesAPIService?
+    private let onResolveToolApproval: @Sendable (_ approvalID: String?, _ decidedBy: ApprovalDeciderIdentity?) throws -> Void
 
     init(
         defaultSystemPrompt: String = "",
@@ -31,8 +32,10 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
         previewContextCompactionResult: ContextCompactionPreviewResult? = nil,
         conversationsByID: [UUID: ModelConversation] = [:],
         computerUse: ComputerUseControlService? = nil,
-        devices: DevicesAPIService? = nil
+        devices: DevicesAPIService? = nil,
+        onResolveToolApproval: @escaping @Sendable (String?, ApprovalDeciderIdentity?) throws -> Void = { _, _ in }
     ) {
+        self.onResolveToolApproval = onResolveToolApproval
         self.devices = devices
         self.defaultSystemPrompt = defaultSystemPrompt
         self.tools = tools
@@ -92,11 +95,12 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     func apiComputerUseControl() async -> ComputerUseControlService? { computerUse }
     func apiDevices() async -> DevicesAPIService? { devices }
     func apiPushCompletionAnnouncement(conversationID: UUID, announce: CompletionAnnouncePayload, toolMessageContent: String?) async throws { _ = (conversationID, announce, toolMessageContent) }
-    func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?) async throws {
+    func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?, approvalID: String?) async throws {
         _ = (conversationID, runID, toolName, route, status, source, reason, durable, decidedBy, expiresAt)
         if let resolveToolApprovalRouteError {
             throw resolveToolApprovalRouteError
         }
+        try onResolveToolApproval(approvalID, decidedBy)
     }
     func apiListAvailableSkills() async throws -> [AvailableSkillInfo] { skills }
     func apiListAvailableSkills(conversationID: UUID) async throws -> [AvailableSkillInfo] {

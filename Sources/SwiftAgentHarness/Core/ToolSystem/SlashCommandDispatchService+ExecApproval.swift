@@ -13,6 +13,9 @@ extension SlashCommandDispatchService {
         let approvalID = String(parts[0])
         // Accept the unified `allow-always` aliases (`always`, `durable`, ...).
         let durable = parts.count > 1 && ApprovalDecision.fromToken(String(parts[1])) == .allowAlways
+        if let refusal = await refusalForCurrentDevice(approvalID: approvalID, approved: true) {
+            return try await deliverSyntheticSlashAssistantResponse(conversationID: conversationID, content: refusal)
+        }
         let resolverContext = await execApprovalResolverContext(conversationID: conversationID)
         let store = ExecApprovalStore.shared
         guard let resolution = await HarnessEmbeddedMutation.resolveExecApproval(
@@ -64,6 +67,9 @@ extension SlashCommandDispatchService {
         let reason = parts.count > 1
             ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
             : "denied via slash command"
+        if let refusal = await refusalForCurrentDevice(approvalID: approvalID, approved: false) {
+            return try await deliverSyntheticSlashAssistantResponse(conversationID: conversationID, content: refusal)
+        }
         let resolverContext = await execApprovalResolverContext(conversationID: conversationID)
         let store = ExecApprovalStore.shared
         guard let resolution = await HarnessEmbeddedMutation.resolveExecApproval(
@@ -98,6 +104,19 @@ extension SlashCommandDispatchService {
             conversationID: conversationID,
             content: message
         )
+    }
+
+    /// Why the device the command came from may not decide; `nil` when it may. These approvals all leave the sandbox.
+    private func refusalForCurrentDevice(approvalID: String, approved: Bool) async -> String? {
+        guard let device = APISessionContext.device else { return nil }
+        do {
+            try await deps.devices.authorizeDecision(
+                by: ApprovingDevice(deviceId: device.deviceId), over: .elevated, approvalID: approvalID, approved: approved
+            )
+            return nil
+        } catch {
+            return "Approval \(approvalID) is still open. This device can't decide it: \((error as? DeviceError)?.message ?? "its record couldn't be read")."
+        }
     }
 
     /// Scope / tenancy / owner triple a surface needs to call

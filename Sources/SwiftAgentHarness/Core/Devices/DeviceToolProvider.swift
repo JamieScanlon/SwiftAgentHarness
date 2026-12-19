@@ -51,7 +51,7 @@ struct DeviceToolProvider: ToolProvider {
 
     func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
         guard let tool = await tool(named: definition.name) else { return [] }
-        var tags = [ToolHost.device(tool.device.deviceId).policyTag]
+        var tags = [ToolHost.device(tool.device.deviceId).policyTag, tool.offering.risk.policyTag]
         if tool.offering.risk > .read { tags.append(.init(rawValue: ToolRegistryEntry.PolicyTag.requiresApproval.rawValue)) }
         if tool.offering.risk == .elevated { tags.append(.init(rawValue: ToolRegistryEntry.PolicyTag.elevated.rawValue)) }
         if let schema = tool.offering.outputSchema { tags.append(ToolResultChannels.outputSchemaTag(schema)) }

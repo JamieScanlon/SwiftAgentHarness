@@ -142,6 +142,101 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "description": "Every open approval this device should show. It replaces the list sent before, and a new connection starts with none. The device in use gets a new approval first; the others that may decide it get it shortly after. An approval that is gone from the list was answered or is no longer waited for.",
+      "type": "object",
+      "required": [
+        "kind",
+        "approvals"
+      ],
+      "properties": {
+        "kind": {
+          "const": "approvals"
+        },
+        "approvals": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "approvalId",
+              "conversationId",
+              "title",
+              "placement",
+              "requestedAt",
+              "authority"
+            ],
+            "properties": {
+              "approvalId": {
+                "type": "string",
+                "description": "Answer with `POST /api/approvals/{id}`, percent-encoded. The same on every device; the first answer wins."
+              },
+              "conversationId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "runId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "toolCallId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "presentation": {
+                "$ref": "approval-presentation.schema.json"
+              },
+              "placement": {
+                "type": "object",
+                "description": "Where the call runs and how much it can change.",
+                "required": [
+                  "risk"
+                ],
+                "properties": {
+                  "risk": {
+                    "type": "string",
+                    "enum": [
+                      "read",
+                      "write",
+                      "execute",
+                      "elevated"
+                    ]
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "description": "The device it runs on. Absent for the Gateway."
+                  },
+                  "deviceName": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "requestedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "expiresAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "authority": {
+                "type": "string",
+                "enum": [
+                  "allowed",
+                  "needsVerification",
+                  "denied"
+                ],
+                "description": "What this device may do about it. `needsVerification`: approving takes a `verification` with the answer. `denied`: it can't approve."
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     }
   ]
 }

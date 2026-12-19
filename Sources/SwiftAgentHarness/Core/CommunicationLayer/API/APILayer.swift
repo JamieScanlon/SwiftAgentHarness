@@ -118,7 +118,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
     /// The standing-grant ledger, optionally for one automation. Under strict tenancy, only the caller's grants.
     func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
@@ -708,9 +709,10 @@ extension APILayerConversationManaging {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws {
-        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments, decidedBy, expiresAt)
+        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments, decidedBy, expiresAt, approvalID)
         throw APILayerConversationAPIError.unsupported
     }
 }

@@ -19,6 +19,8 @@ enum ToolApprovalWait: Sendable {
 struct ToolApprovalWaitRequest: Sendable {
     /// The call being approved: its tool and arguments bind the decision.
     var call: ToolCallRequest
+    /// The tool's registry entry, which says where it runs.
+    var entry: ToolRegistryEntry?
     /// The call the run parks on while it waits. A nested call parks its outer, model-emitted call, so recovery runs
     /// that call again and the nested call finds the decision already made.
     var parkCall: ToolCallRequest
@@ -48,6 +50,11 @@ extension AgentRuntimeSessionService {
         let toolName = call.name
         let approvalConversationID = await toolApproval.approvalConversationID(for: request.conversationID, toolName: toolName)
         let binding = ToolCallApprovalBinding.from(call: call)
+        let placed = await toolApproval.placeCall(
+            call, entry: request.entry, isElevated: request.isElevated, known: nil,
+            conversationID: request.conversationID, approvalConversationID: approvalConversationID,
+            runID: request.runID, route: request.route
+        )
         // A run woken from its approval park finds the decision already made: no second prompt, and the reviewer never
         // overrides a person's answer.
         if let decided = await toolApproval.toolApprovalResolution(
@@ -108,7 +115,7 @@ extension AgentRuntimeSessionService {
         let offersAllowAlways = automation?.grantable ?? true
         guard let reference = automation?.definition.reference else {
             return await presentApprovalAndWait(
-                request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
+                request, placed: placed, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
                 offersAllowAlways: offersAllowAlways
             )
         }
@@ -126,7 +133,7 @@ extension AgentRuntimeSessionService {
             return (.decided(decided), approvalConversationID)
         }
         let outcome = await presentApprovalAndWait(
-            request, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
+            request, placed: placed, approvalConversationID: approvalConversationID, binding: binding, cardContext: cardContext,
             offersAllowAlways: offersAllowAlways
         )
         await toolApproval.releaseAutomationApprovalSlot(reference)
@@ -136,6 +143,7 @@ extension AgentRuntimeSessionService {
     /// Publishes the approval card, parks the run and waits for the decision.
     private func presentApprovalAndWait(
         _ request: ToolApprovalWaitRequest,
+        placed: PlacedToolCall,
         approvalConversationID: UUID,
         binding: ToolCallApprovalBinding,
         cardContext: [String],
@@ -156,6 +164,7 @@ extension AgentRuntimeSessionService {
             isElevated: request.isElevated,
             arguments: call.arguments
         )
+        spec.place(placed)
         spec.addToCard(context: cardContext, offersAllowAlways: offersAllowAlways)
         await request.lifecycleEmitter.emit(
             .toolApprovalRequired(
@@ -172,11 +181,16 @@ extension AgentRuntimeSessionService {
                     timeoutBehavior: spec.timeoutBehavior.rawValue,
                     resolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
                     presentation: spec.presentation,
-                    source: "runtime.toolDispatch"
+                    source: "runtime.toolDispatch",
+                    approvalID: spec.approvalID,
+                    placement: spec.placement
                 )
             ),
             conversationID: approvalConversationID,
             runID: request.runID
+        )
+        await toolApproval.showOnDevices(
+            spec, conversationID: approvalConversationID, runID: request.runID, toolCallID: call.id, requestedAt: Date()
         )
         if let runID = request.runID {
             await parkForApproval(
@@ -187,6 +201,7 @@ extension AgentRuntimeSessionService {
                 route: request.route,
                 isElevated: request.isElevated,
                 isHumanOnly: request.isHumanOnly,
+                placement: placed.placement,
                 timeoutMs: spec.timeoutMs
             )
             await supersedeParksForPendingSteers(conversationID: request.conversationID, runID: runID)
@@ -242,7 +257,9 @@ extension AgentRuntimeSessionService {
                         timeoutBehavior: spec.timeoutBehavior.rawValue,
                         resolutionKind: resolution.kind.rawValue,
                         presentation: spec.presentation,
-                        source: "runtime.approvalTimeout"
+                        source: "runtime.approvalTimeout",
+                        approvalID: spec.approvalID,
+                        placement: spec.placement
                     )
                 ),
                 conversationID: approvalConversationID,
@@ -348,6 +365,7 @@ extension AgentRuntimeSessionService {
             let conversation = await runtimeConversation(id: conversationID)
             let (wait, approvalConversationID) = await awaitToolApproval(ToolApprovalWaitRequest(
                 call: call,
+                entry: evaluation?.entry,
                 parkCall: ToolCallRequest(id: parent.toolCallID, name: call.name, arguments: call.arguments),
                 conversationID: conversationID,
                 runID: runID,

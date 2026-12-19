@@ -208,7 +208,8 @@ protocol ConversationToolModePolicyServicing: Sendable {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
     func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
@@ -247,7 +248,8 @@ protocol ConversationToolModePolicyOwning: Sendable {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
     func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
@@ -309,7 +311,8 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         durable: Bool,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await owner.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -322,7 +325,8 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
             durable: durable,
             arguments: arguments,
             decidedBy: decidedBy,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            approvalID: approvalID
         )
     }
 

@@ -127,7 +127,9 @@ actor RuntimeLifecyclePublicationService {
             source: payload.source,
             createdAt: payload.updatedAt,
             parentToolCallID: payload.parentToolCallID,
-            approval: payload.approval
+            approval: payload.approval,
+            approvalPlacement: payload.approvalPlacement,
+            approvalDecidedBy: payload.approvalDecidedBy
         )
         do {
             try await deps.persistenceDomain.routingPersistToolAuditLifecycleEvent(

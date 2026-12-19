@@ -1,6 +1,18 @@
 import Foundation
 import SwiftAgentKit
 
+extension RiskClass {
+    private static let tagPrefix = "risk:"
+
+    /// How a tool says what its calls can change, where its read-only hint isn't enough.
+    var policyTag: ToolPolicyTag { ToolPolicyTag(rawValue: Self.tagPrefix + rawValue) }
+
+    init?(policyTags: [ToolPolicyTag]) {
+        guard let tag = policyTags.first(where: { $0.rawValue.hasPrefix(Self.tagPrefix) }) else { return nil }
+        self.init(rawValue: String(tag.rawValue.dropFirst(Self.tagPrefix.count)))
+    }
+}
+
 /// Where a tool runs. Part of its registry entry, and settled before the permission gate so an approval can say where.
 enum ToolHost: Sendable, Equatable {
     case gateway

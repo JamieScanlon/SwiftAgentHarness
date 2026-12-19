@@ -171,6 +171,8 @@ public struct StandingGrant: Sendable, Codable, Equatable, Identifiable {
     public var invalidation: StandingGrantInvalidation?
     public var revokedAt: Date?
     public var revokedBy: ApprovalDeciderIdentity?
+    /// The device the operation was approved for. Absent for the Gateway, and the grant covers no other machine.
+    public var deviceID: String?
 
     public var scope: String { automation.scope }
 
@@ -202,6 +204,8 @@ public struct DeniedAutomationOperation: Sendable, Codable, Equatable, Identifia
     public var firstDeniedAt: Date
     public var lastDeniedAt: Date
     public var denialCount: Int
+    /// Where the operation would have run, and how much it can change.
+    public var placement: ToolCallPlacement?
 }
 
 /// Where standing grants, and the denied operations listed beside them, are kept.
@@ -374,12 +378,13 @@ public actor StandingGrantLedger {
         operation: String,
         decision: StandingGrantMintingDecision,
         expiresAt: Date?,
+        deviceID: String? = nil,
         now: Date = Date()
     ) async -> StandingGrant {
         var grants = await store.all()
         if let existing = grants.first(where: {
             $0.state == .active && $0.automation == definition.reference && $0.binding == binding
-                && $0.generation == definition.generation && !$0.isExpired(at: now)
+                && $0.generation == definition.generation && $0.deviceID == deviceID && !$0.isExpired(at: now)
         }) {
             return existing
         }
@@ -401,7 +406,8 @@ public actor StandingGrantLedger {
             state: .active,
             invalidation: nil,
             revokedAt: nil,
-            revokedBy: nil
+            revokedBy: nil,
+            deviceID: deviceID
         )
         grants.append(grant)
         await store.save(grants)
@@ -514,6 +520,7 @@ public actor StandingGrantLedger {
         grantable: Bool,
         conversationID: UUID,
         toolCallID: String?,
+        placement: ToolCallPlacement? = nil,
         now: Date = Date()
     ) async -> DeniedAutomationOperation {
         var rows = await store.deniedOperations()
@@ -534,7 +541,8 @@ public actor StandingGrantLedger {
             toolCallID: toolCallID,
             firstDeniedAt: earlier?.firstDeniedAt ?? now,
             lastDeniedAt: now,
-            denialCount: (earlier?.denialCount ?? 0) + 1
+            denialCount: (earlier?.denialCount ?? 0) + 1,
+            placement: placement
         )
         rows.removeAll { $0.id == row.id || now.timeIntervalSince($0.lastDeniedAt) > Self.deniedOperationLifetime }
         rows.append(row)

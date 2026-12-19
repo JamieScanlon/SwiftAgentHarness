@@ -31,6 +31,8 @@ struct ConversationRuntimeDependencies {
     let devices: DeviceService
     /// The devices connected now.
     let deviceConnections: DeviceConnections
+    /// Shows open approvals on the owner's devices.
+    let deviceApprovals: DeviceApprovals
     /// Tool calls that run on a device, and their answers.
     let deviceCalls: DeviceCalls
     /// Workspaces whose files are on a device.
@@ -120,7 +122,11 @@ struct ConversationRuntimeDependencies {
         self.deviceWorkspaces = deviceWorkspaces
         persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
         (contextEngine as? DefaultContextEngine)?.memoryService?.deviceWorkspaces.install(deviceWorkspaces)
-        self.deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
+        let deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
+        self.deviceConnections = deviceConnections
+        let deviceApprovals = DeviceApprovals(devices: devices, connections: deviceConnections)
+        self.deviceApprovals = deviceApprovals
+        deviceConnections.onJoin.install { [weak deviceApprovals] in await deviceApprovals?.joined($0) }
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime
