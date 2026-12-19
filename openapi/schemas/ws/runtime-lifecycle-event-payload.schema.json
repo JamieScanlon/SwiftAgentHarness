@@ -346,6 +346,10 @@
       },
       "additionalProperties": false
     },
+    "deviceId": {
+      "type": "string",
+      "description": "The machine this happened on: an enrolled device's id, or `gateway`. Absent for a tool of a device that no longer offers it."
+    },
     "updatedAt": {
       "type": "string",
       "format": "date-time"

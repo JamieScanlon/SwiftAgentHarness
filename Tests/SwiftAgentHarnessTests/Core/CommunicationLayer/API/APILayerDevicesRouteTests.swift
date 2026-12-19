@@ -193,6 +193,51 @@ struct APILayerDevicesRouteTests {
         }
     }
 
+    @Test("A device's health is its owner's to see")
+    func health() async throws {
+        let mac = try await service.enrolled()
+        let id = mac.identity.deviceId
+        try await withRoutes { app async throws in
+            let health = try await call(app, .GET, "/api/devices/\(id)/health", token: mac.token)
+            #expect(health.status == .ok)
+            #expect(health.json["isReachable"] as? Bool == false && health.json["drops"] as? Int == 0)
+            #expect((health.json["calls"] as? [Any])?.isEmpty == true)
+            #expect(try await call(app, .GET, "/api/devices/dev_none/health", token: mac.token).status == .notFound)
+            #expect(try await call(app, .GET, "/api/devices/\(id)/health").status == .forbidden)
+        }
+    }
+
+    @Test("The outbox's requests are what the API takes, with strict preconditions on")
+    func outbox() async throws {
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        let runID = UUID()
+        let runtime = InputRouteRuntimeStub { _ in
+            AppendInputOutcome(response: AppendInputResponseBody(.started(inputID: UUID(), runID: runID, messageID: UUID())))
+        }
+        let card = "tool|\(conversationID.uuidString)|\(UUID().uuidString)|bash|abc123|user"
+        let answered = Mutex<[String?]>([])
+        try await withRoutes(runtime: runtime, onResolveToolApproval: { id, _ in answered.withLock { $0.append(id) } }) { app async throws in
+            let folder = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let outbox = DeviceOutbox(store: DeviceOutboxFileStore(url: folder.appending(path: "o.json"))) { request in
+                var headers = HTTPHeaders(request.headers.map { ($0.key, $0.value) })
+                headers.bearerAuthorization = BearerAuthorization(token: phone.token)
+                let response = try await app.testing().sendRequest(
+                    HTTPMethod(rawValue: request.method), request.path, headers: headers, body: ByteBuffer(data: request.body)
+                )
+                return DeviceResponse(status: Int(response.status.code), body: Data(response.body.readableBytesView))
+            }
+            let item = try await outbox.add(.message(.init(conversationId: conversationID, text: "hi", delivery: .followup)))
+            try await outbox.add(.answer(.init(approvalId: card, decision: .deny)))
+            try await outbox.flush()
+            #expect(try await outbox.items().map(\.state) == [.settled(.delivered(approved: false))])
+            let command = try #require(await runtime.recorder.commands.first)
+            #expect(command.text == "hi" && command.idempotencyKey == item.id && command.delivery == .followup)
+            #expect(command.expectedRunID == nil && command.configuration.expectedPreviousTailHarnessMessageID == nil)
+        }
+        #expect(answered.withLock { $0 } == [card])
+    }
+
     @Test("A device answers a tool approval by the id on its card, and hears what became of its answer")
     func answersApproval() async throws {
         let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)

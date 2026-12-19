@@ -740,6 +740,19 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 26. **Which hosts are local.** `ModelManager(localHosts:)` says whether the Gateway's own models, and which devices' models,
     satisfy `local-only`. By default all do. A model on a host that isn't local has no locality, so a role that asks for
     one refuses it.
+27. **What counts as news.** A notification goes out for the end of a run that a trigger or a finished background task
+    started, and when a run carries on after waiting at least a minute for something other than a person or a dropped
+    device. The end of a run the owner started by hand isn't announced. Notifications aren't stored: with no device
+    connected they go to the host's push hook, and without a hook they are lost.
+28. **Device health is counted in memory.** Availability, drops and latency start afresh with each Gateway process.
+29. **Events without a device.** `deviceId` is missing from an event about a device tool that the device no longer
+    offers, because only the offer ties the tool's name to a device. Everything else names a device or `gateway`.
+30. **The outbox doesn't send in strict order.** Answers to approvals go ahead of messages, because a message may wait for
+    the run an answer unblocks. Messages of one conversation keep their order; a busy conversation doesn't hold up others.
+    A message goes out with `If-Match: *`, so it is added after whatever was said since, and its request id keeps it
+    from being posted twice.
+31. **A device keeps the last full state of a conversation, not its events.** It resumes from the last transcript
+    sequence it saw. Progress of a running turn isn't kept.
 
 ### Gaps
 

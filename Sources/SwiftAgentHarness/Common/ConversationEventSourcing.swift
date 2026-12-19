@@ -149,6 +149,8 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     var approvalPlacement: ToolCallPlacement? = nil
     /// Who answered an approval, and on which device.
     var approvalDecidedBy: ApprovalDeciderIdentity? = nil
+    /// The machine the step ran on. Absent in rows written before devices existed.
+    var deviceId: String? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {

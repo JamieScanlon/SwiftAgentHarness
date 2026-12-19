@@ -145,6 +145,9 @@ extension AgentRuntimeSessionService {
         )
         guard !removed.isEmpty else { return .proceed }
         await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: toolCallIDs ?? [], reason: reason)
+        if removed.contains(where: { $0.isNewsWhenWoken(reason) }) {
+            await notifyOwner(.woken, conversationID: conversationID, runID: runID)
+        }
         let stillParked = await deps.inputAdmission.parks(conversationID: conversationID).contains { $0.runId == runID }
         if !stillParked {
             await setResourceRunStatus(.running, conversationID: conversationID)
@@ -417,6 +420,7 @@ extension AgentRuntimeSessionService {
         let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
         await setResourceRunStatus(.running, conversationID: conversationID)
         await publishParkEvent(.runWoken, conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason.rawValue)
+        if claimed.isNewsWhenWoken(reason) { await notifyOwner(.woken, conversationID: conversationID, runID: runID) }
         Self.drain(stream)
         if cancel != nil {
             try? await cancelActiveRunForAPI(conversationID: conversationID, runID: runID)

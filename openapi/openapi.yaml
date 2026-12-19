@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.45.0
+  version: 1.46.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -117,6 +117,8 @@ info:
     takes tool approvals too, by the id on the card, and `tool-approvals` takes `approvalId`. Answers report
     `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
     not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` when `verification` would do).
+
+    **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took.
 
 servers:
   - url: "{origin}/api"
@@ -2289,6 +2291,45 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeviceOpenWork"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}/health:
+    get:
+      operationId: getDeviceHealth
+      tags: [Conversations]
+      summary: How reachable a device has been, and how its calls went
+      description: |
+        Counted since the Gateway started. A restart begins afresh.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Availability, and calls by kind
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceHealth"
         "401":
           description: A device token that has lapsed or been revoked
           content:
@@ -4496,6 +4537,53 @@ components:
               inputId:
                 type: string
                 format: uuid
+    DeviceHealth:
+      type: object
+      required: [deviceId, isReachable, drops, calls]
+      properties:
+        deviceId:
+          type: string
+        since:
+          type: string
+          format: date-time
+          description: When the Gateway first heard from the device or tried to call it. Absent when it did neither.
+        isReachable:
+          type: boolean
+          description: Whether the device takes calls now.
+        availability:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The share of the time since `since` in which the device took calls.
+        drops:
+          type: integer
+          description: How often it went away while it took calls.
+        calls:
+          type: array
+          description: One entry for each kind of call that was made.
+          items:
+            type: object
+            required: [kind, answered, failed, unavailable, interrupted]
+            properties:
+              kind:
+                type: string
+                enum: [tool, workspace, command, agent, model]
+              answered:
+                type: integer
+              failed:
+                type: integer
+                description: The device answered that the call failed.
+              unavailable:
+                type: integer
+                description: The call never reached the device.
+              interrupted:
+                type: integer
+                description: The device took the call and never said what came of it.
+              latencyMsP50:
+                type: number
+                description: From sending a call to its answer, over the latest 100 answers.
+              latencyMsP95:
+                type: number
     DevicePairing:
       type: object
       required: [pairingId, code, expiresAt]

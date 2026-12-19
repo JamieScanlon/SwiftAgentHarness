@@ -36,6 +36,8 @@ actor RuntimeLifecyclePublicationService {
     }
 
     func publishRuntimeLifecycleWithFanout(_ payload: RuntimeLifecycleEventPayload) async {
+        var payload = payload
+        if payload.deviceId == nil { payload.deviceId = await hostDeviceID(of: payload) }
         if payload.name == .toolApprovalRequired || payload.name == .toolApprovalResolved {
             deps.logger?.debug(
                 "[approval-trace] server fanout runtimeLifecycle name=\(payload.name.rawValue) conversationID=\(payload.conversationID.uuidString) runID=\(payload.runID?.uuidString ?? "nil") tool=\(payload.toolName ?? "nil") publisherConfigured=\(conversationTopicPublisher != nil)"
@@ -49,6 +51,38 @@ actor RuntimeLifecyclePublicationService {
         )
         await consumeRuntimeLifecycleEventForDerivedAudit(payload)
         await consumeRuntimeLifecycleEventForTrace(payload)
+    }
+
+    /// The machine a step ran on, or is about to. `nil` when it names a device tool that is no longer offered.
+    private func hostDeviceID(of payload: RuntimeLifecycleEventPayload) async -> String? {
+        let gateway = WorkspaceRef.gatewayDeviceID
+        if let placement = payload.approvalPlacement { return placement.deviceId ?? gateway }
+        switch payload.name {
+        case .modelCallStarted, .modelCallCompleted:
+            guard let id = payload.modelID, let binding = await deps.registryEntryProvider?(id)?.primaryBinding else { return gateway }
+            return DeviceModelAddress(binding.serverURL)?.deviceID ?? gateway
+        case .toolCallCompleted, .toolCallFailed:
+            // The call may have gone to a stand-in, or out of the workspace, so ask where it went.
+            if let callID = payload.toolCallID,
+               let sent = await deps.deviceCalls.device(ofToolCall: callID, in: payload.conversationID) { return sent }
+        default: break
+        }
+        guard let tool = payload.toolName else { return gateway }
+        if tool.hasPrefix(DeviceToolNaming.prefix) {
+            let owner = await deps.persistenceDomain.modelConversation(id: payload.conversationID)?.ownerAccountID
+            return await deps.devices.deviceID(hosting: tool, principal: InputSubmitter.ownerPrincipal(accountID: owner))
+        }
+        guard WorkspaceFilesystemToolProvider.toolNames.contains(ToolNamePolicyNormalization.canonical(tool)),
+              let conversation = await deps.persistenceDomain.modelConversation(id: payload.conversationID) else { return gateway }
+        if let escape = deps.toolPolicy.elevatedPath.deviceID, leavesSandbox(payload, in: conversation) { return escape }
+        return conversation.workspace?.deviceId ?? gateway
+    }
+
+    private func leavesSandbox(_ payload: RuntimeLifecycleEventPayload, in conversation: ModelConversation) -> Bool {
+        if payload.name == .toolElevatedExecuted { return true }
+        guard let callID = payload.toolCallID else { return false }
+        let call = conversation.messages.lazy.reversed().flatMap(\.toolCalls).first { $0.id == callID }
+        return call.map { DeviceWorkspaceToolProvider.asksToLeaveSandbox($0.name, $0.arguments) } ?? false
     }
 
     func consumeRuntimeLifecycleEventForTrace(_ payload: RuntimeLifecycleEventPayload) async {
@@ -129,7 +163,8 @@ actor RuntimeLifecyclePublicationService {
             parentToolCallID: payload.parentToolCallID,
             approval: payload.approval,
             approvalPlacement: payload.approvalPlacement,
-            approvalDecidedBy: payload.approvalDecidedBy
+            approvalDecidedBy: payload.approvalDecidedBy,
+            deviceId: payload.deviceId
         )
         do {
             try await deps.persistenceDomain.routingPersistToolAuditLifecycleEvent(
@@ -317,6 +352,9 @@ actor RuntimeLifecyclePublicationService {
         let correlation = normalizedRuntimeToolCorrelation(from: payload)
         var attributes: [String: String] = [:]
         attributes["eventName"] = payload.name.rawValue
+        if let deviceId = payload.deviceId {
+            attributes["deviceId"] = deviceId
+        }
         if let iteration = payload.iteration {
             attributes["iteration"] = "\(iteration)"
         }

@@ -111,6 +111,9 @@ struct DeviceWireSchemaTests {
         )
         let frames: [DeviceServerFrame] = [
             .closing(.revoked), .hostRefused(reason: "no"), .reconcile(callIds: ["a"]), .invoke(call), .cancel(callId: "a"), .settled(callIds: ["a"]),
+            .notification(DeviceNotification(
+                .woken, conversationId: UUID(), runId: UUID(), title: "Build", createdAt: Date(timeIntervalSince1970: 1_000), quiet: true
+            )),
             .approvals([]), .eventOutcome(eventId: "e1", .duplicate),
             .channelOpen(channelId: "c", display: "screen"), .channelData(channelId: "c", Data([1, 2, 3])), .channelClose(channelId: "c"),
             .approvals([DeviceApprovalCard(

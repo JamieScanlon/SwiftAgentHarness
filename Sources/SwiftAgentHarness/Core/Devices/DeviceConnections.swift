@@ -37,7 +37,7 @@ public actor DeviceConnections {
 
     private let devices: DeviceService
     private let calls: DeviceCalls
-    private let now: @Sendable () -> Date
+    let now: @Sendable () -> Date
     private let logger: Logger?
 
     private var connections: [ConnectionID: Connection] = [:]
@@ -51,7 +51,8 @@ public actor DeviceConnections {
     nonisolated let onEvent = LateBound<@Sendable (DeviceEvent, DeviceSessionIdentity) async -> DeviceEventOutcome>()
     /// Told of each new connection once it is up.
     nonisolated let onJoin = LateBound<@Sendable (DeviceSessionIdentity) async -> Void>()
-
+    /// Takes a notification while none of the owner's devices is connected, for a host that can push to them.
+    nonisolated let onUnreachable = LateBound<@Sendable (DeviceNotification, _ principal: String) async -> Void>()
     /// Told when what can be reached may have changed.
     nonisolated let onReachable = LateBound<@Sendable () async -> Void>()
 
@@ -101,10 +102,22 @@ public actor DeviceConnections {
     }
 
     /// Sends a frame to every app the device has connected. One that fails is on its way out and needs no telling.
-    func send(_ frame: DeviceServerFrame, to deviceID: String) async {
+    /// - Returns: Whether any of them got it.
+    @discardableResult
+    func send(_ frame: DeviceServerFrame, to deviceID: String) async -> Bool {
+        var isSent = false
         for connection in connections.values where connection.identity.deviceId == deviceID {
-            try? await connection.transport.send(frame.json)
+            if (try? await connection.transport.send(frame.json)) != nil { isSent = true }
         }
+        return isSent
+    }
+
+    func connectedDevices(principal: String) -> [String] {
+        Set(connections.values.filter { $0.identity.principal == principal }.map(\.identity.deviceId)).sorted()
+    }
+
+    func isQuiet(_ deviceID: String) -> Bool {
+        connections.values.contains { $0.identity.deviceId == deviceID && $0.surface?.quiet == true }
     }
 
     func receive(_ frame: DeviceClientFrame, from id: ConnectionID) async {
@@ -254,6 +267,9 @@ public actor DeviceConnections {
 
     // MARK: - Presence and attention
 
+    /// How well the device has served the agent since this Gateway started.
+    public func health(of deviceID: String) async -> DeviceHealth { await calls.health(of: deviceID) }
+
     public func presence(of deviceID: String) -> DevicePresence {
         let own = connections.values.filter { $0.identity.deviceId == deviceID }
         if own.isEmpty { return .offline }
@@ -266,7 +282,7 @@ public actor DeviceConnections {
         return attended[principal]?.attended
     }
 
-    private func registry(principal: String) async -> DevicesRegistryPayload {
+    func registry(principal: String) async -> DevicesRegistryPayload {
         let enrolled = (try? await devices.devices(principal: principal)) ?? []
         var entries: [DevicesRegistryPayload.Entry] = []
         for device in enrolled where !device.isRevoked {

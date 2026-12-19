@@ -125,7 +125,7 @@ public actor DeviceHost {
 
     private func receive(_ frame: DeviceServerFrame) async {
         switch frame {
-        case .closing, .approvals: break
+        case .closing, .approvals, .notification: break
         case .hostRefused(let reason): refusal = reason
         case .reconcile(let ids): await report(on: ids)
         case .invoke(let call): await take(call)
@@ -266,20 +266,7 @@ public actor DeviceCallFileJournal: DeviceCallJournaling {
 
     public func record(_ entry: DeviceJournalEntry) throws {
         var entries = try load()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = url(for: entry.callId)
-        let draft = url.appendingPathExtension("new")
-        try JSONEncoder().encode(entry).write(to: draft)
-        let handle = try FileHandle(forWritingTo: draft)
-        defer { try? handle.close() }
-        try handle.synchronize()
-        guard rename(draft.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        // The rename itself has to survive too.
-        let folder = open(directory.path, O_RDONLY)
-        if folder >= 0 {
-            fsync(folder)
-            close(folder)
-        }
+        try DurableFile.write(JSONEncoder().encode(entry), to: url(for: entry.callId))
         entries[entry.callId] = entry
         known = entries
     }

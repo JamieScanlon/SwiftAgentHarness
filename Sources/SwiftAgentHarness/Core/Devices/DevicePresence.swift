@@ -232,6 +232,8 @@ public enum DeviceServerFrame: Sendable, Equatable {
     /// Every open approval this device should show. It replaces the list sent before; a new connection starts with none.
     case approvals([DeviceApprovalCard])
     case eventOutcome(eventId: String, DeviceEventOutcome)
+    /// Show this. Sent to the device the person is using, or to all of them when none is in use.
+    case notification(DeviceNotification)
     /// Connects to one of the device's displays. The channel carries display-host messages both ways until either side
     /// closes it or the connection ends.
     case channelOpen(channelId: String, display: String)
@@ -250,6 +252,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         var callId: String?
         var call: DeviceInvoke?
         var approvals: [DeviceApprovalCard]?
+        var notification: DeviceNotification?
     }
 
     public var json: String {
@@ -262,6 +265,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case .settled(let ids): Frame(kind: "settled", callIds: ids)
         case .approvals(let cards): Frame(kind: "approvals", approvals: cards)
         case .eventOutcome(let id, let outcome): Frame(eventId: id, outcome: outcome, kind: "event_outcome")
+        case .notification(let notification): Frame(kind: "notification", notification: notification)
         case .channelOpen(let id, let display): Frame(channelId: id, display: display, kind: "channel_open")
         case .channelData(let id, let data): Frame(channelId: id, data: data, kind: "channel_data")
         case .channelClose(let id): Frame(channelId: id, kind: "channel_close")
@@ -282,6 +286,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case "cancel": return frame.callId.map(DeviceServerFrame.cancel)
         case "settled": return frame.callIds.map(DeviceServerFrame.settled)
         case "approvals": return frame.approvals.map(DeviceServerFrame.approvals)
+        case "notification": return frame.notification.map(DeviceServerFrame.notification)
         case "event_outcome":
             guard let id = frame.eventId, let outcome = frame.outcome else { return nil }
             return .eventOutcome(eventId: id, outcome)

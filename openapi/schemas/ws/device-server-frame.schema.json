@@ -242,6 +242,67 @@
       "additionalProperties": false
     },
     {
+      "description": "Something happened while the person was elsewhere. The device in use gets it; with none in use, every connected one does. It isn't sent again.",
+      "type": "object",
+      "required": [
+        "kind",
+        "notification"
+      ],
+      "properties": {
+        "kind": {
+          "const": "notification"
+        },
+        "notification": {
+          "type": "object",
+          "required": [
+            "id",
+            "kind",
+            "conversationId",
+            "title",
+            "createdAt",
+            "quiet"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "The same notification sent to several devices has one id."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "finished",
+                "failed",
+                "woken"
+              ],
+              "description": "`finished` and `failed`: a run nobody started in person is over. `woken`: a run that waited carries on."
+            },
+            "conversationId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "runId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "title": {
+              "type": "string",
+              "description": "The conversation's title."
+            },
+            "createdAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "quiet": {
+              "type": "boolean",
+              "description": "The device is in a focus mode: show it without a sound."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
       "description": "What became of an event. `unavailable`: nothing takes events now, so send it again later. Any other answer is final.",
       "type": "object",
       "required": [

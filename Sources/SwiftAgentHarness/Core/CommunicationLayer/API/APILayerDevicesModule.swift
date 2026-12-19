@@ -65,7 +65,7 @@ enum APIDeviceAuthentication {
 /// - `POST /devices/pairings/claim` presents the code from the new device, with proof of its key.
 /// - `GET /devices/pairings/{id}` shows the device that claimed it; `POST …/confirm` enrolls it; `DELETE` drops it.
 /// - `POST /devices/sign-in/challenge`, then `POST /devices/sign-in`, trade a signature for a short-lived token.
-/// - `GET /devices`, `PATCH /devices/{id}`, `DELETE /devices/{id}`, `GET /devices/{id}/work`.
+/// - `GET /devices`, `PATCH /devices/{id}`, `DELETE /devices/{id}`, `GET /devices/{id}/work`, `GET /devices/{id}/health`.
 /// - `DELETE /devices/sessions/{id}` ends one sign-in.
 struct APILayerDevicesModule: APILayerRESTEndpointModule {
     let moduleName: String = "devices"
@@ -165,6 +165,14 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
                 let principal = try Self.principal(of: req)
                 guard try await devices.service.device(id)?.principal == principal else { throw DeviceError.unknownDevice }
                 return Self.json(try await devices.openWork(id))
+            }
+        }
+
+        devicesPath.get(":deviceId", "health") { req async -> Response in
+            await Self.respond(dependencies) { devices in
+                let id = try Self.parameter("deviceId", of: req)
+                guard try await devices.service.device(id)?.principal == (try Self.principal(of: req)) else { throw DeviceError.unknownDevice }
+                return Self.json(await devices.connections.health(of: id))
             }
         }
 

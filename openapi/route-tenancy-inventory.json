@@ -575,6 +575,13 @@
       "handler_anchor": "devicesPath.get(\":deviceId\", \"work\")"
     },
     {
+      "method": "GET",
+      "path": "/api/devices/{deviceId}/health",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.get(\":deviceId\", \"health\")"
+    },
+    {
       "method": "DELETE",
       "path": "/api/devices/sessions/{sessionId}",
       "tenancy_guard": "none",

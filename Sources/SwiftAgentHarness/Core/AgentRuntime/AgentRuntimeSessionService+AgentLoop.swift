@@ -761,6 +761,12 @@ extension AgentRuntimeSessionService {
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
             skillShortlist: makeSkillShortlistPort(),
+            deviceNote: { [deps] conversation in
+                await deps.deviceConnections.turnNote(
+                    principal: InputSubmitter.ownerPrincipal(accountID: conversation.ownerAccountID),
+                    includesAttention: conversation.parentConversationID == nil
+                )
+            },
             steering: InputAdmissionSteeringPort(runtime: self)
         )
     }

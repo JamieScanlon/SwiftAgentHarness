@@ -1711,6 +1711,8 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var approvalPlacement: ToolCallPlacement?
     /// `tool.approvalResolved`: who answered and on which device, when a person did.
     public var approvalDecidedBy: ApprovalDeciderIdentity?
+    /// The machine the step ran on, or is about to: an enrolled device's id, or `gateway`.
+    public var deviceId: String?
     public var updatedAt: Date
 
     public init(
@@ -1774,8 +1776,10 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         approvalID: String? = nil,
         approvalPlacement: ToolCallPlacement? = nil,
         approvalDecidedBy: ApprovalDeciderIdentity? = nil,
+        deviceId: String? = nil,
         updatedAt: Date = Date()
     ) {
+        self.deviceId = deviceId
         self.approvalID = approvalID
         self.approvalPlacement = approvalPlacement
         self.approvalDecidedBy = approvalDecidedBy

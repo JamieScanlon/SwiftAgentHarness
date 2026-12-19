@@ -56,6 +56,9 @@ public actor DeviceCalls {
 
     private struct Call {
         var deviceId: String
+        /// Unknown for a call that an earlier process made.
+        var kind: DeviceInvoke.Kind?
+        var sentAt = Date()
         var origin: Origin?
         var grace: TimeInterval
         /// When the device's connection went away; `nil` while it is there.
@@ -81,14 +84,25 @@ public actor DeviceCalls {
     private static let longWait: TimeInterval = 24 * 60 * 60
 
     private let awaitStartup: @Sendable () async -> Void
+    private let now: @Sendable () -> Date
     private let logger: Logger?
     private var hosts: [String: Host] = [:]
     private var calls: [String: Call] = [:]
+    private var health: [String: DeviceHealthTrack] = [:]
+    /// Where the latest tool calls went, oldest first.
+    private var placements: [(conversationID: UUID, toolCallID: String, deviceId: String)] = []
+    private static let maxPlacements = 512
     private var readyWaiters: [String: [UUID: CheckedContinuation<Void, Never>]] = [:]
 
     /// - Parameter awaitStartup: Returns once the calls an earlier process left parked are known here. Until then the
     ///   Gateway can't say which calls it waits for, and a device would forget the rest.
-    init(logger: Logger? = nil, awaitStartup: @escaping @Sendable () async -> Void = {}) {
+    /// - Parameter now: The clock for ``health(of:)``. Waiting always goes by the real one.
+    init(
+        logger: Logger? = nil,
+        now: @escaping @Sendable () -> Date = { Date() },
+        awaitStartup: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.now = now
         self.logger = logger
         self.awaitStartup = awaitStartup
     }
@@ -102,7 +116,7 @@ public actor DeviceCalls {
             return .hostUnavailable(callId: call.callId, lastSeenAt: nil)
         }
         let progress = try await wait(for: call.callId, patience: max(0, deadline.timeIntervalSinceNow))
-        let settlement: Settlement = if case .settled(let settlement) = progress { settlement } else { conclusion(of: call.callId) }
+        let settlement: Settlement = if case .settled(let settlement) = progress { settlement } else { conclude(call.callId) }
         await giveUp(call.callId)
         return switch settlement {
         case .result(let result): .result(callId: call.callId, result)
@@ -137,7 +151,7 @@ public actor DeviceCalls {
             }
         }
         // Gone when someone else gave it up, and then nobody knows what it did.
-        let settlement = calls[call.callId] == nil ? .outcomeUnknown : conclusion(of: call.callId)
+        let settlement = calls[call.callId] == nil ? .outcomeUnknown : conclude(call.callId)
         await giveUp(call.callId)
         return settlement
     }
@@ -146,8 +160,15 @@ public actor DeviceCalls {
 
     /// Sends a call. `false` when the device isn't there to take it; nothing was sent.
     func start(_ call: DeviceInvoke, on deviceId: String, origin: Origin?, grace: TimeInterval) async -> Bool {
-        guard let host = await readyHost(deviceId) else { return false }
-        calls[call.callId] = Call(deviceId: deviceId, origin: origin, grace: grace)
+        if let origin {
+            if placements.count >= Self.maxPlacements { placements.removeFirst() }
+            placements.append((origin.conversationID, origin.toolCallID, deviceId))
+        }
+        guard let host = await readyHost(deviceId) else {
+            health[deviceId, default: .init()].ended(call.kind, as: .notDispatched, after: 0, at: now())
+            return false
+        }
+        calls[call.callId] = Call(deviceId: deviceId, kind: call.kind, sentAt: now(), origin: origin, grace: grace)
         do {
             try await host.transport.send(DeviceServerFrame.invoke(call).json)
         } catch {
@@ -183,8 +204,14 @@ public actor DeviceCalls {
         return .pending(connected: call.connected)
     }
 
-    /// What to say about a call nobody will wait for any longer.
-    func conclusion(of callId: String, received: Bool = false) -> Settlement {
+    /// What to say about a call nobody will wait for any longer. The caller gives it up next.
+    func conclude(_ callId: String, received: Bool = false) -> Settlement {
+        let conclusion = conclusion(of: callId, received: received)
+        if let call = calls[callId], call.settlement == nil { count(call, as: conclusion) }
+        return conclusion
+    }
+
+    private func conclusion(of callId: String, received: Bool = false) -> Settlement {
         guard let call = calls[callId] else { return received ? .outcomeUnknown : .notDispatched }
         return call.settlement ?? (call.received || received ? .outcomeUnknown : .notDispatched)
     }
@@ -193,6 +220,24 @@ public actor DeviceCalls {
     func giveUp(_ callId: String) async {
         guard let call = remove(callId) else { return }
         await send(call.settlement == nil ? .cancel(callId: callId) : .settled(callIds: [callId]), to: call.deviceId)
+    }
+
+    // MARK: - Health
+
+    /// How the device has done since this process started.
+    func health(of deviceId: String) -> DeviceHealth {
+        (health[deviceId] ?? .init()).health(of: deviceId, at: now())
+    }
+
+    private func count(_ call: Call, as settlement: Settlement) {
+        guard let kind = call.kind else { return }
+        let now = now()
+        health[call.deviceId, default: .init()].ended(kind, as: settlement, after: now.timeIntervalSince(call.sentAt), at: now)
+    }
+
+    /// The device a recent tool call was sent to.
+    func device(ofToolCall id: String, in conversationID: UUID) -> String? {
+        placements.last { $0.conversationID == conversationID && $0.toolCallID == id }?.deviceId
     }
 
     // MARK: - Parking
@@ -264,6 +309,7 @@ public actor DeviceCalls {
     func hostJoined(_ deviceId: String, connection: UUID, transport: DeviceTransport) async {
         if let previous = hosts[deviceId], previous.connection != connection { dropHost(deviceId) }
         hosts[deviceId] = Host(connection: connection, transport: transport)
+        health[deviceId, default: .init()].joined(at: now())
         await awaitStartup()
         guard hosts[deviceId]?.connection == connection else { return }
         let open = calls.filter { $0.value.deviceId == deviceId }.map(\.key).sorted()
@@ -284,7 +330,7 @@ public actor DeviceCalls {
     }
 
     private func dropHost(_ deviceId: String) {
-        hosts[deviceId] = nil
+        if hosts.removeValue(forKey: deviceId) != nil { health[deviceId, default: .init()].left(at: now()) }
         releaseReadyWaiters(deviceId)
         for (id, call) in calls where call.deviceId == deviceId && call.connected {
             calls[id]?.connected = false
@@ -335,7 +381,8 @@ public actor DeviceCalls {
 
     /// The first answer counts.
     private func settle(_ callId: String, as settlement: Settlement) async {
-        guard calls[callId] != nil, calls[callId]?.settlement == nil else { return }
+        guard let call = calls[callId], call.settlement == nil else { return }
+        count(call, as: settlement)
         calls[callId]?.settlement = settlement
         if calls[callId]?.isParked == true {
             await deliverSettlement(callId)

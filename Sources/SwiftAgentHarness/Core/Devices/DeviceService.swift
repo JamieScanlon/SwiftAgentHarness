@@ -448,6 +448,12 @@ public actor DeviceService {
         }
     }
 
+    /// The device behind a declared tool or agent.
+    func deviceID(hosting name: String, principal: String) async -> String? {
+        if let tool = await hostedTools(principal: principal).first(where: { $0.registryName == name }) { return tool.device.deviceId }
+        return await hostedAgents(principal: principal).first { $0.registryName == name }?.device.deviceId
+    }
+
     func hostedDisplays(principal: String) async -> [DeviceHostedDisplay] {
         await offered(by: principal) { device, record in
             record.capabilities.displays.sorted { $0.id < $1.id }.map {

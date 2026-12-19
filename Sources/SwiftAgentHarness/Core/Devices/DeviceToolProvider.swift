@@ -162,7 +162,7 @@ struct DeviceCallRunner: Sendable {
         case .pending(let connected):
             let timedOut = connected && (limits.timeout ?? .infinity) <= patience
             guard !timedOut, let checkpoint = await calls.prepareToPark(call.callId) else {
-                let settlement = await calls.conclusion(of: call.callId)
+                let settlement = await calls.conclude(call.callId)
                 await calls.giveUp(call.callId)
                 return await result(settlement, from: device, toolCallID: toolCallID)
             }
@@ -181,7 +181,7 @@ struct DeviceCallRunner: Sendable {
         if let value = wake.signal?.value, let settlement = try? value.decoded(as: DeviceCalls.Settlement.self) {
             return settlement
         }
-        let settlement = await calls.conclusion(of: checkpoint.callId, received: checkpoint.received)
+        let settlement = await calls.conclude(checkpoint.callId, received: checkpoint.received)
         await calls.giveUp(checkpoint.callId)
         return settlement
     }
