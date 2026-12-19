@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.47.0
+  version: 1.48.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -121,6 +121,8 @@ info:
     **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
 
     **v1.47.0:** **`POST /conversations/{id}/messages`**: **422** `InputBlocked` now also answers input that would have started a run, and gives `guardrailIds` only to an owner; `RequesterNotAuthorized` carries **`reason`**; **503** `AuthorityUnavailable` for a `continue` whose original sender can't be checked right now; strict mode takes `If-Match: *` only with a request id. A timed pause resumes at `until` whatever `parkPolicy.onPauseExpiry` says; `until` may be at most the longest park allowed ahead; the **202** carries the `until` in force. Pause and resume work while the process starts, and answer **503** until it can read the conversation's records. A signal for a run that has ended is **409** `signal_closed`, and an approval key is **403**. WebSocket: a park's `until` and `deadline` are Unix milliseconds, and `kind` adds `children` and `device`; `tool.callCompleted` `outcome` adds `superseded`, `cancelled` and `interrupted`.
+
+    **v1.48.0:** Approvals are decided by the conversation's owner. Where the host can't tell owners apart, the person at the host and whoever's input opened the run decide. An account that is neither gets **403** `ApprovalNotPermitted` and the approval stays open, unless the operator lists it under `approvals.approvers`, up to the risk named there. `allowOnce` covers one call: an identical call later in the run is asked about again.
 
 servers:
   - url: "{origin}/api"
@@ -915,7 +917,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalAnswer"
         "403":
-          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
           content:
             application/json:
               schema:
@@ -2152,7 +2154,7 @@ paths:
         "200":
           description: Approval resolution accepted
         "403":
-          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
           content:
             application/json:
               schema:
@@ -2927,7 +2929,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApprovalAnswer"
         "403":
-          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          description: The caller may not decide this (`ApprovalNotPermitted`), the signed-in device may not (`DeviceNotPermitted`), or it may only once the person has verified themselves there (`DeviceVerificationRequired`)
           content:
             application/json:
               schema:

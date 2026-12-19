@@ -478,7 +478,7 @@ struct ApprovalReviewerOverruleTests {
             HarnessRuntimeSession.Configuration(), conversationID: conversationID, runID: nil
         ).priorDecisions
         #expect(!prior.sessionBindings.contains(binding))
-        await service.forgetReviewerAllowance(conversationID: conversationID, runID: nil, binding: binding, route: .user)
+        #expect(await service.claimAllowance(conversationID: conversationID, runID: nil, binding: binding))
         #expect(await service.toolApprovalResolution(conversationID: conversationID, runID: nil, binding: binding) == nil)
         #expect(try await !service.overruleReviewerDenial(conversationID: conversationID, call: call))
     }

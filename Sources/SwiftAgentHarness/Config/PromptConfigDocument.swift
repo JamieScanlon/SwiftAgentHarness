@@ -14,6 +14,7 @@ public struct PromptConfigDocument: Sendable {
         "settings",
         "agentHarness",
         "toolPolicy",
+        "approvals",
         "subAgentHostingPolicy",
         "modeProfiles",
         "memory",

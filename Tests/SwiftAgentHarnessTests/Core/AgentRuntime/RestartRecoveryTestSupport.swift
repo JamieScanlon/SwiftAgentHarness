@@ -225,6 +225,8 @@ actor ApprovalScriptedLLM: LLMProtocol {
     let followerCallID: String?
     /// Made before the parked call in its batch.
     let leaderCallID: String?
+    /// The parked call made twice in its batch.
+    let twinCallID: String?
     /// The parked call made again, under a new id, once a later user message arrives.
     let reissueCallID: String?
     private(set) var toolResults: [String] = []
@@ -239,12 +241,14 @@ actor ApprovalScriptedLLM: LLMProtocol {
         callToolName: String = ApprovalScriptedLLM.toolName,
         followerCallID: String? = nil,
         leaderCallID: String? = nil,
+        twinCallID: String? = nil,
         reissueCallID: String? = nil
     ) {
         self.toolCallID = toolCallID
         self.callToolName = callToolName
         self.followerCallID = followerCallID
         self.leaderCallID = leaderCallID
+        self.twinCallID = twinCallID
         self.reissueCallID = reissueCallID
     }
 
@@ -275,6 +279,9 @@ actor ApprovalScriptedLLM: LLMProtocol {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: leaderCallID))
             }
             calls.append(ToolCall(name: callToolName, arguments: .object([:]), id: toolCallID))
+            if let twinCallID {
+                calls.append(ToolCall(name: callToolName, arguments: .object([:]), id: twinCallID))
+            }
             if let followerCallID {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: followerCallID))
             }
@@ -284,7 +291,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
             reissueResults.append(last.content)
             return MessageOutputTestSupport.messageToolLLMResponse(text: "finished again")
         }
-        if last.role == .tool, last.toolCallId == (followerCallID ?? toolCallID) {
+        if last.role == .tool, last.toolCallId == (followerCallID ?? twinCallID ?? toolCallID) {
             if let result = messages.last(where: { $0.role == .tool && $0.toolCallId == toolCallID }) {
                 toolResults.append(result.content)
             }

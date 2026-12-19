@@ -5,7 +5,7 @@ import SwiftAgentKitOrchestrator
 
 /// How a call's approval wait ended.
 enum ToolApprovalWait: Sendable {
-    /// The approval reviewer allowed the call once, before anyone was asked.
+    /// The call was let through before anyone was asked, and no decision is on record for it.
     case autoApproved
     /// A decision, made during this wait or before it.
     case decided(ToolApprovalResolution)
@@ -45,9 +45,23 @@ struct ToolApprovalWaitRequest: Sendable {
 typealias NestedToolApproval = @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome
 
 extension AgentRuntimeSessionService {
-    /// Asks for and waits on a call's approval: a decision already made first, then the approval reviewer, then a
-    /// published prompt with the run parked until someone decides, the park's deadline passes or the wait is cancelled.
+    /// Asks for and waits on a call's approval. An allowance that covers one call is this call's once returned: when an
+    /// identical call waiting on the same card took it first, this one is asked about again.
     func awaitToolApproval(_ request: ToolApprovalWaitRequest) async -> (wait: ToolApprovalWait, approvalConversationID: UUID) {
+        while true {
+            let (wait, approvalConversationID) = await settleToolApproval(request)
+            guard case .decided(let resolution) = wait, resolution.isSingleUse else { return (wait, approvalConversationID) }
+            if await toolApproval.claimAllowance(
+                conversationID: approvalConversationID, runID: request.runID, binding: ToolCallApprovalBinding.from(call: request.call)
+            ) { return (wait, approvalConversationID) }
+        }
+    }
+
+    /// A decision already made first, then the approval reviewer, then a published prompt with the run parked until
+    /// someone decides, the park's deadline passes or the wait is cancelled.
+    private func settleToolApproval(
+        _ request: ToolApprovalWaitRequest
+    ) async -> (wait: ToolApprovalWait, approvalConversationID: UUID) {
         let call = request.call
         let toolName = call.name
         let approvalConversationID = await toolApproval.approvalConversationID(for: request.conversationID, toolName: toolName)
@@ -93,7 +107,10 @@ extension AgentRuntimeSessionService {
             lifecycleEmitter: request.lifecycleEmitter
         ) {
         case .allow?:
-            return (.autoApproved, approvalConversationID)
+            let allowance = await toolApproval.toolApprovalResolution(
+                conversationID: approvalConversationID, runID: request.runID, binding: binding, route: request.route
+            )
+            return (allowance.map(ToolApprovalWait.decided) ?? .autoApproved, approvalConversationID)
         case .deny(let text, _)?:
             return (.ended(content: text), approvalConversationID)
         case .person(let reason, let concern, let streak)?:
@@ -396,7 +413,7 @@ extension AgentRuntimeSessionService {
                 runtimePolicy: runtimePolicy,
                 lifecycleEmitter: lifecycleEmitter
             ))
-            var provenance = ToolDispatchProvenance.fromMatch(observer: Self.provenanceObserver(
+            var provenance = ToolDispatchProvenance.decidedNow(observer: Self.provenanceObserver(
                     toolApproval: await self.toolApproval,
                     lifecycleEmitter: lifecycleEmitter,
                 conversationID: conversationID,
@@ -405,6 +422,7 @@ extension AgentRuntimeSessionService {
                 modelID: modelID,
                 parentToolCallID: parent.toolCallID
             ))
+            var decided: ToolApprovalResolution?
             switch wait {
             case .autoApproved:
                 break
@@ -424,6 +442,7 @@ extension AgentRuntimeSessionService {
                     return .refused(Self.approvalDeniedContent(for: resolution, toolName: call.name))
                 }
                 if resolution.isPersonDecision { provenance = .personDecidedNow }
+                decided = resolution
             }
             return await redispatchApprovedNestedCall(
                 call: call,
@@ -431,7 +450,7 @@ extension AgentRuntimeSessionService {
                 conversationID: conversationID,
                 runID: runID,
                 orchestrator: orchestrator,
-                configuration: configuration,
+                configuration: configuration.allowing(call, by: decided),
                 provenance: provenance
             )
         }
@@ -523,5 +542,17 @@ extension AgentRuntimeSessionService {
                 runID: runID
             )
         }
+    }
+}
+
+extension AgentRuntimeTurnConfiguration {
+    /// This configuration with `resolution` letting `call` through, for the dispatch that claimed it.
+    func allowing(_ call: ToolCallRequest, by resolution: ToolApprovalResolution?) -> AgentRuntimeTurnConfiguration {
+        guard let resolution, resolution.isSingleUse else { return self }
+        var out = self
+        let binding = ToolCallApprovalBinding.from(call: call)
+        out.preApprovedCallBindings.insert(binding)
+        out.priorDecisions.merge(.allowing(binding, by: resolution))
+        return out
     }
 }

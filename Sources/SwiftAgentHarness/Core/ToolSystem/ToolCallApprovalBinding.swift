@@ -180,4 +180,6 @@ enum ToolApprovalResolutionError: Error, Sendable, Equatable {
     case alreadyAnswered(ToolApprovalResolutionStatus)
     /// Nobody waits for an answer any more: the ask timed out, or its run was cancelled or moved on.
     case closed(toolName: String)
+    /// The ask is still open, and this person may not decide it.
+    case notAuthorized(toolName: String)
 }

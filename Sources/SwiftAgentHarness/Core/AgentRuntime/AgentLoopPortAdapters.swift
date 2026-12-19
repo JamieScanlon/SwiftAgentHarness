@@ -518,6 +518,7 @@ enum AgentLoopToolDispatch {
         loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
         nestedApproval: NestedToolApproval? = nil,
         nestedObserver: NestedToolCallObserver? = nil,
+        claimAllowance: ToolAllowanceClaiming? = nil,
         provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
@@ -533,7 +534,8 @@ enum AgentLoopToolDispatch {
             parentLookup: parentLookup,
             tenancyPolicy: tenancyPolicy,
             approval: nestedApproval,
-            observer: nestedObserver
+            observer: nestedObserver,
+            claimAllowance: claimAllowance
         )
         return await NestedToolDispatcher.$current.withValue(nested) {
             await dispatchModelCall(
@@ -548,6 +550,7 @@ enum AgentLoopToolDispatch {
                 parentLookup: parentLookup,
                 tenancyPolicy: tenancyPolicy,
                 spawnService: spawnService,
+                claimAllowance: claimAllowance,
                 provenance: provenance
             )
         }
@@ -565,6 +568,7 @@ enum AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings,
         spawnService: SubAgentSpawnService?,
+        claimAllowance: ToolAllowanceClaiming?,
         provenance: ToolDispatchProvenance
     ) async -> ToolDispatchOutcome {
         if let spawnService,
@@ -572,6 +576,7 @@ enum AgentLoopToolDispatch {
            spawnService.subAgentPool.isDelegateTool(entry: entry) {
             // The pool takes a delegate call as permitted, so handing the work over is gated here.
             let match: ToolPriorDecisionMatch?
+            let cleared: Bool
             switch await preflightOutcome(
                 call: call,
                 entries: snapshot.effectiveEntries,
@@ -584,21 +589,29 @@ enum AgentLoopToolDispatch {
                 tenancyPolicy: tenancyPolicy
             ) {
             case .denied(let outcome), .approvalRequired(let outcome): return outcome
-            case .ready(let matched): match = provenance.labels ? matched : nil
+            case .ready(let matched):
+                guard await provenance.admits(call, under: matched, claim: claimAllowance) else {
+                    return .approvalRequired(toolName: call.name, toolCallID: call.id)
+                }
+                cleared = matched != nil
+                match = provenance.labels ? matched : nil
             }
             if let match { await provenance.observer?(call, match) }
-            if let outcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
-                call: call,
-                conversationID: conversationID,
-                runID: runID,
-                orchestrator: orchestrator,
-                snapshot: snapshot,
-                spawnService: spawnService,
-                origin: ComputerUseRunOrigin(
-                    laneOrigin: configuration.runLaneOrigin,
-                    senderIsOwner: configuration.originSenderIsOwner
+            let delegated = await ToolCallClearance.clearing(call, when: cleared) {
+                await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
+                    call: call,
+                    conversationID: conversationID,
+                    runID: runID,
+                    orchestrator: orchestrator,
+                    snapshot: snapshot,
+                    spawnService: spawnService,
+                    origin: ComputerUseRunOrigin(
+                        laneOrigin: configuration.runLaneOrigin,
+                        senderIsOwner: configuration.originSenderIsOwner
+                    )
                 )
-            ) {
+            }
+            if let outcome = delegated {
                 return switch outcome {
                 case .completed(let message): .completed(message.appendingProvenance(match))
                 case .pendingHandle(let message): .pendingHandle(message.appendingProvenance(match))
@@ -617,6 +630,7 @@ enum AgentLoopToolDispatch {
             gateway: gateway,
             parentLookup: parentLookup,
             tenancyPolicy: tenancyPolicy,
+            claimAllowance: claimAllowance,
             provenance: provenance
         )
     }
@@ -632,9 +646,11 @@ enum AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)? = nil,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
+        claimAllowance: ToolAllowanceClaiming?,
         provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
         let match: ToolPriorDecisionMatch?
+        let cleared: Bool
         switch await preflightOutcome(
             call: call,
             entries: snapshot.effectiveEntries,
@@ -650,6 +666,10 @@ enum AgentLoopToolDispatch {
         case .denied(let outcome), .approvalRequired(let outcome):
             return outcome
         case .ready(let matched):
+            guard await provenance.admits(call, under: matched, claim: claimAllowance) else {
+                return .approvalRequired(toolName: call.name, toolCallID: call.id)
+            }
+            cleared = matched != nil
             match = provenance.labels ? matched : nil
         }
         if let match { await provenance.observer?(call, match) }
@@ -661,7 +681,7 @@ enum AgentLoopToolDispatch {
             runID: runID?.uuidString,
             source: .model
         )
-        let outcome = await orchestrator.invokeTool(request)
+        let outcome = await ToolCallClearance.clearing(call, when: cleared) { await orchestrator.invokeTool(request) }
         switch outcome {
         case .completed(let result, _):
             if let park = ToolPark(result: result) { return .parked(park) }
@@ -744,6 +764,7 @@ enum AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil,
         loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
+        claimAllowance: ToolAllowanceClaiming? = nil,
         provenanceObserver: ToolProvenanceObserver? = nil
     ) async -> [ToolDispatchOutcome] {
         guard !calls.isEmpty else { return [] }
@@ -763,6 +784,7 @@ enum AgentLoopToolDispatch {
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
                     spawnService: spawnService,
+                    claimAllowance: claimAllowance,
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
             ]
@@ -792,6 +814,7 @@ enum AgentLoopToolDispatch {
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
                     spawnService: spawnService,
+                    claimAllowance: claimAllowance,
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
                 serialOutcomes.append(outcome)
@@ -832,7 +855,8 @@ enum AgentLoopToolDispatch {
             conversation: conversation,
             gateway: gateway,
             parentLookup: parentLookup,
-            tenancyPolicy: tenancyPolicy
+            tenancyPolicy: tenancyPolicy,
+            claimAllowance: claimAllowance
         )
         let batchOutcome = await NestedToolDispatcher.$current.withValue(nested) {
             await orchestrator.invokeTools(batchRequest)

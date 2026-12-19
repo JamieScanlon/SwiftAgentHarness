@@ -100,6 +100,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         binding: ToolCallApprovalBinding,
         route: ToolApprovalRoute
     ) async throws -> ToolApprovalResolution
+    /// The conversation at the top of a sub-agent's chain, whose people decide about its calls.
+    func rootConversationID(for conversationID: UUID) async -> UUID
     /// The conversation a tool call's approval is asked and answered in.
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID
     /// Decides a pending approval on the harness's behalf (a superseding steer, a cancel), waking its waiter.
@@ -120,13 +122,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         binding: ToolCallApprovalBinding,
         route: ToolApprovalRoute
     ) async
-    /// Drops a reviewer allow once its call ran: a reviewer allow covers one call.
-    func forgetReviewerAllowance(
-        conversationID: UUID,
-        runID: UUID?,
-        binding: ToolCallApprovalBinding,
-        route: ToolApprovalRoute
-    ) async
+    /// Uses up an allowance that covers one call. `false` when an identical call already used it.
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) async -> Bool
 }
 
 protocol OrchestratorRuntimeToolPolicyServicing: Sendable {
@@ -371,16 +368,13 @@ extension OrchestratorRuntimeToolPolicyServicing {
 extension ToolApprovalRuntimeServicing {
     func canAskPerson(conversationID: UUID, runID: UUID?) async -> Bool { true }
 
+    func rootConversationID(for conversationID: UUID) async -> UUID { conversationID }
+
     func approvalConversationID(for conversationID: UUID, toolName: String) async -> UUID {
         conversationID
     }
 
-    func forgetReviewerAllowance(
-        conversationID: UUID,
-        runID: UUID?,
-        binding: ToolCallApprovalBinding,
-        route: ToolApprovalRoute
-    ) async {}
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) async -> Bool { true }
 
     /// The approval reviewer is off unless the conformer implements it.
     func reviewFlaggedCall(

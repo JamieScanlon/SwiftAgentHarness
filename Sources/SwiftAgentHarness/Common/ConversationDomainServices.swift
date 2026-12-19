@@ -211,6 +211,8 @@ protocol ConversationToolModePolicyServicing: Sendable {
         expiresAt: Date?,
         approvalID: String?
     ) async throws
+    /// Who besides a conversation's owner the operator lets answer approvals.
+    func approvalApprovers() async -> [ApprovalApprover]
     func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
     func allowDeniedAutomationOperation(
@@ -251,6 +253,7 @@ protocol ConversationToolModePolicyOwning: Sendable {
         expiresAt: Date?,
         approvalID: String?
     ) async throws
+    func approvalApproversForAPI() async -> [ApprovalApprover]
     func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
     func allowDeniedAutomationOperationForAPI(
@@ -328,6 +331,10 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
             expiresAt: expiresAt,
             approvalID: approvalID
         )
+    }
+
+    func approvalApprovers() async -> [ApprovalApprover] {
+        await owner.approvalApproversForAPI()
     }
 
     func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {

@@ -17,6 +17,7 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     private let conversationsByID: [UUID: ModelConversation]
     private let computerUse: ComputerUseControlService?
     private let devices: DevicesAPIService?
+    private let approvalApprovers: [ApprovalApprover]
     private let onResolveToolApproval: @Sendable (_ approvalID: String?, _ decidedBy: ApprovalDeciderIdentity?) throws -> Void
 
     init(
@@ -33,9 +34,11 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
         conversationsByID: [UUID: ModelConversation] = [:],
         computerUse: ComputerUseControlService? = nil,
         devices: DevicesAPIService? = nil,
+        approvalApprovers: [ApprovalApprover] = [],
         onResolveToolApproval: @escaping @Sendable (String?, ApprovalDeciderIdentity?) throws -> Void = { _, _ in }
     ) {
         self.onResolveToolApproval = onResolveToolApproval
+        self.approvalApprovers = approvalApprovers
         self.devices = devices
         self.defaultSystemPrompt = defaultSystemPrompt
         self.tools = tools
@@ -95,6 +98,8 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     func apiComputerUseControl() async -> ComputerUseControlService? { computerUse }
     func apiDevices() async -> DevicesAPIService? { devices }
     func apiPushCompletionAnnouncement(conversationID: UUID, announce: CompletionAnnouncePayload, toolMessageContent: String?) async throws { _ = (conversationID, announce, toolMessageContent) }
+    func apiApprovalApprovers() async -> [ApprovalApprover] { approvalApprovers }
+
     func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?, approvalID: String?) async throws {
         _ = (conversationID, runID, toolName, route, status, source, reason, durable, decidedBy, expiresAt)
         if let resolveToolApprovalRouteError {

@@ -92,10 +92,10 @@ extension AgentRuntimeSessionService {
             conversationID: conversationID,
             runID: runID,
             orchestrator: orchestrator,
-            configuration: configuration,
+            configuration: configuration.allowing(call, by: resolution),
             provenance: resolution.isPersonDecision
                 ? .personDecidedNow
-                : .fromMatch(observer: provenanceObserver)
+                : .decidedNow(observer: provenanceObserver)
         )
     }
 
@@ -173,8 +173,16 @@ extension AgentRuntimeSessionService {
             },
             spawnService: subAgentSpawnServiceForRuntime(),
             loadDeferredTools: deferredToolLoader(conversationID: conversationID),
+            claimAllowance: allowanceClaim(conversationID: conversationID, runID: runID),
             provenance: provenance
         )
+    }
+
+    /// Uses up an earlier allowance as the one call it covers starts.
+    func allowanceClaim(conversationID: UUID, runID: UUID?) -> ToolAllowanceClaiming {
+        { [self] binding in
+            await toolApproval.claimAllowance(conversationID: conversationID, runID: runID, binding: binding)
+        }
     }
 
     /// Loads deferred tools the model called directly, so later requests offer them.
@@ -489,6 +497,7 @@ extension AgentRuntimeSessionService {
                             )
                         }
                     ),
+                    claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {
@@ -513,22 +522,15 @@ extension AgentRuntimeSessionService {
                 ))
                 switch wait {
                 case .autoApproved:
-                    let outcome = await self.redispatchApprovedToolCall(
+                    return await self.redispatchApprovedToolCall(
                         call: call,
                         toolCallID: toolCallID,
                         conversationID: conversationID,
                         runID: runID,
                         orchestrator: orchestrator,
                         configuration: configuration,
-                        provenance: .fromMatch(observer: provenanceObserver)
+                        provenance: .decidedNow(observer: provenanceObserver)
                     )
-                    await self.toolApproval.forgetReviewerAllowance(
-                        conversationID: approvalConversationID,
-                        runID: runID,
-                        binding: ToolCallApprovalBinding.from(call: call),
-                        route: route
-                    )
-                    return outcome
                 case .stopRequested:
                     return initial
                 case .ended(let content):
@@ -536,7 +538,7 @@ extension AgentRuntimeSessionService {
                 case .abandoned(let content, let metadata):
                     return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content), metadata)
                 case .decided(let resolution):
-                    let outcome = await self.dispatchOutcome(
+                    return await self.dispatchOutcome(
                         for: resolution,
                         call: call,
                         toolCallID: toolCallID,
@@ -549,15 +551,6 @@ extension AgentRuntimeSessionService {
                         route: route,
                         provenanceObserver: provenanceObserver
                     )
-                    if resolution.isSingleUse {
-                        await self.toolApproval.forgetReviewerAllowance(
-                            conversationID: approvalConversationID,
-                            runID: runID,
-                            binding: ToolCallApprovalBinding.from(call: call),
-                            route: route
-                        )
-                    }
-                    return outcome
                 }
             },
             dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, _, lifecycleEmitter in
@@ -581,6 +574,7 @@ extension AgentRuntimeSessionService {
                     },
                     spawnService: self.subAgentSpawnServiceForRuntime(),
                     loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
+                    claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
                     provenanceObserver: Self.provenanceObserver(
                     toolApproval: await self.toolApproval,
                     lifecycleEmitter: lifecycleEmitter,

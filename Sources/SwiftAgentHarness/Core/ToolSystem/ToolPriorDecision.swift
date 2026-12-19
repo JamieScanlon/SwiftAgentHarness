@@ -18,6 +18,14 @@ public enum ToolPriorDecisionSource: String, Sendable, Codable, Equatable, CaseI
     case reviewer
     /// The approval timed out and the request's timeout behavior is *allow*.
     case timeoutBehavior = "timeout-behavior"
+
+    /// Whether the decision covers a single call rather than every call it matches.
+    var coversOneCall: Bool {
+        switch self {
+        case .runBinding, .sessionApproval, .reviewer, .timeoutBehavior: true
+        case .standingGrant, .allowAlwaysRule: false
+        }
+    }
 }
 
 /// An approval-derived rule together with where it was written, for the provenance note.
@@ -52,9 +60,9 @@ public struct ToolStandingGrantCitation: Sendable, Equatable {
 
 /// The decisions a turn may consult for a flagged call, each kept apart so a match can say which one it was.
 public struct ToolPriorDecisions: Sendable, Equatable {
-    /// Bindings a person approved (allow once) earlier in this run.
+    /// Bindings a person approved (allow once) in this run, whose one call hasn't run yet.
     public var runBindings: Set<ToolCallApprovalBinding>
-    /// Bindings a person approved earlier in this conversation, outside this run.
+    /// Bindings a person approved in this conversation ahead of the call, not yet used.
     public var sessionBindings: Set<ToolCallApprovalBinding>
     /// Allow-always rules from a person's answers, in session, user or host scope.
     public var allowAlwaysRules: [ToolScopedRule]
@@ -98,6 +106,15 @@ public struct ToolPriorDecisions: Sendable, Equatable {
     }
 
     var isEmpty: Bool { self == .none }
+
+    /// What one just-made allowance lets through: the call it was made for.
+    static func allowing(_ binding: ToolCallApprovalBinding, by resolution: ToolApprovalResolution) -> ToolPriorDecisions {
+        switch resolution.kind {
+        case .classifier: ToolPriorDecisions(reviewerAllowances: [binding: resolution.receiptID ?? ""])
+        case .timeoutDefault: ToolPriorDecisions(timeoutAllowances: [binding])
+        case .manual, .runtimeAuto: ToolPriorDecisions(runBindings: [binding])
+        }
+    }
 }
 
 /// A standing grant offered to the matcher: the exact binding it covers and the citation a use would carry.
@@ -286,15 +303,53 @@ struct ToolDispatchProvenance: Sendable {
     /// Whether the call carries the match's note. A call a person decided just now carries none: the person's
     /// answer is the authorization, not an earlier decision.
     var labels: Bool
+    /// The decision was made for this very call, which has already claimed it.
+    var isForThisCall = false
     var observer: ToolProvenanceObserver?
 
-    static let fromMatch = ToolDispatchProvenance(labels: true, observer: nil)
-    static let personDecidedNow = ToolDispatchProvenance(labels: false, observer: nil)
+    static let fromMatch = ToolDispatchProvenance(labels: true)
+    static let personDecidedNow = ToolDispatchProvenance(labels: false, isForThisCall: true)
 
     static func fromMatch(observer: ToolProvenanceObserver?) -> Self {
         ToolDispatchProvenance(labels: true, observer: observer)
     }
+
+    static func decidedNow(observer: ToolProvenanceObserver?) -> Self {
+        ToolDispatchProvenance(labels: true, isForThisCall: true, observer: observer)
+    }
+
+    /// Whether `call` may run under `match`: an earlier allowance that covers one call must still be unused.
+    func admits(_ call: ToolCallRequest, under match: ToolPriorDecisionMatch?, claim: ToolAllowanceClaiming?) async -> Bool {
+        guard let match, let claim, !isForThisCall, match.source.coversOneCall else { return true }
+        return await claim(ToolCallApprovalBinding.from(call: call))
+    }
 }
+
+/// The decision that cleared the call now being dispatched. The orchestrator's own gate checks the call again after a
+/// one-call allowance is used up, and reads it here.
+enum ToolCallClearance {
+    @TaskLocal private static var cleared: ToolCallApprovalBinding?
+
+    static func clearing<T: Sendable>(
+        _ call: ToolCallRequest,
+        when isCleared: Bool,
+        isolation: isolated (any Actor)? = #isolation,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        try await $cleared.withValue(
+            isCleared ? ToolCallApprovalBinding.from(call: call) : nil, operation: body, isolation: isolation
+        )
+    }
+
+    /// Whether `call` was cleared for this dispatch, or is a parked call running again after it was.
+    static func covers(_ call: ToolCallRequest) -> Bool {
+        if let id = call.id, ToolParkWake.current?.toolCallID == id { return true }
+        return cleared == ToolCallApprovalBinding.from(call: call)
+    }
+}
+
+/// Uses up an allowance that covers one call. `false` when an identical call already used it.
+typealias ToolAllowanceClaiming = @Sendable (ToolCallApprovalBinding) async -> Bool
 
 extension Message {
     /// This tool message with the provenance note appended as its own sentence, or unchanged without a match.

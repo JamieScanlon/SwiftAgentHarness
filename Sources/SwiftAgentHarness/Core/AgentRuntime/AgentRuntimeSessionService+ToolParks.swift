@@ -482,7 +482,7 @@ extension AgentRuntimeSessionService {
         case (.webhookRoute, .submitter), (.device, .submitter), (_, .webhook), (_, .device):
             return false
         case (.approvalAuthority, .submitter(let submitter)):
-            return Self.hasApprovalAuthority(submitter, over: inFlight)
+            return await hasApprovalAuthority(submitter, over: inFlight, conversationID: conversation.id, risk: .execute)
         case (.cancelAuthority, .submitter(let submitter)):
             return Self.hasCancelAuthority(submitter, over: inFlight)
         case (.principals(let allowed), .submitter(let submitter)):
@@ -524,7 +524,7 @@ extension AgentRuntimeSessionService {
     /// A steer from someone with approval authority abandons a tool park that declared `onInput: supersede`.
     func supersedeToolParksIfAuthorized(conversationID: UUID, steerBy submitter: InputSubmitter) async {
         guard let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID),
-              Self.hasApprovalAuthority(submitter, over: inFlight)
+              await hasApprovalAuthority(submitter, over: inFlight, conversationID: conversationID, risk: .execute)
         else { return }
         let parks = await deps.inputAdmission.parks(conversationID: conversationID).filter {
             $0.runId == inFlight.runId && $0.kind == .tool && $0.onInput == .supersede

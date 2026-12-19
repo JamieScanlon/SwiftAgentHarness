@@ -387,6 +387,14 @@ extension SlashCommandDispatchService {
                 runID: conversation.currentRunID
             )
             let approvedRuntimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: approvedConfiguration)
+            if resolution.isSingleUse, !(await toolApproval.claimAllowance(
+                conversationID: conversationID, runID: conversation.currentRunID, binding: binding
+            )) {
+                return try await deliverSyntheticSlashAssistantResponse(
+                    conversationID: conversationID,
+                    content: "Tool dispatch denied: that approval covered one call, which already ran."
+                )
+            }
             guard let refreshedConversation = await deps.persistenceDomain.modelConversation(id: conversationID) else {
                 return try await deliverSyntheticSlashAssistantResponse(
                     conversationID: conversationID,
@@ -414,22 +422,24 @@ extension SlashCommandDispatchService {
                     content: "Tool dispatch blocked after approval (`\(reason)`)."
                 )
             }
-            return try await executeSlashToolInvocation(
-                conversationID: conversationID,
-                conversation: conversation,
-                command: command,
-                parsed: parsed,
-                rawText: rawText,
-                argMode: argMode,
-                toolName: toolName,
-                entry: entry,
-                decision: refreshedDecision,
-                dispatchContext: dispatchContext,
-                orchestrator: orchestrator,
-                runtimeConfiguration: approvedRuntimeConfiguration,
-                invocationRequest: invocationRequest,
-                argumentProvenance: argumentProvenance
-            )
+            return try await ToolCallClearance.clearing(approvalCall, when: true) {
+                try await executeSlashToolInvocation(
+                    conversationID: conversationID,
+                    conversation: conversation,
+                    command: command,
+                    parsed: parsed,
+                    rawText: rawText,
+                    argMode: argMode,
+                    toolName: toolName,
+                    entry: entry,
+                    decision: refreshedDecision,
+                    dispatchContext: dispatchContext,
+                    orchestrator: orchestrator,
+                    runtimeConfiguration: approvedRuntimeConfiguration,
+                    invocationRequest: invocationRequest,
+                    argumentProvenance: argumentProvenance
+                )
+            }
         case .denied, .pending:
             let denyContent: String
             if ToolNamePolicyNormalization.canonical(toolName)

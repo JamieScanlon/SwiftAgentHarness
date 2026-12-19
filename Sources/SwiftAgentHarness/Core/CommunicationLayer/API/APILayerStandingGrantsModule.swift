@@ -161,6 +161,10 @@ struct APILayerStandingGrantsModule: APILayerRESTEndpointModule {
             return APILayerRESTErrorResponse.error(status: .forbidden, message: "No approval authority over this automation")
         case let error as DeviceError:
             return APILayerDevicesModule.response(for: error)
+        case ToolApprovalResolutionError.notAuthorized(let toolName):
+            return APILayerDevicesModule.errorResponse(
+                status: .forbidden, code: "ApprovalNotPermitted", message: "You may not decide about \(toolName)"
+            )
         case ToolApprovalOverruleError.ownerRequired:
             return APILayerRESTErrorResponse.error(status: .forbidden, message: "An authenticated owner is required")
         case is APILayerConversationAPIError:

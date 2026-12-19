@@ -130,6 +130,19 @@ extension APILayerRouteDependencies {
         return nil
     }
 
+    /// The same gate for answering an approval, which an approver the operator listed may do for a conversation that
+    /// isn't theirs. Their ceiling is checked against the call itself.
+    func tenancyRespondIfAnsweringForbidden(conversationID: UUID) async -> Response? {
+        if await isListedApprover(for: .read) { return nil }
+        return await tenancyRespondIfConversationAccessForbidden(conversationID: conversationID)
+    }
+
+    func isListedApprover(for risk: RiskClass) async -> Bool {
+        guard let account = APISessionContext.authenticatedOwnerAccountID else { return false }
+        let authority = ApprovalAuthority(approvers: await conversation.apiApprovalApprovers())
+        return authority.isListed(ApprovalPrincipal.account(account).inputPrincipal, for: risk)
+    }
+
     /// Resolves owner scope for collection list/search queries (`GET /api/conversations`, `GET /api/search`).
     /// Strict mode requires a Bearer JWT owner, rejects mismatched explicit `owner=` query params, and forces scope to the authenticated principal.
     func tenancyResolveCollectionOwnerScope(explicitOwner: UUID?) -> (forbidden: Response?, resolvedOwner: UUID?) {

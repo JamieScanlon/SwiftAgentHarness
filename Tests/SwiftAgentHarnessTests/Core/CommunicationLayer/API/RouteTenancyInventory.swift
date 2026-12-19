@@ -32,6 +32,7 @@ struct RouteTenancyInventory: Codable, Sendable {
 enum RouteTenancyInventoryLoader {
     static let allTenancyHelperSubstrings: [String] = [
         "tenancyRespondIfConversationAccessForbidden",
+        "tenancyRespondIfAnsweringForbidden",
         "tenancyRespondIfCreateMutationForbidden",
         "tenancyResolveCollectionOwnerScope",
         "tenancyEnsureConversationTenant",
@@ -58,6 +59,7 @@ enum RouteTenancyInventoryLoader {
         case .conversationAccess:
             return [
                 "tenancyRespondIfConversationAccessForbidden",
+                "tenancyRespondIfAnsweringForbidden",
                 "tenancyEnsureConversationTenant",
             ]
         case .createMutation:

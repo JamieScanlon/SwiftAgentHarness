@@ -86,10 +86,12 @@ struct StandingGrantRuntimeTests {
         return call
     }
 
-    private func allowAlways(_ fixture: Fixture, expiresAt: Date? = nil) async throws {
+    private func allowAlways(
+        _ fixture: Fixture, by decider: ApprovalDeciderIdentity? = nil, expiresAt: Date? = nil
+    ) async throws {
         try await fixture.service.resolveToolApprovalForAPI(
             conversationID: fixture.hostID, runID: fixture.runID, toolName: "bash", route: .user,
-            status: .approved, source: "api", reason: nil, durable: true, decidedBy: alex, expiresAt: expiresAt
+            status: .approved, source: "api", reason: nil, durable: true, decidedBy: decider ?? alex, expiresAt: expiresAt
         )
     }
 
@@ -244,7 +246,8 @@ struct StandingGrantRuntimeTests {
     func interactiveTurn() async throws {
         let fixture = try await fixture(automation: false)
         _ = await ask(fixture, command: "git status")
-        try await allowAlways(fixture)
+        await #expect(throws: ToolApprovalResolutionError.notAuthorized(toolName: "bash")) { try await allowAlways(fixture) }
+        try await allowAlways(fixture, by: .host)
         #expect(await fixture.session.standingGrants().isEmpty)
         let configuration = await fixture.service.configurationApplyingToolApprovals(
             HarnessRuntimeSession.Configuration(), conversationID: fixture.hostID, runID: UUID()
@@ -312,7 +315,7 @@ struct StandingGrantRuntimeTests {
         owned.ownerAccountID = UUID()
         await fixture.lookup.set(owned, for: reference)
         _ = await ask(fixture, command: "git status")
-        try await allowAlways(fixture)
+        await #expect(throws: ToolApprovalResolutionError.notAuthorized(toolName: "bash")) { try await allowAlways(fixture) }
         #expect(await fixture.session.standingGrants().isEmpty)
     }
 

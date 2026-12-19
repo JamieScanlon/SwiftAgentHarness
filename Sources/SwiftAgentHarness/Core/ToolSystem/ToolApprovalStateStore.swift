@@ -65,9 +65,9 @@ extension ToolApprovalResolution {
     /// Source of a person's *allow once* over a reviewer denial.
     static let reviewerOverruleSource = "reviewer-overrule"
 
-    /// Covers exactly one call: a reviewer allow, or a person's overrule of a reviewer denial.
+    /// Covers exactly one call: every allow but *allow always*, whoever gave it.
     var isSingleUse: Bool {
-        kind == .classifier || source == Self.reviewerOverruleSource
+        status == .approved && decision != .allowAlways
     }
 
     var decider: ToolApprovalDecider {
@@ -87,6 +87,15 @@ extension ToolApprovalResolution {
         let id = tail.prefix { !$0.isWhitespace }
         return id.isEmpty ? nil : String(id).lowercased()
     }
+}
+
+/// What became of an attempt to use an allowance that covers one call.
+enum ToolAllowanceClaim: Sendable, Equatable {
+    case claimed
+    /// An identical call used it first.
+    case spent
+    /// No such allowance is recorded here.
+    case unknown
 }
 
 struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
@@ -232,6 +241,11 @@ actor ToolApprovalStateStore {
     private var placements: [ToolApprovalStateKey: PlacedToolCall] = [:]
     /// Asks with an answer being recorded, so a second one doesn't change it halfway.
     private var answering: Set<ToolApprovalStateKey> = []
+    /// Allowances whose one call has started. They stay recorded, so a second device's late answer is still told that
+    /// the first one stands.
+    private var spent: Set<ToolApprovalStateKey> = []
+    /// Counts how often each operation was asked about, so a waiter on an earlier ask never answers a later one.
+    private var askNumbers: [ToolApprovalStateKey: Int] = [:]
     /// Told when an ask is over, however it ended.
     nonisolated let onSettled = LateBound<@Sendable (_ approvalID: String) async -> Void>()
 
@@ -337,6 +351,7 @@ actor ToolApprovalStateStore {
             decidedBy: decidedBy
         )
         resolutions[key] = resolution
+        spent.remove(key)
         guard status != .pending else { return }
         settled(key)
         _ = await coordinator.resolve(
@@ -369,6 +384,7 @@ actor ToolApprovalStateStore {
         ), existing.status != .pending {
             return existing
         }
+        let ask = askNumbers[key]
         let cancellation = ApprovalCoordinator.CancellationOutcome(
             source: "runtime.cancelled",
             reason: "denied-cancelled",
@@ -380,7 +396,7 @@ actor ToolApprovalStateStore {
                     id: key.coordinatorID,
                     cancellation: cancellation
                 )
-                return persist(outcome: outcome, for: key)
+                return persist(outcome: outcome, for: key, ask: ask)
             } catch is CancellationError {
                 return cancelResolution(for: key)
             } catch ApprovalCoordinator.WaitError.pendingRequestNotFound {
@@ -403,7 +419,7 @@ actor ToolApprovalStateStore {
             binding: binding,
             route: route
         )
-        if let exact = resolutions[scoped] {
+        if let exact = resolutions[scoped], !spent.contains(scoped) {
             return exact
         }
         let conversationWide = ToolApprovalStateKey(
@@ -412,7 +428,19 @@ actor ToolApprovalStateStore {
             binding: binding,
             route: route
         )
-        return resolutions[conversationWide]
+        return spent.contains(conversationWide) ? nil : resolutions[conversationWide]
+    }
+
+    /// Takes an allowance for the one call it covers. Atomic, so of two identical calls that waited on one card, one
+    /// runs and the other is asked about.
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) -> ToolAllowanceClaim {
+        var claim = ToolAllowanceClaim.unknown
+        for (key, value) in resolutions
+        where key.conversationID == conversationID && key.binding == binding && (key.runID == runID || key.runID == nil) {
+            if value.isSingleUse, spent.insert(key).inserted { return .claimed }
+            if value.isSingleUse || value.status == .pending { claim = .spent }
+        }
+        return claim
     }
 
     /// Forgets a decided approval, so an identical call later in the run is asked about again.
@@ -424,13 +452,18 @@ actor ToolApprovalStateStore {
     ) async {
         let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
         guard let existing = resolutions[key], existing.status != .pending else { return }
+        pendingAutomations[key] = nil
+        placements[key] = nil
+        await clearAsk(key)
+    }
+
+    private func clearAsk(_ key: ToolApprovalStateKey) async {
         resolutions[key] = nil
         specs[key] = nil
         keyByID[key.coordinatorID] = nil
         toolCallIDs[key] = nil
         pendingArguments[key] = nil
-        pendingAutomations[key] = nil
-        placements[key] = nil
+        spent.remove(key)
         await coordinator.forget(id: key.coordinatorID)
     }
 
@@ -517,7 +550,8 @@ actor ToolApprovalStateStore {
             route: route
         )
         if let existing = resolutions[key], existing.status != .pending {
-            return false
+            guard spent.contains(key) else { return false }
+            await clearAsk(key)
         }
         let registered = await coordinator.register(
             id: key.coordinatorID,
@@ -530,6 +564,7 @@ actor ToolApprovalStateStore {
             timeoutKind: ToolApprovalResolutionKind.timeoutDefault.rawValue
         )
         guard registered else { return false }
+        askNumbers[key, default: 0] += 1
         specs[key] = spec
         keyByID[key.coordinatorID] = key
         if let toolCallId, !toolCallId.isEmpty {
@@ -668,9 +703,10 @@ actor ToolApprovalStateStore {
             resolutions.compactMap { key, value -> ToolCallApprovalBinding? in
                 guard key.conversationID == conversationID,
                       route == nil || key.route == route,
-                      value.status == .approved,
-                      value.decision != .allowAlways,
-                      !value.isSingleUse
+                      value.isSingleUse,
+                      value.kind != .classifier,
+                      value.source != ToolApprovalResolution.reviewerOverruleSource,
+                      !spent.contains(key)
                 else { return nil }
                 if let runID, let keyRunID = key.runID, keyRunID != runID {
                     return nil
@@ -694,7 +730,8 @@ actor ToolApprovalStateStore {
             guard key.conversationID == conversationID,
                   route == nil || key.route == route,
                   value.status == .approved,
-                  value.source != ToolApprovalResolution.reviewerOverruleSource
+                  value.source != ToolApprovalResolution.reviewerOverruleSource,
+                  !spent.contains(key)
             else { continue }
             if let runID, let keyRunID = key.runID, keyRunID != runID { continue }
             switch value.kind {
@@ -744,9 +781,10 @@ actor ToolApprovalStateStore {
         return Set(exact + fallback)
     }
 
-    private func persist(outcome: ApprovalOutcome, for key: ToolApprovalStateKey) -> ToolApprovalResolution {
+    private func persist(outcome: ApprovalOutcome, for key: ToolApprovalStateKey, ask: Int? = nil) -> ToolApprovalResolution {
+        let isThisAsk = ask == nil || ask == askNumbers[key]
         // An answer recorded here says more than its outcome: who gave it.
-        if let recorded = resolutions[key], recorded.status != .pending { return recorded }
+        if isThisAsk, let recorded = resolutions[key], recorded.status != .pending { return recorded }
         let resolution = ToolApprovalResolution(
             status: ToolApprovalResolutionStatus(decision: outcome.decision),
             decidedAt: outcome.decidedAt,
@@ -755,6 +793,7 @@ actor ToolApprovalStateStore {
             kind: ToolApprovalResolutionKind(rawValue: outcome.kind ?? "") ?? .manual,
             decision: outcome.decision
         )
+        guard isThisAsk else { return resolution }
         resolutions[key] = resolution
         settled(key)
         return resolution

@@ -111,6 +111,49 @@ struct ApprovalParkTests {
         #expect(await host.runs(conversationID).count == 1)
     }
 
+    @Test("approving once runs one of two identical calls; the other is asked about itself")
+    func allowOnceCoversOneOfTwins() async throws {
+        let store = try RestartRecoveryStore()
+        let twin = "call_twin_\(UUID().uuidString.prefix(8))"
+        let model = ApprovalScriptedLLM(twinCallID: twin)
+        let host = try await Self.boot(store, model: model, createConversation: true)
+        let conversationID = try await host.conversationID()
+        let runID = try #require(try await host.append("look it up twice", conversationID: conversationID).response.runId)
+
+        await waitUntil(timeoutMS: 10_000) { (await Self.approvalPrompts(host, conversationID)).count == 1 }
+        try await Self.resolve(host, conversationID, runID: runID, .approved)
+        await waitUntil(timeoutMS: 10_000) { (await Self.approvalPrompts(host, conversationID)).count == 2 }
+        let prompts = await Self.approvalPrompts(host, conversationID)
+        #expect(Set(prompts.compactMap(\.toolCallID)) == [model.toolCallID, twin])
+
+        try await Self.resolve(host, conversationID, runID: runID, .denied)
+        await host.awaitIdle(conversationID)
+        let first = try #require(try await Self.toolResult(host, conversationID, callID: model.toolCallID))
+        let second = try #require(try await Self.toolResult(host, conversationID, callID: twin))
+        #expect([first, second].filter { $0.content.contains("denied") }.count == 1)
+        #expect((await Self.approvalPrompts(host, conversationID)).count == 2)
+    }
+
+    @Test("a steer from someone who couldn't approve the call waits behind it")
+    func strangerSteerWaits() async throws {
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM()
+        let host = try await Self.boot(store, model: model, createConversation: true)
+        let conversationID = try await host.conversationID()
+        let runID = try #require(try await host.append("look it up", conversationID: conversationID).response.runId)
+        await waitUntil(timeoutMS: 10_000) { !(await Self.approvalPrompts(host, conversationID)).isEmpty }
+        _ = try await host.runtime.appendInput(AppendInputCommand(
+            conversationID: conversationID, text: "never mind", delivery: .steer,
+            submitter: InputAdmissionHost.submitter("account-bob"),
+            configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+        ))
+        #expect((await host.admissionRecord(conversationID))?.parks.count == 1)
+        try await Self.resolve(host, conversationID, runID: runID, .approved)
+        await host.awaitIdle(conversationID)
+        let result = try #require(try await Self.toolResult(host, conversationID, callID: model.toolCallID))
+        #expect(!result.content.localizedCaseInsensitiveContains("superseded"), "\(result.content)")
+    }
+
     @Test("an approval pending across a restart is asked again, and approving it wakes the call")
     func approvalSurvivesRestart() async throws {
         let store = try RestartRecoveryStore()

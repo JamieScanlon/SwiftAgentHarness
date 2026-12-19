@@ -138,6 +138,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         await backend.apiProjects()
     }
 
+    func apiApprovalApprovers() async -> [ApprovalApprover] {
+        await backend.apiApprovalApprovers()
+    }
+
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
         await backend.apiConversationBlob(conversationID: conversationID, blobID: blobID)
     }

@@ -207,6 +207,10 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         )
     }
 
+    func approvalApproversForAPI() async -> [ApprovalApprover] {
+        toolApproval.approvalAuthority.approvers
+    }
+
     func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
         let grants = await toolApproval.listStandingGrants(ownerAccountID: ownerAccountID)
         guard let automationID else { return grants }

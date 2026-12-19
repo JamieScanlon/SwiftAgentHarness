@@ -106,7 +106,8 @@ extension AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings,
         approval: NestedToolApproval? = nil,
-        observer: NestedToolCallObserver? = nil
+        observer: NestedToolCallObserver? = nil,
+        claimAllowance: ToolAllowanceClaiming? = nil
     ) -> NestedToolDispatcher {
         NestedToolDispatcher(
             callableEntries: snapshot.callableEntries,
@@ -133,6 +134,7 @@ extension AgentLoopToolDispatch {
                 parentLookup: parentLookup,
                 tenancyPolicy: tenancyPolicy,
                 approval: approval,
+                claimAllowance: claimAllowance,
                 provenance: .fromMatch(observer: authorizedObserver(observer, parent: parent))
             )
             let elapsed = started.duration(to: .now)
@@ -164,6 +166,7 @@ extension AgentLoopToolDispatch {
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         approval: NestedToolApproval? = nil,
+        claimAllowance: ToolAllowanceClaiming? = nil,
         provenance: ToolDispatchProvenance = .fromMatch
     ) async -> NestedToolCallOutcome {
         guard let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.callableEntries) else {
@@ -182,6 +185,7 @@ extension AgentLoopToolDispatch {
             parentLookup: parentLookup,
             tenancyPolicy: tenancyPolicy
         )
+        let cleared: Bool
         switch gate {
         case .approvalRequired:
             if let approval { return await approval(nested, parent) }
@@ -189,6 +193,11 @@ extension AgentLoopToolDispatch {
         case .denied(let outcome):
             return .refused(deniedText(outcome) + parent.reasonSuffix)
         case .ready(let match):
+            guard await provenance.admits(nested, under: match, claim: claimAllowance) else {
+                if let approval { return await approval(nested, parent) }
+                return .approvalRequired(toolName: entry.name, toolCallID: callID)
+            }
+            cleared = match != nil
             // A program reads the raw result, so the note goes to the event stream rather than into the result.
             if provenance.labels, let match { await provenance.observer?(nested, match) }
         }
@@ -202,7 +211,7 @@ extension AgentLoopToolDispatch {
             callerProvenance: parent.callerProvenance,
             policyContext: parent.policyContext
         )
-        switch await orchestrator.invokeTool(request) {
+        switch await ToolCallClearance.clearing(nested, when: cleared, { await orchestrator.invokeTool(request) }) {
         case .completed(let result, _):
             if let park = ToolPark(result: result) { return .parked(park) }
             return .completed(result)

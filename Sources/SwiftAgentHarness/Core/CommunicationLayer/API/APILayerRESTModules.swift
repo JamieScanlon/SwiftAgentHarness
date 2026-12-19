@@ -172,7 +172,13 @@ private struct APILayerApprovalAnswer: Encodable {
             APILayerDevicesModule.errorResponse(
                 status: .conflict, code: "ApprovalClosed", message: "Nobody waits for an answer about \(toolName) any more"
             )
+        case .notAuthorized(let toolName):
+            notPermitted("You may not decide about \(toolName); the approval is still open")
         }
+    }
+
+    static func notPermitted(_ message: String) -> Response {
+        APILayerDevicesModule.errorResponse(status: .forbidden, code: "ApprovalNotPermitted", message: message)
     }
 
     private var response: Response {
@@ -1370,7 +1376,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             guard let uuidString = req.parameters.get("id"), let conversationID = UUID(uuidString: uuidString) else {
                 return APILayerRESTErrorResponse.invalidConversationID()
             }
-            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: conversationID) {
+            if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: conversationID) {
                 return forbidden
             }
             if let precondition = await Self.enforceConversationIfMatchPrecondition(
@@ -2944,7 +2950,7 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         verification: ApprovingDevice.Verification?,
         dependencies: APILayerRouteDependencies
     ) async -> Response {
-        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: target.conversationID) {
+        if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: target.conversationID) {
             return forbidden
         }
         let status: ToolApprovalResolutionStatus = approved ? .approved : .denied
@@ -2993,10 +2999,12 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         guard let pendingScope = await store.pendingScope(id: id) else {
             return .notFound
         }
-        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(
-            conversationID: pendingScope.conversationID
-        ) {
+        if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: pendingScope.conversationID) {
             return .forbidden(forbidden)
+        }
+        let listed = await dependencies.isListedApprover(for: .elevated)
+        if let account = APISessionContext.authenticatedOwnerAccountID, account != pendingScope.ownerAccountID, !listed {
+            return .forbidden(APILayerApprovalAnswer.notPermitted("You may not decide this; the approval is still open"))
         }
         if let device = APISessionContext.device {
             do {
@@ -3015,9 +3023,9 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
             id: id,
             scope: pendingScope,
             strictTenancy: strictTenancy,
-            ownerScope: APISessionContext.authenticatedOwnerAccountID,
+            ownerScope: listed ? pendingScope.ownerAccountID : APISessionContext.authenticatedOwnerAccountID,
             approved: approved,
-            durable: durable,
+            durable: durable && !(listed && APISessionContext.authenticatedOwnerAccountID != pendingScope.ownerAccountID),
             reason: reason,
             answeredOffTarget: answeredOffTarget
         ) else {

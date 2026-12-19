@@ -119,6 +119,8 @@ public struct ToolPolicyConfiguration: Sendable {
     /// only apply when a finite timeout is set).
     public let approvalTimeoutMilliseconds: Int?
     public let approvalTimeoutBehavior: ApprovalTimeoutBehavior
+    /// Who besides the owner may answer approvals, from `approvals.approvers`.
+    public let approvalApprovers: [ApprovalApprover]
     public let approvalSeverityDefault: String
     public let approvalElevatedSeverityDefault: String
     public let elevatedExecutionPolicy: ElevatedExecutionPolicy
@@ -153,6 +155,7 @@ public struct ToolPolicyConfiguration: Sendable {
         descriptorValidationMode: DescriptorValidationMode = .warning,
         approvalTimeoutMilliseconds: Int? = 120_000,
         approvalTimeoutBehavior: ApprovalTimeoutBehavior = .autoDeny,
+        approvalApprovers: [ApprovalApprover] = [],
         approvalSeverityDefault: String = "medium",
         approvalElevatedSeverityDefault: String = "high",
         elevatedExecutionPolicy: ElevatedExecutionPolicy = .privilegedDispatch,
@@ -181,6 +184,7 @@ public struct ToolPolicyConfiguration: Sendable {
         self.descriptorValidationMode = descriptorValidationMode
         self.approvalTimeoutMilliseconds = approvalTimeoutMilliseconds.map { max(1_000, $0) }
         self.approvalTimeoutBehavior = approvalTimeoutBehavior
+        self.approvalApprovers = approvalApprovers
         self.approvalSeverityDefault = approvalSeverityDefault.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "medium"
             : approvalSeverityDefault
@@ -199,29 +203,34 @@ public struct ToolPolicyConfiguration: Sendable {
     }
 
     /// Unrestricted policy (used when `toolPolicy` is missing from JSON).
-    public static let unrestricted = ToolPolicyConfiguration(
-        sensitiveToolNames: [],
-        escalationRequiredToolNames: [],
-        approvalRequiredToolNames: [],
-        elevatedToolNames: [],
-        perCallElevatedToolNames: [],
-        elevatedAllowFrom: .cliDefault,
-        subAgentHostingPolicyConfiguration: .empty,
-        descriptorValidationMode: .warning,
-        approvalTimeoutMilliseconds: 120_000,
-        approvalTimeoutBehavior: .autoDeny,
-        approvalSeverityDefault: "medium",
-        approvalElevatedSeverityDefault: "high",
-        elevatedExecutionPolicy: .privilegedDispatch,
-        executionEnvironmentPolicy: .unrestricted,
-        parallelDispatchEnabled: false,
-        dispatchPlannerMode: nil,
-        pendingToolTimeoutSeconds: nil,
-        toolCallTimeoutSeconds: 300,
-        toolCallWatchdogIntervalSeconds: 20,
-        onToolTimeout: .continue,
-        mcpReconnectOnToolTimeout: false
-    )
+    public static let unrestricted = unrestricted(approvers: [])
+
+    private static func unrestricted(approvers: [ApprovalApprover]) -> ToolPolicyConfiguration {
+        ToolPolicyConfiguration(
+            sensitiveToolNames: [],
+            escalationRequiredToolNames: [],
+            approvalRequiredToolNames: [],
+            elevatedToolNames: [],
+            perCallElevatedToolNames: [],
+            elevatedAllowFrom: .cliDefault,
+            subAgentHostingPolicyConfiguration: .empty,
+            descriptorValidationMode: .warning,
+            approvalTimeoutMilliseconds: 120_000,
+            approvalTimeoutBehavior: .autoDeny,
+            approvalApprovers: approvers,
+            approvalSeverityDefault: "medium",
+            approvalElevatedSeverityDefault: "high",
+            elevatedExecutionPolicy: .privilegedDispatch,
+            executionEnvironmentPolicy: .unrestricted,
+            parallelDispatchEnabled: false,
+            dispatchPlannerMode: nil,
+            pendingToolTimeoutSeconds: nil,
+            toolCallTimeoutSeconds: 300,
+            toolCallWatchdogIntervalSeconds: 20,
+            onToolTimeout: .continue,
+            mcpReconnectOnToolTimeout: false
+        )
+    }
 
     /// Stable digest for system-prompt assembly fingerprinting (allowlist shape only).
     public func stableAllowlistSignature() -> String {
@@ -558,7 +567,7 @@ public struct ToolPolicyConfiguration: Sendable {
 
     static func load(fromPromptConfigRoot json: [String: Any], logger: Logger? = nil) -> ToolPolicyConfiguration {
         guard let toolPolicy = json["toolPolicy"] as? [String: Any] else {
-            return .unrestricted
+            return .unrestricted(approvers: parseApprovers(json["approvals"], logger: logger))
         }
         let sensitiveToolNames = ToolNamePolicyNormalization.normalizedPolicySet(
             Set(((toolPolicy["sensitive"] as? [String]) ?? []).map(ToolPolicyRulesCache.preserveTokenForStorage))
@@ -669,6 +678,7 @@ public struct ToolPolicyConfiguration: Sendable {
             descriptorValidationMode: descriptorValidationMode,
             approvalTimeoutMilliseconds: approvalTimeoutMilliseconds,
             approvalTimeoutBehavior: approvalTimeoutBehavior,
+            approvalApprovers: parseApprovers(json["approvals"], logger: logger),
             approvalSeverityDefault: approvalSeverityDefault,
             approvalElevatedSeverityDefault: approvalElevatedSeverityDefault,
             elevatedExecutionPolicy: elevatedExecutionPolicy,
@@ -681,6 +691,19 @@ public struct ToolPolicyConfiguration: Sendable {
             onToolTimeout: dispatchPolicy.onToolTimeout,
             mcpReconnectOnToolTimeout: dispatchPolicy.mcpReconnectOnToolTimeout
         )
+    }
+
+    /// An entry that names no principal or no known ceiling lets nobody in, and is reported.
+    private static func parseApprovers(_ block: Any?, logger: Logger?) -> [ApprovalApprover] {
+        guard let entries = (block as? [String: Any])?["approvers"] as? [[String: Any]] else { return [] }
+        return entries.compactMap { entry in
+            let principal = (entry["principal"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !principal.isEmpty, let ceiling = (entry["ceiling"] as? String).flatMap(RiskClass.init(rawValue:)) else {
+                logger?.warning("[ToolPolicy] ignoring an approvals.approvers entry without a principal and a known ceiling")
+                return nil
+            }
+            return ApprovalApprover(principal: principal, ceiling: ceiling)
+        }
     }
 
     struct ParsedElevatedPolicy {

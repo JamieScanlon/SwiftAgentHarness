@@ -100,6 +100,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiDevices() async -> DevicesAPIService?
     /// The projects conversations work in; nil when this boundary has no session store.
     func apiProjects() async -> ProjectsService?
+    /// Who besides a conversation's owner the operator lets answer approvals.
+    func apiApprovalApprovers() async -> [ApprovalApprover]
     /// A blob this conversation references: an attachment, a message image, or an image on a pending approval card.
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
     func apiPushCompletionAnnouncement(
@@ -692,6 +694,10 @@ extension APILayerConversationManaging {
 
     func apiProjects() async -> ProjectsService? {
         nil
+    }
+
+    func apiApprovalApprovers() async -> [ApprovalApprover] {
+        []
     }
 
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {

@@ -554,15 +554,26 @@ extension AgentRuntimeSessionService {
         let parks = await deps.inputAdmission.parks(conversationID: conversationID).filter {
             $0.runId == inFlight.runId && $0.kind == .approval && $0.onInput == .supersede
         }
-        guard !parks.isEmpty, Self.hasApprovalAuthority(submitter, over: inFlight) else { return }
         for park in parks {
+            let risk = park.approval?.placement?.risk ?? (park.approval?.isElevated == true ? .elevated : .execute)
+            guard await hasApprovalAuthority(submitter, over: inFlight, conversationID: conversationID, risk: risk) else { continue }
             await resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.superseded, reason: "superseded_by_newer_message")
         }
     }
 
-    /// Who may supersede an approval park: the person the run acts for, or the conversation's owner.
-    static func hasApprovalAuthority(_ submitter: InputSubmitter, over inFlight: InFlightRunRecord) -> Bool {
-        submitter.senderIsOwner == true || submitter.principal == inFlight.requester?.principal
+    /// Whether `submitter` may decide about a run's calls. A sub-agent's calls belong to whoever may decide for the
+    /// root run; its own requester is a run, not a person.
+    func hasApprovalAuthority(
+        _ submitter: InputSubmitter, over inFlight: InFlightRunRecord, conversationID: UUID, risk: RiskClass
+    ) async -> Bool {
+        var opener = inFlight.requester
+        if opener?.isDelegation == true {
+            let root = await toolApproval.rootConversationID(for: conversationID)
+            opener = await deps.inputAdmission.inFlightRecord(conversationID: root)?.requester
+        }
+        return ApprovalAuthority(approvers: deps.toolPolicy.approvalApprovers).covers(
+            principal: submitter.principal, ownerVerdict: submitter.senderIsOwner, opener: opener, risk: risk
+        )
     }
 
     /// Resolves a run's parked approvals as denied so their waiters stop; the run itself is closed by the caller.

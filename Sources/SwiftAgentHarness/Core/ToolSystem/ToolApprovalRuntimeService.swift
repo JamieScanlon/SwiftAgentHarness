@@ -121,17 +121,45 @@ actor ToolApprovalRuntimeService {
         if await !stateStore.isPending(approvalID: approvalID) { await deps.deviceApprovals.settled(approvalID) }
     }
 
-    /// Checks an answer given on a device against that device's grants.
-    private func authorizeDevice(
-        of decidedBy: ApprovalDeciderIdentity?,
+    nonisolated var approvalAuthority: ApprovalAuthority { ApprovalAuthority(approvers: deps.toolPolicy.approvalApprovers) }
+
+    /// Checks that the person answering may decide about this conversation's calls, then that their device may.
+    ///
+    /// - Returns: Whether they decide as the owner or the host's own user rather than as a listed approver.
+    @discardableResult
+    private func authorizeDecider(
+        _ decidedBy: ApprovalDeciderIdentity?,
         over risk: RiskClass?,
+        conversationID: UUID,
+        automation: AutomationReference?,
         toolName: String,
         approvalID: String,
         approved: Bool
-    ) async throws {
-        guard let device = decidedBy?.device else { return }
-        let assumed: RiskClass = isElevatedByPolicy(toolName) ? .elevated : .execute
-        try await deps.devices.authorizeDecision(by: device, over: risk ?? assumed, approvalID: approvalID, approved: approved)
+    ) async throws -> Bool {
+        let principal = (decidedBy ?? .host).principal
+        let root = await rootConversationID(for: conversationID)
+        // Only an account can be told apart from the owner; everyone else answers on the host's own surface.
+        var verdict: Bool?
+        if principal.kind == .account {
+            let owner = await ownerAccountID(for: root)
+            if owner == nil, let automation, let definition = await automationLookup?.definition(for: automation) {
+                // The conversation an automation runs in may belong to nobody; the automation's owner decides.
+                verdict = await automationApprovalAuthority.holdsApprovalAuthority(principal, over: definition)
+            } else {
+                verdict = ConversationOwnerResolution.isOwner(
+                    conversationOwnerAccountID: owner, authenticatedOwnerAccountID: principal.accountID
+                )
+            }
+        }
+        let opener = await deps.inputAdmission.inFlightRecord(conversationID: root)?.requester
+        let level = risk ?? (isElevatedByPolicy(toolName) ? .elevated : .execute)
+        guard approvalAuthority.covers(principal: principal.inputPrincipal, ownerVerdict: verdict, opener: opener, risk: level) else {
+            throw ToolApprovalResolutionError.notAuthorized(toolName: toolName)
+        }
+        if let device = decidedBy?.device {
+            try await deps.devices.authorizeDecision(by: device, over: level, approvalID: approvalID, approved: approved)
+        }
+        return ApprovalAuthority().covers(principal: principal.inputPrincipal, ownerVerdict: verdict, opener: opener, risk: level)
     }
 
     private func isElevatedByPolicy(_ toolName: String) -> Bool {
@@ -698,9 +726,15 @@ actor ToolApprovalRuntimeService {
                 route: route
             ).placement
         }
-        try await authorizeDevice(
-            of: decidedBy,
+        let recorded = await stateStore.recordedAutomation(
+            conversationID: conversationID, runID: runID, binding: binding, route: route
+        )?.reference
+        let live = await automation(conversationID: conversationID, runID: runID)?.reference
+        let decidesAsOwner = try await authorizeDecider(
+            decidedBy,
             over: placement?.risk,
+            conversationID: conversationID,
+            automation: recorded ?? live,
             toolName: toolName,
             approvalID: stateStore.approvalID(conversationID: conversationID, runID: runID, binding: binding, route: route),
             approved: status == .approved
@@ -712,7 +746,9 @@ actor ToolApprovalRuntimeService {
         case .denied, .pending:
             .deny
         }
-        if durable, status == .approved {
+        // A standing rule would cover later calls a listed approver's ceiling says nothing about, so theirs allows once.
+        if durable, status == .approved, !decidesAsOwner { decision = .allowOnce }
+        if durable, status == .approved, decidesAsOwner {
             var callArguments = arguments
             if callArguments == nil {
                 callArguments = await stateStore.recordedArguments(
@@ -791,21 +827,18 @@ actor ToolApprovalRuntimeService {
         )
     }
 
-    /// Drops a single-use allowance (a reviewer allow, or a person's overrule of a reviewer denial) once its call has
-    /// been dispatched: it covers one call and never persists.
-    func forgetReviewerAllowance(
-        conversationID: UUID,
-        runID: UUID?,
-        binding: ToolCallApprovalBinding,
-        route: ToolApprovalRoute
-    ) async {
-        guard await stateStore.resolution(
-            conversationID: conversationID,
-            runID: runID,
-            binding: binding,
-            route: route
-        )?.isSingleUse == true else { return }
-        await forgetToolApprovalResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
+    /// Takes the allowance `binding` has in this run or conversation, or in the conversation a sub-agent's approvals are
+    /// answered in. `false` when an identical call already used it.
+    func claimAllowance(conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding) async -> Bool {
+        var mayRun = true
+        for id in Set([conversationID, await rootConversationID(for: conversationID)]) {
+            switch await stateStore.claimAllowance(conversationID: id, runID: runID, binding: binding) {
+            case .claimed: return true
+            case .spent: mayRun = false
+            case .unknown: break
+            }
+        }
+        return mayRun
     }
 
     /// A person with approval authority overrules a reviewer denial: the operation may run once, on their decision.
@@ -823,9 +856,11 @@ actor ToolApprovalRuntimeService {
         guard let gate = deps.toolApprovalClassifierGate else { return false }
         let approvalConversationID = await approvalConversationID(for: conversationID, toolName: call.name)
         let binding = ToolCallApprovalBinding.from(call: call)
-        try await authorizeDevice(
-            of: decidedBy,
+        try await authorizeDecider(
+            decidedBy,
             over: await stateStore.placement(conversationID: approvalConversationID, runID: nil, binding: binding, route: route)?.risk,
+            conversationID: conversationID,
+            automation: await automation(conversationID: conversationID, runID: nil)?.reference,
             toolName: call.name,
             approvalID: stateStore.approvalID(conversationID: approvalConversationID, runID: nil, binding: binding, route: route),
             approved: true

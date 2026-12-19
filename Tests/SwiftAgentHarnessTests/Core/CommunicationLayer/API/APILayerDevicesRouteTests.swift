@@ -331,6 +331,7 @@ struct APILayerDevicesRouteTests {
 
             let refusals: [(any Error, HTTPStatus, String)] = [
                 (ToolApprovalResolutionError.closed(toolName: "bash"), .conflict, "ApprovalClosed"),
+                (ToolApprovalResolutionError.notAuthorized(toolName: "bash"), .forbidden, "ApprovalNotPermitted"),
                 (DeviceError.notPermitted, .forbidden, "DeviceNotPermitted"),
                 (DeviceError.verificationRequired(nonce: "n2"), .forbidden, "DeviceVerificationRequired"),
                 (DeviceError.revoked, .unauthorized, "DeviceRevoked"),

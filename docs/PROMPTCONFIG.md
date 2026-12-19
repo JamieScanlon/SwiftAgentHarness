@@ -165,6 +165,17 @@ Tool-system policy. **Omitting `toolPolicy` entirely means no restriction** (all
 | `severityDefault` | String | `"medium"` | Default severity label on approval requests. |
 | `elevatedSeverityDefault` | String | `"high"` | Severity label for elevated approvals. |
 
+### `approvals.approvers`
+
+Who besides the owner may answer approvals. This is a root key, next to `toolPolicy`. Each entry is an object; one without a principal or a known ceiling is ignored and logged.
+
+| Key | Type | Description |
+|---|---|---|
+| `principal` | String | Who, as inputs name them: `account:<uuid, lower case>`, `api-key:<id>` or `sender:<id>`. |
+| `ceiling` | String | The riskiest call they may decide: `"read"`, `"write"`, `"execute"` or `"elevated"`. |
+
+The same people may overrule the approval reviewer's denial and replace a waiting call by steering the run. Their *allow always* allows the one call; only the owner's writes a rule. Command approvals count as `elevated`.
+
 ### `toolPolicy.executionEnvironment`
 
 Environment-kind values: `"local"`, `"docker"`, `"ssh"`, `"mcp"`, `"a2a"`, `"unknown"`.
