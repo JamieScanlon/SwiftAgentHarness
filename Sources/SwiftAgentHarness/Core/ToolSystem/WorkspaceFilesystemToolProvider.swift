@@ -38,7 +38,8 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     private let conversationID: UUID?
 
     public var name: String { "WorkspaceFilesystem" }
-    public var descriptorHintsByToolName: [String: ToolDescriptorHints] {
+    public var descriptorHintsByToolName: [String: ToolDescriptorHints] { Self.descriptorHints }
+    static let descriptorHints: [String: ToolDescriptorHints] = {
         [
             Self.readFileToolName: ToolDescriptorHints(effectClass: .readOnly, parallelHint: .parallelizable),
             Self.writeFileToolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly),
@@ -49,7 +50,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             Self.processToolName: ToolDescriptorHints(effectClass: .readOnly, parallelHint: .parallelizable),
             Self.processSendKeysToolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly),
         ]
-    }
+    }()
 
     public init(
         workspaceRoot: String,
@@ -122,7 +123,9 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         }
     }
 
-    public func availableTools() async -> [ToolDefinition] {
+    public func availableTools() async -> [ToolDefinition] { Self.toolDefinitions }
+
+    static var toolDefinitions: [ToolDefinition] {
         [
             ToolDefinition(
                 name: Self.readFileToolName,
@@ -203,19 +206,24 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     }
 
     public func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
-        if definition.name == Self.readFileToolName {
-            return [ToolRegistryResultFormattingPolicy.exactContentObservationPolicyTag()]
-        }
-        guard definition.name == Self.bashToolName else { return [] }
-        return [ToolPolicyTag(rawValue: Self.bashSandboxAdapterTag)]
+        Self.policyTags(forToolNamed: definition.name)
     }
 
-    public func parallelSafety(for toolCall: ToolCall) async -> ToolParallelSafety {
+    static func policyTags(forToolNamed name: String) -> [ToolPolicyTag] {
+        var tags = [ToolHost.workspace.policyTag]
+        if name == readFileToolName { tags.append(ToolRegistryResultFormattingPolicy.exactContentObservationPolicyTag()) }
+        if name == bashToolName { tags.append(ToolPolicyTag(rawValue: bashSandboxAdapterTag)) }
+        return tags
+    }
+
+    public func parallelSafety(for toolCall: ToolCall) async -> ToolParallelSafety { Self.parallelSafety(forCall: toolCall) }
+
+    static func parallelSafety(forCall toolCall: ToolCall) -> ToolParallelSafety {
         switch toolCall.name {
         case Self.bashToolName, Self.processToolName:
             return ToolCallCapabilityClassifier.parallelSafety(for: toolCall.name, arguments: toolCall.arguments)
         default:
-            guard let hints = descriptorHintsByToolName[toolCall.name] else { return .unknown }
+            guard let hints = descriptorHints[toolCall.name] else { return .unknown }
             if let parallelSafety = hints.parallelSafety {
                 return parallelSafety
             }

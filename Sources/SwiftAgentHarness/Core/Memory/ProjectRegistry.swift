@@ -21,18 +21,11 @@ struct ProjectRegistry {
     /// The workspace with its project id filled in.
     ///
     /// The id is decided once per checkout and then read back, so adding or renaming a remote later doesn't move a
-    /// project away from its memory. A workspace on another device keeps the id that device reported.
-    func attach(_ workspace: WorkspaceRef, now: Date = Date()) -> WorkspaceRef {
+    /// project away from its memory. For a workspace on another device, `checkout` is what that device said about it;
+    /// without it a workspace that isn't known yet stays without an id.
+    func attach(_ workspace: WorkspaceRef, checkout: DeviceCheckout? = nil, now: Date = Date()) -> WorkspaceRef {
+        guard workspace.isOnGateway else { return attachRemote(workspace, checkout, now: now) }
         var attached = workspace
-        guard workspace.isOnGateway else {
-            attached.projectId = projectID(
-                deviceID: workspace.deviceId,
-                root: workspace.root,
-                now: now,
-                derive: { workspace.projectId.map { ProjectIdentity.Derived(id: $0, source: .device) } }
-            )
-            return attached
-        }
         let path = (workspace.root as NSString).standardizingPath
         attached.root = path
         let checkout = ProjectIdentity.checkout(at: path)
@@ -54,6 +47,25 @@ struct ProjectRegistry {
                 logger: logger
             )
         }
+        return attached
+    }
+
+    private func attachRemote(_ workspace: WorkspaceRef, _ checkout: DeviceCheckout?, now: Date) -> WorkspaceRef {
+        let reported = checkout?.projectId ?? workspace.projectId
+        guard checkout != nil || reported != nil else { return lookUp(workspace) }
+        var attached = workspace
+        attached.projectId = projectID(
+            deviceID: workspace.deviceId,
+            root: checkout?.projectRoot ?? workspace.root,
+            now: now,
+            derive: { reported.map { ProjectIdentity.Derived(id: $0, source: .device) } }
+        )
+        var unnamed = workspace
+        unnamed.projectId = nil
+        // Whatever the conversation kept before its device could be asked.
+        ProjectDirectoryAdoption.adopt(
+            legacyKey: unnamed.projectDirectoryKey, into: attached.projectDirectoryKey, configHome: configHome, logger: logger
+        )
         return attached
     }
 

@@ -240,11 +240,16 @@ struct DeviceCallRunner: Sendable {
         if let error = answer.error {
             return ToolResult(success: false, content: error, toolCallId: toolCallID, error: error)
         }
-        guard let value = answer.value, let reply = try? value.decoded(as: DeviceToolReply.self) else {
+        guard let value = answer.value, var reply = try? value.decoded(as: DeviceToolReply.self) else {
             let text = "The device's answer couldn't be read. The call ran; check what it did."
             return ToolResult(success: false, content: text, toolCallId: toolCallID, error: text)
         }
         let metadata: JSON = .object(reply.structuredOutput.map { [ToolResultChannels.structuredOutputKey: $0] } ?? [:])
+        if let hints = reply.instructions, !reply.isError {
+            // The device found these and the Gateway decides whether the model may see them.
+            let text = SubdirectoryHintTracker.appending(hints.compactMap { file in file.content.map { (file.path, $0) } }, to: "")
+            if !text.isEmpty { reply.parts.append(.text(text)) }
+        }
         let text = reply.parts.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined(separator: "\n")
         return ToolResult(
             success: !reply.isError, parts: reply.parts, metadata: metadata, toolCallId: toolCallID, error: reply.isError ? text : nil
@@ -257,6 +262,8 @@ public struct DeviceToolReply: Codable, Sendable {
     public var parts: [ToolResultContentPart]
     public var structuredOutput: JSON?
     public var isError: Bool
+    /// Instruction files in folders a workspace tool touched for the first time.
+    var instructions: [DeviceInstructionFile]?
 
     public init(parts: [ToolResultContentPart], structuredOutput: JSON? = nil, isError: Bool = false) {
         self.parts = parts

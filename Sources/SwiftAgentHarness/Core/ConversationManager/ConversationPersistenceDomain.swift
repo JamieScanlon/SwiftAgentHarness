@@ -10,6 +10,7 @@ import SwiftData
 
 public actor ConversationPersistenceDomain {
     let stack: ConversationPersistenceStack
+    nonisolated let deviceWorkspaces = LateBound<DeviceWorkspaces>()
 
     init(stack: ConversationPersistenceStack) {
         self.stack = stack

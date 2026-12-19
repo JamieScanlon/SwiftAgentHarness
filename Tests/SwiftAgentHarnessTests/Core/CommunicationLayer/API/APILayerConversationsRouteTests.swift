@@ -151,12 +151,12 @@ struct APILayerConversationsRouteTests {
             #expect(conversation.workspace?.isOnGateway == true)
             #expect(conversation.workspace?.projectId != "claimed")
 
-            for root in ["", "relative"] {
+            for workspace in [#"{"root":""}"#, #"{"root":"relative"}"#, #"{"deviceId":"unknown","root":"/code"}"#] {
                 try await app.testing().test(.POST, "/api/conversations", beforeRequest: { req in
                     req.headers.contentType = .json
-                    req.body = .init(string: prefix + #""workspace":{"root":"\#(root)"}}"#)
+                    req.body = .init(string: prefix + #""workspace":\#(workspace)}"#)
                 }, afterResponse: { res async in
-                    #expect(res.status == .badRequest)
+                    #expect(res.status == .badRequest, "\(workspace)")
                 })
             }
         }
@@ -189,7 +189,9 @@ struct APILayerConversationsRouteTests {
         let runtimeSession = APILayerRESTRouteTestSupport.makeChatManager(container: container)
         let model = APILayerRESTRouteTestSupport.makeTestModel()
         let root = "/projects-route/\(UUID().uuidString)"
-        let other = WorkspaceRef(deviceId: "laptop", root: root, projectId: "example.test/app")
+        let laptop = try await runtimeSession.devices.enrolled(name: "Laptop", deviceClass: .laptop).identity
+        try await runtimeSession.devices.publish(DeviceCapabilities(workspaces: [.init(root: root)]), by: laptop)
+        let other = WorkspaceRef(deviceId: laptop.deviceId, root: root, projectId: "example.test/app")
         let here = try await runtimeSession.createConversation(with: model, userSystemPrompt: "sys", workspace: .gateway(root: root))
         let there = try await runtimeSession.createConversation(with: model, userSystemPrompt: "sys", workspace: other)
         let minted = try #require(await runtimeSession.modelConversation(id: here)?.workspace?.projectId)
@@ -210,7 +212,7 @@ struct APILayerConversationsRouteTests {
             try await app.testing().test(.GET, "/api/projects", afterResponse: { res async in
                 #expect(res.status == .ok)
                 #expect(res.body.string.contains(minted))
-                #expect(res.body.string.contains("laptop"))
+                #expect(res.body.string.contains(laptop.deviceId))
             })
 
             let joined = try await assign(#"{"root":"\#(root)","projectId":"example.test/app"}"#)
@@ -218,7 +220,7 @@ struct APILayerConversationsRouteTests {
             #expect(joined?.updatedConversationIds == [here])
             #expect(await runtimeSession.modelConversation(id: here)?.workspace?.projectId == "example.test/app")
 
-            let split = try await assign(#"{"deviceId":"laptop","root":"\#(root)"}"#)
+            let split = try await assign(#"{"deviceId":"\#(laptop.deviceId)","root":"\#(root)"}"#)
             #expect(split?.updatedConversationIds == [there])
             #expect(await runtimeSession.modelConversation(id: there)?.workspace?.projectId == split?.projectId)
             #expect(await runtimeSession.modelConversation(id: here)?.workspace?.projectId == "example.test/app")

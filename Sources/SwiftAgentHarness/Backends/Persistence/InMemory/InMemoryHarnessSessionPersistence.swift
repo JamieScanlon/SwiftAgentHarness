@@ -31,6 +31,7 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
     private var deviceRecords: [String: DeviceRecord] = [:]
     private var deviceSessionRecords: [String: DeviceSessionRecord] = [:]
     private var deviceCapabilitiesRecords: [String: DeviceCapabilitiesRecord] = [:]
+    private var deviceInstructionRecords: [String: DeviceInstructionRecord] = [:]
     private struct ScheduledDefinition: Sendable {
         var agentId: String?
         var payload: Data
@@ -1002,6 +1003,14 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
 
     func saveDeviceSession(_ session: DeviceSessionRecord) throws {
         sync { deviceSessionRecords[session.sessionId] = session }
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        sync { deviceInstructionRecords[key] }
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        sync { deviceInstructionRecords[record.key] = record }
     }
 
     func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {

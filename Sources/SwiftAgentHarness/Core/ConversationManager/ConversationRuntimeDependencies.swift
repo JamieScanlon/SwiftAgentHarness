@@ -33,6 +33,8 @@ struct ConversationRuntimeDependencies {
     let deviceConnections: DeviceConnections
     /// Tool calls that run on a device, and their answers.
     let deviceCalls: DeviceCalls
+    /// Workspaces whose files are on a device.
+    let deviceWorkspaces: DeviceWorkspaces
     /// Computes compaction summaries while idle caches are still warm.
     let compactionPrecomputer = CompactionPrecomputer(
         summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
@@ -114,6 +116,10 @@ struct ConversationRuntimeDependencies {
         self.devices = devices
         let deviceCalls = DeviceCalls(logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
         self.deviceCalls = deviceCalls
+        let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
+        self.deviceWorkspaces = deviceWorkspaces
+        persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
+        (contextEngine as? DefaultContextEngine)?.memoryService?.deviceWorkspaces.install(deviceWorkspaces)
         self.deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine

@@ -596,6 +596,14 @@ extension ConversationPersistenceDomain {
         try stack.conversationManager.harnessSessionPersistence.saveDeviceCapabilities(capabilities)
     }
 
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        try stack.conversationManager.harnessSessionPersistence.deviceInstructions(key: key)
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceInstructions(record)
+    }
+
     func projectLocations() throws -> [ProjectLocationRecord] {
         try stack.conversationManager.harnessSessionPersistence.projectLocations()
     }
@@ -656,8 +664,16 @@ extension ConversationPersistenceDomain {
     }
 
     /// The conversation's workspace with its project id filled in.
-    func attachedWorkspace(conversationID: UUID) throws -> WorkspaceRef? {
-        try stack.conversationManager.ensureWorkspaceAttached(conversationID: conversationID)
+    ///
+    /// Only the device that holds a workspace can say which project it is, so one on a device that is away keeps no id
+    /// for now and is asked about again next time.
+    func attachedWorkspace(conversationID: UUID) async throws -> WorkspaceRef? {
+        let workspace = stack.conversationManager.modelConversation(id: conversationID)?.workspace
+        var checkout: DeviceCheckout?
+        if let workspace, !workspace.isOnGateway, workspace.projectId == nil {
+            checkout = await deviceWorkspaces.value?.checkout(of: workspace)
+        }
+        return try stack.conversationManager.ensureWorkspaceAttached(conversationID: conversationID, checkout: checkout)
     }
 
     func resolveGatewayWorkspaceRoot(conversationID: UUID, policy: HarnessWorkspacePolicy) throws -> String {

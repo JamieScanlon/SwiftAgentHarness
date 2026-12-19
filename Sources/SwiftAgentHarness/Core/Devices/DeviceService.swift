@@ -11,6 +11,8 @@ protocol DeviceStoring: Sendable {
     func saveDeviceSession(_ session: DeviceSessionRecord) async throws
     func deviceCapabilities() async throws -> [DeviceCapabilitiesRecord]
     func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) async throws
+    func deviceInstructions(key: String) async throws -> DeviceInstructionRecord?
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) async throws
 }
 
 /// The owner's devices: how they enroll, sign in, and are cut off.

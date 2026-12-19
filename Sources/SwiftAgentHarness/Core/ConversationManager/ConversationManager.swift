@@ -658,7 +658,7 @@ final class ConversationManager {
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> ModelConversation {
-        let workspace = try requestedWorkspace.map(attachedWorkspace)
+        let workspace = try requestedWorkspace.map { try attachedWorkspace($0) }
         let sanitizedMetadata = Self.sanitizedClientConversationMetadata(
             metadata,
             lineageKind: lineageKind,
@@ -1340,15 +1340,18 @@ final class ConversationManager {
     ///   so they are dropped when the location changes.
     func recordWorkspace(
         conversationID: UUID,
-        workspace: WorkspaceRef
+        workspace: WorkspaceRef,
+        checkout: DeviceCheckout? = nil
     ) throws -> (before: ModelConversation, after: ModelConversation) {
-        let workspace = try attachedWorkspace(workspace)
+        let workspace = try attachedWorkspace(workspace, checkout: checkout)
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else {
             throw ConversationServiceError.conversationNotFound
         }
         let before = conversations[index]
         guard before.workspace != workspace else { return (before, before) }
-        if let previous = before.workspace, !workspace.isSameLocation(as: previous) {
+        // Another project id means another memory directory, which the frozen text names.
+        if let previous = before.workspace,
+           !workspace.isSameLocation(as: previous) || workspace.projectDirectoryKey != previous.projectDirectoryKey {
             conversations[index].metadata = ConversationMetadataFrozenMemoryTier1
                 .clearingFrozenMemoryTier1(from: before.metadata)
         }
@@ -1360,10 +1363,10 @@ final class ConversationManager {
 
     /// The conversation's workspace with its project id, which conversations from earlier versions don't have yet.
     @discardableResult
-    func ensureWorkspaceAttached(conversationID: UUID) throws -> WorkspaceRef? {
+    func ensureWorkspaceAttached(conversationID: UUID, checkout: DeviceCheckout? = nil) throws -> WorkspaceRef? {
         guard let workspace = modelConversation(id: conversationID)?.workspace else { return nil }
         guard workspace.projectId == nil else { return workspace }
-        return try recordWorkspace(conversationID: conversationID, workspace: workspace).after.workspace
+        return try recordWorkspace(conversationID: conversationID, workspace: workspace, checkout: checkout).after.workspace
     }
 
     /// Puts one checkout under `projectID` (a new one when nil), along with the conversations in it.
@@ -1396,8 +1399,8 @@ final class ConversationManager {
     }
 
     /// Checks a requested workspace and fills in its project id.
-    func attachedWorkspace(_ requested: WorkspaceRef) throws -> WorkspaceRef {
-        ProjectRegistry(persistence: harnessSessionPersistence, logger: logger).attach(try requested.validated())
+    func attachedWorkspace(_ requested: WorkspaceRef, checkout: DeviceCheckout? = nil) throws -> WorkspaceRef {
+        ProjectRegistry(persistence: harnessSessionPersistence, logger: logger).attach(try requested.validated(), checkout: checkout)
     }
 
     private func bootstrapInMemoryCatalogIfMissing(

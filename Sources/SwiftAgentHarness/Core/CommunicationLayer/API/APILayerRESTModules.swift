@@ -2059,16 +2059,21 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
             }
 
-            let newConversationID = try await dependencies.conversation.apiCreateConversation(
-                with: model,
-                userSystemPrompt: convoRequest.userSystemPrompt ?? "",
-                topic: convoRequest.topic,
-                description: convoRequest.description,
-                metadata: convoRequest.metadata,
-                interactionMode: interactionMode,
-                modeProfileID: modeProfileID,
-                workspace: workspace
-            )
+            let newConversationID: UUID
+            do {
+                newConversationID = try await dependencies.conversation.apiCreateConversation(
+                    with: model,
+                    userSystemPrompt: convoRequest.userSystemPrompt ?? "",
+                    topic: convoRequest.topic,
+                    description: convoRequest.description,
+                    metadata: convoRequest.metadata,
+                    interactionMode: interactionMode,
+                    modeProfileID: modeProfileID,
+                    workspace: workspace
+                )
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
+            }
             await dependencies.notifyConversationStateChanged(newConversationID)
             await dependencies.notifyConversationsRegistryChanged(.added, newConversationID)
             let createResponse: [String: Any] = [

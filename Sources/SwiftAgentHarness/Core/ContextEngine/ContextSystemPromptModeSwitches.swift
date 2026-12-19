@@ -60,7 +60,8 @@ enum ContextSystemPromptModeSwitches {
             subAgentContextPrompt: subAgentPrompt,
             registryProfileID: resolvedProfile.id,
             modeCompactionLevel: compactionLevel,
-            workspaceRoot: conversation.workspace?.gatewayRoot,
+            workspaceRoot: conversation.workspace?.root,
+            workspaceDeviceID: conversation.workspace.flatMap { $0.isOnGateway ? nil : $0.deviceId },
             deferredToolDirectory: DeferredToolDirectory.text(from: conversation.metadata)
         )
 

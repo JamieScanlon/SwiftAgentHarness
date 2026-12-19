@@ -153,6 +153,10 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
             modeProfileID: modeProfileID,
             fallbackInteractionMode: interactionMode
         ) ?? interactionMode
+        let ownerAccountID = APISessionContext.authenticatedOwnerAccountID
+        if let workspace {
+            try await deps.deviceWorkspaces.admit(workspace, principal: InputSubmitter.ownerPrincipal(accountID: ownerAccountID))
+        }
         let newConversation = try await deps.persistenceDomain.createConversation(
             with: selectedModel,
             userSystemPrompt: userSystemPrompt,
@@ -161,12 +165,15 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
             metadata: metadata,
             interactionMode: effectiveInteractionMode,
             modeProfileID: modeProfileID,
-            ownerAccountID: APISessionContext.authenticatedOwnerAccountID,
+            ownerAccountID: ownerAccountID,
             workspace: workspace,
             originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
+        if workspace?.isOnGateway == false {
+            _ = try? await deps.persistenceDomain.attachedWorkspace(conversationID: newConversation.id)
+        }
         try? await orchestrator.adoptPersistedNewConversationSelection(newConversation)
         return newConversation.id
     }
@@ -205,6 +212,11 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
         }
 
         let requestedWorkspace = try patch.requestedWorkspace?.normalizedForRequest()
+        if let requestedWorkspace {
+            try await deps.deviceWorkspaces.admit(
+                requestedWorkspace, principal: InputSubmitter.ownerPrincipal(accountID: current.ownerAccountID)
+            )
+        }
         if let requestedWorkspace, !requestedWorkspace.isSameLocation(as: current.workspace),
            let activeRunID = await activeStreamingRunID(for: conversationID) {
             throw ConversationServiceError.conversationWorkspaceChangeRunInProgress(
@@ -283,6 +295,9 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 workspace: requestedWorkspace,
                 initiatedBy: "patch"
             )
+            if !requestedWorkspace.isOnGateway {
+                _ = try? await deps.persistenceDomain.attachedWorkspace(conversationID: conversationID)
+            }
             if !requestedWorkspace.isSameLocation(as: current.workspace) {
                 await orchestratorRuntime.invalidateOrchestrator(for: conversationID)
             }

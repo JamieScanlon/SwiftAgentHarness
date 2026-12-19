@@ -229,6 +229,9 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     func saveDeviceSession(_ session: DeviceSessionRecord) throws
     /// What each device last offered to host.
     func deviceCapabilities() throws -> [DeviceCapabilitiesRecord]
+    /// The instruction files last read from one workspace on a device.
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord?
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws
     func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws
 
     /// README `agent_dir`.
@@ -668,6 +671,14 @@ extension HarnessSessionPersistence {
 
     func saveDeviceSession(_ session: DeviceSessionRecord) throws {
         throw SessionPersistenceError.unsupportedOperation("saveDeviceSession")
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        throw SessionPersistenceError.unsupportedOperation("deviceInstructions")
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceInstructions")
     }
 
     func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {

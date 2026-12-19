@@ -51,8 +51,26 @@ struct ProjectRegistryTests {
         #expect(fixture.registry.attach(reported) == reported)
         // Known from before, so it doesn't have to be reported again.
         #expect(fixture.registry.attach(WorkspaceRef(deviceId: "laptop", root: "/code/app")) == reported)
-        let elsewhere = fixture.registry.attach(WorkspaceRef(deviceId: "desktop", root: "/code/app"))
-        #expect(elsewhere.projectId != nil && elsewhere.projectId != reported.projectId)
+        // Nothing is made up for a workspace whose device can't be asked.
+        #expect(fixture.registry.attach(WorkspaceRef(deviceId: "desktop", root: "/code/app")).projectId == nil)
+    }
+
+    @Test("What a device says about a checkout names the project, for its worktrees too, and takes over earlier memory")
+    func deviceCheckout() throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let workspace = WorkspaceRef(deviceId: "laptop", root: "/code/side")
+        try fixture.write("early", "projects/\(workspace.projectDirectoryKey)/memory/note.md")
+        let main = DeviceCheckout(projectRoot: "/code/app", projectId: "example.test/app")
+        let attached = fixture.registry.attach(workspace, checkout: main)
+        #expect(attached.projectId == "example.test/app" && attached.root == "/code/side")
+        #expect(fixture.read("projects/\(attached.projectDirectoryKey)/memory/note.md") == "early")
+        #expect(fixture.registry.attach(WorkspaceRef(deviceId: "laptop", root: "/code/app")).projectId == "example.test/app")
+        // A folder without a repository still gets an id of its own once the device has been asked.
+        let plain = DeviceCheckout(projectRoot: "/notes", projectId: nil)
+        let notes = fixture.registry.attach(WorkspaceRef(deviceId: "laptop", root: "/notes"), checkout: plain)
+        #expect(notes.projectId?.hasPrefix("project-") == true)
+        #expect(fixture.registry.attach(WorkspaceRef(deviceId: "laptop", root: "/notes"), checkout: plain) == notes)
     }
 
     @Test("An id the user chose replaces the one that was worked out")

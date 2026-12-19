@@ -2221,6 +2221,7 @@ final class SQLiteSessionCatalog {
         case devices
         case sessions = "device_sessions"
         case capabilities = "device_capabilities"
+        case instructions = "device_instructions"
     }
 
     func upsertDeviceTable(_ table: DeviceTable, id: String, record: some Encodable) throws {
@@ -2243,13 +2244,14 @@ final class SQLiteSessionCatalog {
     }
 
     /// A row that doesn't decode throws: skipping it could forget that a device was revoked.
-    func fetchDeviceTable<Record: Decodable>(_ table: DeviceTable) throws -> [Record] {
+    func fetchDeviceTable<Record: Decodable>(_ table: DeviceTable, id: String? = nil) throws -> [Record] {
         guard let db else { return [] }
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
-        guard sqlite3_prepare_v2(db, "SELECT record_json FROM \(table.rawValue) ORDER BY id;", -1, &stmt, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(db, "SELECT record_json FROM \(table.rawValue) WHERE ?1 IS NULL OR id = ?1 ORDER BY id;", -1, &stmt, nil) == SQLITE_OK else {
             throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
         }
+        bindOptionalText(stmt, 1, id)
         var rows: [Data] = []
         try forEachRow(stmt) { row in
             rows.append(Data(String(cString: sqlite3_column_text(row, 0)).utf8))

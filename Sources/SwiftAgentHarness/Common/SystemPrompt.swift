@@ -499,7 +499,9 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
                 strictAgentHarnessPrompts: strictAgentHarnessPrompts
             ),
             .memory: "",
-            .toolGuidance: toolGuidanceSectionTemplate(workspaceRoot: assemblyContext.workspaceRoot),
+            .toolGuidance: toolGuidanceSectionTemplate(
+                workspaceRoot: assemblyContext.workspaceRoot, deviceID: assemblyContext.workspaceDeviceID
+            ),
             .skills: skillsSectionTemplate(
                 skillsFolderPath: skillsFolderPath,
                 availableSkills: availableSkills
@@ -519,7 +521,7 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
         return sections
     }
 
-    private static func toolGuidanceSectionTemplate(workspaceRoot: String? = nil) -> String {
+    private static func toolGuidanceSectionTemplate(workspaceRoot: String? = nil, deviceID: String? = nil) -> String {
         var filesystemGuidance = """
 
 ## Filesystem paths (read_file, write_file, edit_file, glob, grep)
@@ -530,6 +532,9 @@ This conversation was started on: \(assemblyContext.conversationStartDate)
 """
         if let workspaceRoot = workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !workspaceRoot.isEmpty {
             filesystemGuidance += "\n- Workspace root: `\(workspaceRoot)`\n"
+            if let deviceID {
+                filesystemGuidance += "- The workspace is on another of the user's devices (`\(deviceID)`). File and shell tools run there. When that device is offline they return `host_unavailable`: nothing ran, and no other machine has the files.\n"
+            }
         }
         return """
 ---

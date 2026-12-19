@@ -477,6 +477,13 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                     canonicalGitRoot: gitRoot,
                     config: request.compactionConfig
                 )
+            } else if let workspace = request.conversation.workspace, !workspace.isOnGateway,
+                      let files = await memoryService?.deviceWorkspaces.value?
+                          .instructions(for: workspace, conversationID: request.conversation.id).files,
+                      let content = ProjectInstructionDiscovery.nearestPrimaryInstructionFile(in: files)?.content {
+                postCompactionInstructionContext = await reinjectionInstructionProvider.postCompactionInstructionContext(
+                    content: content, config: request.compactionConfig
+                )
             } else {
                 postCompactionInstructionContext = nil
             }
@@ -985,7 +992,8 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         }
         if await memoryService.currentSnapshotGeneration(conversationID: conversation.id) != 0 {
             let loaded = await memoryService.sessionWorkspace(conversationID: conversation.id)
-            guard let loaded, workspace != loaded else { return }
+            let isBack = await memoryService.canLoadMissingInstructions(conversationID: conversation.id, workspace: workspace)
+            guard let loaded, workspace != loaded || isBack else { return }
         }
         do {
             let context = try memoryService.makeSessionContext(
