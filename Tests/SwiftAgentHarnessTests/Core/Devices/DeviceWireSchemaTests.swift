@@ -66,7 +66,8 @@ struct DeviceWireSchemaTests {
             name: "build", description: "Builds", outputSchema: .object([:]), risk: .elevated, hostGraceSeconds: 5, timeoutSeconds: 60,
             replay: .safe, onInput: .supersede, interchangeable: true
         )],
-        workspaces: [DeviceWorkspaceOffering(root: "/w", name: "W")]
+        workspaces: [DeviceWorkspaceOffering(root: "/w", name: "W")],
+        runsCommands: true
     )
 
     @Test("Frames from a device, which also survive a round trip")
@@ -83,6 +84,10 @@ struct DeviceWireSchemaTests {
             .received(callId: "a/b"),
             .result(callId: "a/b", answer),
             .result(callId: "a/b", DeviceCallResult(error: "no")),
+            .event(DeviceEvent(
+                eventId: "e1", kind: "file", text: "changed", occurredAt: Date(timeIntervalSince1970: 1_000), workspace: "/w",
+                conversationId: UUID(), fromStranger: true
+            )),
         ]
         for frame in frames {
             #expect(try schema.problems(frame.json) == [])
@@ -99,7 +104,7 @@ struct DeviceWireSchemaTests {
         )
         let frames: [DeviceServerFrame] = [
             .closing(.revoked), .hostRefused(reason: "no"), .reconcile(callIds: ["a"]), .invoke(call), .cancel(callId: "a"), .settled(callIds: ["a"]),
-            .approvals([]),
+            .approvals([]), .eventOutcome(eventId: "e1", .duplicate),
             .approvals([DeviceApprovalCard(
                 approvalId: "a|b", conversationId: UUID(), runId: UUID(), toolCallId: "t", title: "Run it", presentation: .standard(title: "Run it"),
                 placement: ToolCallPlacement(risk: .write, deviceId: "dev_1", deviceName: "Mac"),

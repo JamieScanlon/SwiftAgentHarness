@@ -228,8 +228,8 @@ struct ComputerUseRunOrigin: Sendable, Equatable {
         case .interactive, .pendingCompletionResume, .planExitDenialResume:
             initiator = senderIsOwner == false ? .nonOwner : .operator
             userPresent = true
-        case .trigger:
-            initiator = .trigger
+        case .trigger(let source):
+            initiator = source == .channel && senderIsOwner == false ? .nonOwner : .trigger
             userPresent = false
         case .subagentSpawn:
             initiator = senderIsOwner == false ? .nonOwner : .operator

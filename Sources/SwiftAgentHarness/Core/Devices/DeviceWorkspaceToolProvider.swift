@@ -17,6 +17,8 @@ struct DeviceWorkspaceToolProvider: ToolProvider, ToolDescriptorHinting {
     let memoryOnly: Bool
     let devices: DeviceService
     let runner: DeviceCallRunner
+    /// Where commands go that leave the sandbox. Without one there is no way out of the device's.
+    var escapePath: DeviceEscapePath?
 
     var name: String { "WorkspaceFilesystem" }
     var descriptorHintsByToolName: [String: ToolDescriptorHints] { WorkspaceFilesystemToolProvider.descriptorHints }
@@ -24,7 +26,7 @@ struct DeviceWorkspaceToolProvider: ToolProvider, ToolDescriptorHinting {
     func availableTools() async -> [ToolDefinition] {
         WorkspaceFilesystemToolProvider.toolDefinitions.map { definition in
             guard definition.name == WorkspaceFilesystemToolProvider.bashToolName else { return definition }
-            // A device's sandbox has no way out, so there is nothing to ask for.
+            if let escapePath { return WorkspaceFilesystemToolProvider.bashDefinition(escapingTo: escapePath, definition) }
             return ToolDefinition(
                 name: definition.name,
                 description: definition.description,
@@ -43,7 +45,7 @@ struct DeviceWorkspaceToolProvider: ToolProvider, ToolDescriptorHinting {
     }
 
     func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
-        if let gatewayFiles, memoryOnly || namesGatewayFile(toolCall) {
+        if let gatewayFiles, memoryOnly || namesGatewayFile(toolCall) || leavesSandbox(toolCall) {
             return try await gatewayFiles.executeTool(toolCall)
         }
         guard let device = try? await devices.device(workspace.deviceId) else {
@@ -58,6 +60,17 @@ struct DeviceWorkspaceToolProvider: ToolProvider, ToolDescriptorHinting {
             on: device,
             limits: Self.limits(toolCall.name)
         )
+    }
+
+    /// The Gateway's own shell tool checks, asks, and then sends the command along the escape path.
+    private func leavesSandbox(_ toolCall: ToolCall) -> Bool {
+        escapePath != nil && DeviceWorkspaceToolProvider.asksToLeaveSandbox(toolCall.name, toolCall.arguments)
+    }
+
+    static func asksToLeaveSandbox(_ tool: String, _ arguments: JSON) -> Bool {
+        guard ToolNamePolicyNormalization.canonical(tool) == WorkspaceFilesystemToolProvider.bashToolName,
+              case .object(let fields) = arguments, case .boolean(true)? = fields["elevated"] else { return false }
+        return true
     }
 
     private func namesGatewayFile(_ toolCall: ToolCall) -> Bool {

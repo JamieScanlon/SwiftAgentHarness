@@ -31,7 +31,7 @@ public struct AutomationReference: Sendable, Codable, Hashable {
         let named: (AutomationKind, String?)? = switch trigger.source {
         case .cron: (.schedule, trigger.sourceMetadata["cronJobId"])
         case .webhook: (.webhook, trigger.sourceMetadata["routeName"])
-        case .channel, .fileEvent, .api, .delegate: nil
+        case .channel, .fileEvent, .api, .delegate, .device: nil
         }
         guard let (kind, id) = named, let id, !id.isEmpty else { return nil }
         return AutomationReference(kind: kind, id: id)

@@ -102,6 +102,8 @@ public enum DeviceClientFrame: Sendable {
     /// The call is in the device's journal and about to run.
     case received(callId: String)
     case result(callId: String, DeviceCallResult)
+    /// Something happened on the device. Sent again on the next connection until ``DeviceServerFrame/eventOutcome(eventId:_:)`` arrives.
+    case event(DeviceEvent)
 
     static let kindPrefix = "device_"
 
@@ -123,9 +125,18 @@ public enum DeviceClientFrame: Sendable {
         case "device_result":
             guard let call = try? decoder.decode(Call.self, from: data), let result = call.result else { return nil }
             return .result(callId: call.callId, result)
+        case "device_event":
+            decoder.dateDecodingStrategy = .iso8601
+            return (try? decoder.decode(Event.self, from: data)).map { .event($0.event) }
         default:
             return nil
         }
+    }
+
+    private struct Event: Codable {
+        var kind = "device_event"
+        var event: DeviceEvent
+        enum CodingKeys: CodingKey { case kind, event }
     }
 
     private struct Host: Codable {
@@ -166,6 +177,7 @@ public enum DeviceClientFrame: Sendable {
         case .received(let callId): DeviceFrameCoding.text(Call(kind: "device_received", callId: callId))
         case .result(let callId, let result):
             DeviceFrameCoding.text(Call(kind: "device_result", callId: callId, result: result))
+        case .event(let event): DeviceFrameCoding.text(Event(event: event))
         }
     }
 }
@@ -194,8 +206,11 @@ public enum DeviceServerFrame: Sendable, Equatable {
     case settled(callIds: [String])
     /// Every open approval this device should show. It replaces the list sent before; a new connection starts with none.
     case approvals([DeviceApprovalCard])
+    case eventOutcome(eventId: String, DeviceEventOutcome)
 
     private struct Frame: Codable {
+        var eventId: String?
+        var outcome: DeviceEventOutcome?
         var kind: String
         var reason: String?
         var callIds: [String]?
@@ -213,6 +228,7 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case .cancel(let id): Frame(kind: "cancel", callId: id)
         case .settled(let ids): Frame(kind: "settled", callIds: ids)
         case .approvals(let cards): Frame(kind: "approvals", approvals: cards)
+        case .eventOutcome(let id, let outcome): Frame(eventId: id, outcome: outcome, kind: "event_outcome")
         }
         return DeviceFrameCoding.text(frame)
     }
@@ -230,6 +246,9 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case "cancel": return frame.callId.map(DeviceServerFrame.cancel)
         case "settled": return frame.callIds.map(DeviceServerFrame.settled)
         case "approvals": return frame.approvals.map(DeviceServerFrame.approvals)
+        case "event_outcome":
+            guard let id = frame.eventId, let outcome = frame.outcome else { return nil }
+            return .eventOutcome(eventId: id, outcome)
         default: return nil
         }
     }

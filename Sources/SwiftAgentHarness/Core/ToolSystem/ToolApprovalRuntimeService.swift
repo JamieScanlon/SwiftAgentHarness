@@ -68,7 +68,8 @@ actor ToolApprovalRuntimeService {
     ) async -> PlacedToolCall {
         var placement = known ?? ToolCallPlacement(risk: ToolCallPlacement.risk(of: entry, isElevated: isElevated, arguments: call.arguments))
         if WorkspaceFilesystemToolProvider.toolNames.contains(ToolNamePolicyNormalization.canonical(call.name)) {
-            placement.deviceId = await workspaceDeviceID(conversationID: conversationID)
+            let escape = DeviceWorkspaceToolProvider.asksToLeaveSandbox(call.name, call.arguments) ? deps.toolPolicy.elevatedPath.deviceID : nil
+            placement.deviceId = if let escape { escape } else { await workspaceDeviceID(conversationID: conversationID) }
         } else if case .device(let id)? = entry?.host {
             placement.deviceId = id
         }

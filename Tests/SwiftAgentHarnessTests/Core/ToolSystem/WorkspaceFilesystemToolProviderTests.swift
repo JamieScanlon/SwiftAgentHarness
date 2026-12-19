@@ -86,6 +86,7 @@ struct WorkspaceFilesystemToolProviderTests {
             elevatedAllowlist: elevatedAllowlist,
             resolveSenderIdentity: { senderIdentity },
             bashRunnerFactory: bashRunnerFactory,
+            escapePath: nil,
             grepForceInProcess: true
         )
     }
@@ -674,6 +675,7 @@ struct WorkspaceFilesystemToolProviderTests {
             execRuntime: execRuntime,
             runtimeContext: runtimeContext,
             bashRunnerFactory: { _ in SuccessStubBashRunner(output: "inside\n") },
+            escapePath: nil,
             grepForceInProcess: true
         )
         let result = try await toolProvider.executeTool(

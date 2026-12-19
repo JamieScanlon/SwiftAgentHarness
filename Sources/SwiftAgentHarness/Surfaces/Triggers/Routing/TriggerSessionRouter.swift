@@ -27,6 +27,8 @@ enum TriggerSessionKeyPrefix {
             return "api:\(metadata["routeName"] ?? "unknown")"
         case .delegate:
             return "delegate:\(metadata["delegateId"] ?? "unknown")"
+        case .device:
+            return "device:\(metadata["deviceId"] ?? "unknown"):\(metadata["eventKind"] ?? "event")"
         }
     }
 }

@@ -126,6 +126,64 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "description": "Something happened on the device. It passes the same gates as any other trigger, and is never read as the owner's words. Answered with `event_outcome`; send it again with the next connection until it is.",
+      "type": "object",
+      "required": [
+        "kind",
+        "event"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_event"
+        },
+        "event": {
+          "type": "object",
+          "required": [
+            "eventId",
+            "kind",
+            "text"
+          ],
+          "properties": {
+            "eventId": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "description": "The device's name for this event. The same id again has no effect."
+            },
+            "kind": {
+              "type": "string",
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "description": "Such as `file`, `location` or `focus`. Events of one kind share a conversation."
+            },
+            "text": {
+              "type": "string",
+              "description": "At most 64 KiB."
+            },
+            "occurredAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "workspace": {
+              "type": "string",
+              "description": "The folder the event is about."
+            },
+            "conversationId": {
+              "type": "string",
+              "format": "uuid",
+              "description": "The conversation to tell, which must be the owner's."
+            },
+            "fromStranger": {
+              "type": "boolean",
+              "description": "The text comes from somewhere the owner didn't vouch for."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -231,6 +289,10 @@
             },
             "additionalProperties": false
           }
+        },
+        "runsCommands": {
+          "type": "boolean",
+          "description": "The device runs shell commands outside any sandbox, when the owner chose it for that and approves each one."
         }
       },
       "additionalProperties": false

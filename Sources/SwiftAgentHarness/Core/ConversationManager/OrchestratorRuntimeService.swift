@@ -757,15 +757,18 @@ public actor OrchestratorRuntimeService {
         let conversationID = activeConversation?.id
         let topics = topicPublication
         let deviceApprovals = deps.deviceApprovals
+        let devices = deps.devices
         let principal = InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
         let execApprovalPending: @Sendable (ExecApprovalRequest) async -> Void = { request in
             guard let conversationID else { return }
+            let name: String? = if let id = request.deviceID { (try? await devices.device(id))?.name } else { nil }
+            let placement = ToolCallPlacement(risk: .elevated, deviceId: request.deviceID, deviceName: name)
             await deviceApprovals.asked(DeviceApprovalCard(
                 approvalId: request.id,
                 conversationId: conversationID,
                 title: request.title,
-                presentation: request.presentation.appendingContext([ToolCallPlacement(risk: .elevated).cardLine]),
-                placement: ToolCallPlacement(risk: .elevated),
+                presentation: request.presentation.appendingContext([placement.cardLine]),
+                placement: placement,
                 requestedAt: Date(),
                 authority: .denied
             ), principal: principal)
@@ -842,6 +845,19 @@ public actor OrchestratorRuntimeService {
         guard let topics = topicPublication,
               let utf8 = try? String(data: JSONEncoder().encode(intent), encoding: .utf8) else { return }
         await topics.publishConversationTopicEventIfConfigured(conversationID: conversationID, payload: .surfaceIntentJSONUTF8(utf8))
+    }
+
+    private func deviceEscapePath(workspace: WorkspaceRef, ownerAccountID: UUID?) async -> DeviceEscapePath? {
+        guard deps.toolPolicy.perCallElevationMode(name: WorkspaceFilesystemToolProvider.bashToolName) != nil,
+              let id = deps.toolPolicy.elevatedPath.deviceID else { return nil }
+        return DeviceEscapePath(
+            deviceID: id,
+            deviceName: (try? await deps.devices.device(id))?.name ?? "a device that isn't enrolled",
+            principal: InputSubmitter.ownerPrincipal(accountID: ownerAccountID),
+            devices: deps.devices,
+            runner: deviceCallRunner(),
+            directory: workspace.deviceId == id ? workspace.root : nil
+        )
     }
 
     private func deviceCallRunner() -> DeviceCallRunner {
@@ -1045,6 +1061,7 @@ public actor OrchestratorRuntimeService {
                 }
                 return .cliDefault
             }
+            let escapePath = await deviceEscapePath(workspace: workspace, ownerAccountID: activeConversation?.ownerAccountID)
             let files = WorkspaceFilesystemToolProvider(
                 workspaceRoot: filesRoot,
                 execRuntime: execRuntime,
@@ -1074,6 +1091,7 @@ public actor OrchestratorRuntimeService {
                 },
                 validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
                 logger: logger,
+                escapePath: escapePath,
                 sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
                 sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
                 conversationID: conversationID
@@ -1100,7 +1118,8 @@ public actor OrchestratorRuntimeService {
                     },
                     memoryOnly: memoryWriteOnly,
                     devices: deps.devices,
-                    runner: deviceCallRunner()
+                    runner: deviceCallRunner(),
+                    escapePath: escapePath
                 ))
             }
             if let memoryDirectory {

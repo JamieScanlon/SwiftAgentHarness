@@ -274,3 +274,45 @@ struct DisplayTargetRegistryNamespaceTests {
         #expect(await registry.manifests.map(\.id) == ["browser", "vm"])
     }
 }
+
+@Suite("Computer use lease initiators")
+struct ComputerUseInitiatorTests {
+    @Test("An initiator is its trust and owner verdict, and names from before still read")
+    func coding() throws {
+        func decoded(_ json: String) throws -> ComputerUseInitiator { try JSONDecoder().decode(ComputerUseInitiator.self, from: Data(json.utf8)) }
+        #expect(try decoded(#""operator""#) == .operator)
+        #expect(try decoded(#""non-owner""#) == .nonOwner)
+        #expect(try decoded(#""trigger""#) == .trigger)
+        #expect(throws: DecodingError.self) { try decoded(#""owner""#) }
+        for initiator in [ComputerUseInitiator.operator, .nonOwner, .trigger, .init(trust: .knownParty, ownerVerdict: nil)] {
+            #expect(try decoded(String(decoding: JSONEncoder().encode(initiator), as: UTF8.self)) == initiator)
+        }
+    }
+
+    @Test("A display host still gets the name an older build knows", arguments: [
+        (ComputerUseInitiator.operator, "operator"), (.nonOwner, "non-owner"), (.trigger, "trigger"),
+        (.init(trust: .knownParty, ownerVerdict: false), "non-owner"), (.init(trust: .knownParty, ownerVerdict: nil), "trigger"),
+    ])
+    func wire(initiator: ComputerUseInitiator, name: String) throws {
+        let request = LeaseRequest(target: "t", agentID: "a", grants: [], budgets: ComputerUseBudgets(steps: 1, maxDuration: .seconds(1)), initiator: initiator, userPresent: true)
+        let data = try DisplayHostCodec.encode(.request(id: 1, body: .lease(request: DisplayHostLeaseRequest(request))))
+        #expect(String(decoding: data, as: UTF8.self).contains("\"initiator\":\"\(name)\""))
+    }
+
+    @Test("Only the owner's verdict opens the host's own display; trust alone doesn't", arguments: [
+        ComputerUseInitiator.nonOwner, .trigger, .init(trust: .userDirect, ownerVerdict: nil), .init(trust: .knownParty, ownerVerdict: false),
+    ])
+    func ownerOnly(initiator: ComputerUseInitiator) { #expect(!initiator.isOperator) }
+
+    @Test("What started the run decides the initiator")
+    func origins() {
+        func initiator(_ origin: RunLaneOriginKind, _ owner: Bool?) -> ComputerUseInitiator {
+            ComputerUseRunOrigin(laneOrigin: origin, senderIsOwner: owner).initiator
+        }
+        #expect(initiator(.interactive, true) == .operator)
+        #expect(initiator(.interactive, false) == .nonOwner)
+        #expect(initiator(.trigger(.channel), false) == .nonOwner)
+        #expect(initiator(.trigger(.cron), true) == .trigger)
+        #expect(initiator(.trigger(.device), nil) == .trigger)
+    }
+}

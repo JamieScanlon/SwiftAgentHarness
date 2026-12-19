@@ -110,6 +110,8 @@ public struct ToolPolicyConfiguration: Sendable {
     private let elevatedToolRules: [ToolPolicyRule]
     private let perCallElevatedToolRules: [ToolPolicyRule]
     public let elevatedAllowFrom: ElevatedAllowlist
+    /// Where a command runs that is let out of the sandbox for one call.
+    public let elevatedPath: ElevatedExecPath
     private let subAgentHostingPolicyConfiguration: SubAgentHostingPolicyConfiguration
     public let descriptorValidationMode: DescriptorValidationMode
     /// Approval wait timeout in milliseconds. `nil` disables the timeout so the
@@ -146,6 +148,7 @@ public struct ToolPolicyConfiguration: Sendable {
         elevatedToolNames: Set<String> = [],
         perCallElevatedToolNames: Set<String> = [],
         elevatedAllowFrom: ElevatedAllowlist = .cliDefault,
+        elevatedPath: ElevatedExecPath = .gateway,
         subAgentHostingPolicyConfiguration: SubAgentHostingPolicyConfiguration = .empty,
         descriptorValidationMode: DescriptorValidationMode = .warning,
         approvalTimeoutMilliseconds: Int? = 120_000,
@@ -173,6 +176,7 @@ public struct ToolPolicyConfiguration: Sendable {
         self.elevatedToolRules = ToolPolicyRulesCache.parseList(Array(elevatedToolNames).sorted())
         self.perCallElevatedToolRules = ToolPolicyRulesCache.parseList(Array(perCallElevatedToolNames).sorted())
         self.elevatedAllowFrom = elevatedAllowFrom
+        self.elevatedPath = elevatedPath
         self.subAgentHostingPolicyConfiguration = subAgentHostingPolicyConfiguration
         self.descriptorValidationMode = descriptorValidationMode
         self.approvalTimeoutMilliseconds = approvalTimeoutMilliseconds.map { max(1_000, $0) }
@@ -228,6 +232,7 @@ public struct ToolPolicyConfiguration: Sendable {
             elevatedToolNames: elevatedToolNames,
             perCallElevatedToolNames: perCallElevatedToolNames,
             elevatedAllowFrom: elevatedAllowFrom,
+            elevatedPath: elevatedPath,
             subAgentHostingPolicyConfiguration: subAgentHostingPolicyConfiguration,
             descriptorValidationMode: descriptorValidationMode,
             approvalTimeoutMilliseconds: approvalTimeoutMilliseconds,
@@ -253,6 +258,7 @@ public struct ToolPolicyConfiguration: Sendable {
         elevatedToolNames: Set<String>,
         perCallElevatedToolNames: Set<String>,
         elevatedAllowFrom: ElevatedAllowlist,
+        elevatedPath: ElevatedExecPath,
         subAgentHostingPolicyConfiguration: SubAgentHostingPolicyConfiguration,
         descriptorValidationMode: DescriptorValidationMode,
         approvalTimeoutMilliseconds: Int?,
@@ -301,6 +307,7 @@ public struct ToolPolicyConfiguration: Sendable {
             elevatedSlice,
             perCallElevatedSlice,
             elevatedAllowFromSlice,
+            "elevatedPath:\(elevatedPath.rawValue)",
             hostingSlice,
             descriptorValidation,
             approvalTimeoutSlice,
@@ -657,6 +664,7 @@ public struct ToolPolicyConfiguration: Sendable {
             elevatedToolNames: parsedElevated.tools,
             perCallElevatedToolNames: parsedElevated.perCall,
             elevatedAllowFrom: parsedElevated.allowFrom,
+            elevatedPath: parsedElevated.path,
             subAgentHostingPolicyConfiguration: subAgentHostingPolicyConfiguration,
             descriptorValidationMode: descriptorValidationMode,
             approvalTimeoutMilliseconds: approvalTimeoutMilliseconds,
@@ -679,6 +687,7 @@ public struct ToolPolicyConfiguration: Sendable {
         let tools: Set<String>
         let perCall: Set<String>
         let allowFrom: ElevatedAllowlist
+        var path = ElevatedExecPath.gateway
     }
 
     static func parseElevatedBlock(_ value: Any?) -> ParsedElevatedPolicy {
@@ -709,7 +718,8 @@ public struct ToolPolicyConfiguration: Sendable {
         return ParsedElevatedPolicy(
             tools: tools,
             perCall: perCall,
-            allowFrom: ElevatedAllowlist(allowFrom: allowFrom)
+            allowFrom: ElevatedAllowlist(allowFrom: allowFrom),
+            path: (block["path"] as? String).flatMap(ElevatedExecPath.init) ?? .gateway
         )
     }
 

@@ -209,6 +209,8 @@ public enum TriggersRuntimeWiring {
         public var schedulerIdentity: String = "sah-trigger-scheduler"
         /// Operator-owned spend ceilings. No agent-facing parameter reaches this.
         public var budgets: TriggerBudgetConfiguration = TriggerBudgetConfiguration()
+        /// Where events from the owner's devices arrive. Without it they are answered as unavailable.
+        public var devices: DeviceConnections? = nil
         /// Settled USD for a finished trigger-host conversation, from the host's authoritative
         /// per-run usage rollups. Without it the ledger never accrues and ceilings never bind — the
         /// harness says so loudly at boot rather than presenting an unmetered ceiling as enforcement.
@@ -531,6 +533,10 @@ public enum TriggersRuntimeWiring {
             logger: logger,
             enabled: configuration.fileEventQueueEnabled
         )
+        if let devices = configuration.devices {
+            let events = DeviceEventIngressAdapter(dispatch: dispatch, logger: logger)
+            devices.onEvent.install { event, identity in await events.ingest(event, from: identity) }
+        }
         let replay = TriggerReplayService(dispatch: dispatch, eventsDirectory: resolvedEventsDirectory)
         let outputRouter = TriggerSymmetricOutputRouter(
             channelRegistry: channelRegistry,

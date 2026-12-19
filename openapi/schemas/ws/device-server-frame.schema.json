@@ -89,7 +89,8 @@
               "type": "string",
               "enum": [
                 "tool",
-                "workspace"
+                "workspace",
+                "command"
               ]
             },
             "name": {
@@ -234,6 +235,33 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "What became of an event. `unavailable`: nothing takes events now, so send it again later. Any other answer is final.",
+      "type": "object",
+      "required": [
+        "kind",
+        "eventId",
+        "outcome"
+      ],
+      "properties": {
+        "kind": {
+          "const": "event_outcome"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "accepted",
+            "duplicate",
+            "refused",
+            "unavailable"
+          ]
         }
       },
       "additionalProperties": false

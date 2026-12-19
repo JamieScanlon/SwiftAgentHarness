@@ -8,6 +8,8 @@ public struct DeviceInvoke: Codable, Sendable, Equatable {
         case tool
         /// A file or shell tool in one of the device's workspaces.
         case workspace
+        /// A shell command outside any sandbox.
+        case command
     }
 
     /// Names this call for as long as either side remembers it, across reconnects and restarts.

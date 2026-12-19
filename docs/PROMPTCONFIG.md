@@ -1,7 +1,7 @@
 # PromptConfig.json Reference
 
 **Date Created:** 2026-07-15
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-18
 **Classification:** Permanent
 
 `PromptConfig.json` is the host-supplied configuration document for SwiftAgentHarness. **The entire file is optional**, and so is every key in it: the library ships a compiled-in locked-down baseline (`HarnessConfigurationSet.lockedDownBaseline`), and any key you omit falls back to the default listed below. Unknown top-level keys are not an error — they are collected and logged as a warning at parse time.
@@ -151,6 +151,7 @@ Tool-system policy. **Omitting `toolPolicy` entirely means no restriction** (all
 | `elevated` | [String] **or** object | `[]` | Shorthand array = statically elevated tools. Object form below. |
 | `elevated.tools` | [String] | `[]` | Statically elevated tools. |
 | `elevated.perCall` | [String] | `[]` | Elevated per-call (not statically gated; each call is judged). |
+| `elevated.path` | String | `"gateway"` | Where an approved per-call elevated command runs: `gateway`, or `device:<id>` for an enrolled device that offers to run commands. |
 | `elevated.allowFrom` | object | `{ "cli": ["*"] }` | Map of surface → allowed requester IDs for elevation. An empty map falls back to the CLI default at evaluation time. |
 | `elevatedExecutionPolicy` | String | `"privilegedDispatch"` | Only recognized value today. |
 | `descriptorValidationMode` | String | `"warning"` | `"warning"` or `"strict"` tool-descriptor validation. |

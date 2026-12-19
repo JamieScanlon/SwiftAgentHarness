@@ -4,6 +4,8 @@ public enum SandboxWorkspaceModel: String, Sendable, Codable, Equatable {
     case hostCanonical = "host-canonical"
     case remoteCanonical = "remote-canonical"
     case mirror
+    /// The files live on one of the user's enrolled devices, which can be offline.
+    case deviceCanonical = "device-canonical"
 }
 
 public struct SandboxBackendManifest: Sendable, Equatable, Codable {

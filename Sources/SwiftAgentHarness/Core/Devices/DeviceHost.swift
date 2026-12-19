@@ -23,6 +23,8 @@ public actor DeviceHost {
     private var running: [String: Running] = [:]
     private var outbox: AsyncStream<String>.Continuation?
     private var hasReported = false
+    /// Events the Gateway hasn't answered yet, oldest first.
+    private var events: [DeviceEvent] = []
     /// Why the Gateway last refused the offer.
     public private(set) var refusal: String?
 
@@ -53,6 +55,7 @@ public actor DeviceHost {
             }
         }
         post(.host(capabilities))
+        for event in events { post(.event(event)) }
         for await text in frames {
             if let frame = DeviceServerFrame.decode(text) { await receive(frame) }
         }
@@ -66,6 +69,16 @@ public actor DeviceHost {
         post(.host(capabilities))
     }
 
+    /// Tells the agent about something that happened here. Kept, for as long as this process runs, until the Gateway has
+    /// answered.
+    public func report(_ event: DeviceEvent) {
+        if events.count >= Self.maxOpenEvents { events.removeFirst() }
+        events.append(event)
+        post(.event(event))
+    }
+
+    private static let maxOpenEvents = 256
+
     private func post(_ frame: DeviceClientFrame) { outbox?.yield(frame.json) }
 
     private func receive(_ frame: DeviceServerFrame) async {
@@ -76,6 +89,8 @@ public actor DeviceHost {
         case .invoke(let call): await take(call)
         case .cancel(let id): await forget(id)
         case .settled(let ids): for id in ids { await forget(id) }
+        // An unanswered event is sent again with the next connection.
+        case .eventOutcome(let id, let outcome): if outcome != .unavailable { events.removeAll { $0.eventId == id } }
         }
     }
 

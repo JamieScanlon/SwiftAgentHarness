@@ -10,6 +10,8 @@ public struct ExecApprovalRequest: Sendable, Equatable {
     public let allowsDurableBypass: Bool
     /// Portable presentation a surface renders natively (and core degrades to text).
     public let presentation: ApprovalPresentation
+    /// The device the command runs on; `nil` for this machine.
+    public let deviceID: String?
 
     public init(
         id: String,
@@ -17,8 +19,10 @@ public struct ExecApprovalRequest: Sendable, Equatable {
         title: String,
         description: String,
         allowsDurableBypass: Bool = true,
-        presentation: ApprovalPresentation? = nil
+        presentation: ApprovalPresentation? = nil,
+        deviceID: String? = nil
     ) {
+        self.deviceID = deviceID
         self.id = id
         self.command = command
         self.title = title

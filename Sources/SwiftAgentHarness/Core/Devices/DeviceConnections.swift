@@ -39,6 +39,8 @@ public actor DeviceConnections {
     private var publishedRegistries: [String: DevicesRegistryPayload] = [:]
     private var attended: [String: AttentionPayload] = [:]
     private var decay: [String: Task<Void, Never>] = [:]
+    /// Takes what happens on devices. Absent where the host runs no triggers.
+    nonisolated let onEvent = LateBound<@Sendable (DeviceEvent, DeviceSessionIdentity) async -> DeviceEventOutcome>()
     /// Told of each new connection once it is up.
     nonisolated let onJoin = LateBound<@Sendable (DeviceSessionIdentity) async -> Void>()
 
@@ -111,7 +113,19 @@ public actor DeviceConnections {
             await calls.received(callId, from: connection.identity.deviceId)
         case .result(let callId, let result):
             await calls.finished(callId, result, from: connection.identity.deviceId)
+        case .event(let event):
+            // Not awaited: the work an event starts may call this very device, whose answers come in here.
+            Task { await self.take(event, from: connection) }
         }
+    }
+
+    private func take(_ event: DeviceEvent, from connection: Connection) async {
+        let outcome: DeviceEventOutcome = if connection.identity.grants.surfaceOnly || !event.isWellFormed {
+            .refused
+        } else {
+            await onEvent.value?(event, connection.identity) ?? .unavailable
+        }
+        try? await connection.transport.send(DeviceServerFrame.eventOutcome(eventId: event.eventId, outcome).json)
     }
 
     private func host(_ capabilities: DeviceCapabilities, for id: ConnectionID, _ connection: Connection) async {

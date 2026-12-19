@@ -141,6 +141,8 @@ public struct ExecRuntimeService: Sendable {
         switch manifest.workspaceModel {
         case .hostCanonical, .mirror:
             return LocalHostFsBridge(context: bridgeContext, memoryWriteOnly: context.memoryWriteOnly)
+        case .deviceCanonical:
+            throw SandboxBackendError.commandFailed("this workspace is on a device; its files are reached over the device's session")
         case .remoteCanonical:
             let handle = try await backendHandle(context: context)
             if let bridge = handle.createFsBridge(params: SandboxFsBridgeParams(context: bridgeContext, memoryWriteOnly: context.memoryWriteOnly)) {
@@ -214,7 +216,7 @@ public struct ExecRuntimeService: Sendable {
         return result
     }
 
-    private func requestExecApproval(
+    func requestExecApproval(
         command: String,
         context: ExecRuntimeContext,
         approvalContextLines: [String] = []
@@ -238,7 +240,8 @@ public struct ExecRuntimeService: Sendable {
             title: title,
             description: command,
             allowsDurableBypass: !context.elevated.isActive,
-            presentation: presentation
+            presentation: presentation,
+            deviceID: context.elevated.isActive ? context.elevated.escapePath.deviceID : nil
         )
         switch await approvalDelivery.requestApproval(request, headless: context.headless) {
         case .approved: return

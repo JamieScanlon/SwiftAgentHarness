@@ -8,16 +8,20 @@ import SwiftAgentKit
 public struct DeviceCapabilities: Codable, Sendable, Equatable {
     public var tools: [DeviceToolOffering]
     public var workspaces: [DeviceWorkspaceOffering]
+    /// The device runs shell commands outside any sandbox, when the owner chose it for that and approves each one.
+    public var runsCommands: Bool
 
-    public init(tools: [DeviceToolOffering] = [], workspaces: [DeviceWorkspaceOffering] = []) {
+    public init(tools: [DeviceToolOffering] = [], workspaces: [DeviceWorkspaceOffering] = [], runsCommands: Bool = false) {
         self.tools = tools
         self.workspaces = workspaces
+        self.runsCommands = runsCommands
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         tools = try c.decodeIfPresent([DeviceToolOffering].self, forKey: .tools) ?? []
         workspaces = try c.decodeIfPresent([DeviceWorkspaceOffering].self, forKey: .workspaces) ?? []
+        runsCommands = try c.decodeIfPresent(Bool.self, forKey: .runsCommands) ?? false
     }
 
     static let maxTools = 256

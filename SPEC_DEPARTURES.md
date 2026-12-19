@@ -706,7 +706,10 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 
 14. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
     one of them or inside one. The device checks again on every call.
-15. **No elevated commands in a device's workspace.** Commands there run in the device's own sandbox and can't leave it.
+15. **Elevated commands go to one chosen machine.** `toolPolicy.elevated.path` is `gateway` (the default) or
+    `device:<id>`, for all sandbox backends together; the spec allows a choice per backend. The device must offer to run
+    commands. A command the sandbox denied isn't sent to another machine by itself: the model has to ask for that. In a
+    device's workspace there is no elevation unless a path to a device is set.
 16. **A risk class is worked out when the tool doesn't give one.** A read-only tool is `read`, file edits are `write`, an
     elevated call is `elevated`, and everything else is `execute`.
 17. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
@@ -715,6 +718,11 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
     given for. Rules given before devices existed hold for the Gateway.
 19. **Slash commands can't carry a verification,** so a device that has to verify the person first is refused there and
     has to answer from its card.
+20. **Trust of device events.** An event from an enrolled device is `known-party`, or `unknown-party` when the device says
+    the text comes from a stranger. Like a scheduled trigger's text, it isn't the owner's own words, so it never counts as
+    `user-direct`. Devices that may only show things can't send events.
+21. **Display hosts still get the old initiator names.** A lease's initiator is `{trust, ownerVerdict}` here, and travels
+    to a display host as `operator`, `non-owner` or `trigger`, because hosts already in use know only those.
 
 ### Gaps
 
