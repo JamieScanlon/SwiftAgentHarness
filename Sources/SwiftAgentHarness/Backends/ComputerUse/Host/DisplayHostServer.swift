@@ -34,6 +34,7 @@ public struct DisplayHostServerConfiguration: Sendable {
 public actor DisplayHostServer {
     public nonisolated let name: String
     public nonisolated let configuration: DisplayHostServerConfiguration
+    public nonisolated let manifest: DisplayTargetManifest
     private let target: any DisplayTarget
     private var connections: [UUID: ConnectionState] = [:]
     private var leases: [UUID: HeldLease] = [:]
@@ -77,6 +78,7 @@ public actor DisplayHostServer {
 
     public init(target: any DisplayTarget, name: String = ProcessInfo.processInfo.processName, configuration: DisplayHostServerConfiguration = DisplayHostServerConfiguration()) {
         self.target = target
+        manifest = target.manifest
         self.name = name
         self.configuration = configuration
     }

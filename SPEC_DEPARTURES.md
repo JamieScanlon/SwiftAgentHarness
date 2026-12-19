@@ -723,6 +723,10 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
     `user-direct`. Devices that may only show things can't send events.
 21. **Display hosts still get the old initiator names.** A lease's initiator is `{trust, ownerVerdict}` here, and travels
     to a display host as `operator`, `non-owner` or `trigger`, because hosts already in use know only those.
+22. **Displays use channels, not calls.** The spec sends display actions to a device as `invoke` requests. Swift opens a
+    channel on the same connection and speaks the display-host protocol over it, as with any other display host. Display
+    actions therefore aren't in the device's call journal. A lease survives a short drop; a batch that was running when
+    the connection dropped fails, without saying how far it got, and isn't sent again.
 
 ### Gaps
 

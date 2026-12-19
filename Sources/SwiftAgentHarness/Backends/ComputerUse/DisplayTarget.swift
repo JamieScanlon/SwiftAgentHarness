@@ -290,6 +290,9 @@ public protocol DisplayTarget: Sendable {
     /// The target's screen is locked, so only the user can let a session in. Asked before the grant dialog, which
     /// can then offer to unlock it. Targets with no lock screen answer `false`.
     func isLocked() async -> Bool
+
+    /// Why the target can't be reached at all now, such as its device being offline. Asked before anything else.
+    func unavailableReason() async -> String?
 }
 
 public extension DisplayTarget {
@@ -303,6 +306,7 @@ public extension DisplayTarget {
     func downloads(_ lease: Lease) async -> [DisplayDownload] { [] }
     func events(_ lease: Lease) async -> AsyncStream<DisplayTargetEvent> { AsyncStream { $0.finish() } }
     func isLocked() async -> Bool { false }
+    func unavailableReason() async -> String? { nil }
 
     func liveView(_ lease: Lease) async throws -> DisplayLiveView? {
         try await liveView(lease, role: .user)

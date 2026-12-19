@@ -10,11 +10,19 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
     public var workspaces: [DeviceWorkspaceOffering]
     /// The device runs shell commands outside any sandbox, when the owner chose it for that and approves each one.
     public var runsCommands: Bool
+    /// The device's screens, as targets for computer use. ``DeviceHost`` fills this in from the displays it serves.
+    public var displays: [DisplayTargetManifest]
 
-    public init(tools: [DeviceToolOffering] = [], workspaces: [DeviceWorkspaceOffering] = [], runsCommands: Bool = false) {
+    public init(
+        tools: [DeviceToolOffering] = [],
+        workspaces: [DeviceWorkspaceOffering] = [],
+        runsCommands: Bool = false,
+        displays: [DisplayTargetManifest] = []
+    ) {
         self.tools = tools
         self.workspaces = workspaces
         self.runsCommands = runsCommands
+        self.displays = displays
     }
 
     public init(from decoder: any Decoder) throws {
@@ -22,6 +30,7 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
         tools = try c.decodeIfPresent([DeviceToolOffering].self, forKey: .tools) ?? []
         workspaces = try c.decodeIfPresent([DeviceWorkspaceOffering].self, forKey: .workspaces) ?? []
         runsCommands = try c.decodeIfPresent(Bool.self, forKey: .runsCommands) ?? false
+        displays = try c.decodeIfPresent([DisplayTargetManifest].self, forKey: .displays) ?? []
     }
 
     static let maxTools = 256
@@ -43,6 +52,8 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
         for workspace in workspaces where !workspace.root.hasPrefix("/") {
             return "The workspace root \(workspace.root) isn't an absolute path"
         }
+        if displays.contains(where: { $0.id.isEmpty }) { return "A display has no id" }
+        if Set(displays.map(\.id)).count != displays.count { return "Two displays have the same id" }
         return nil
     }
 }

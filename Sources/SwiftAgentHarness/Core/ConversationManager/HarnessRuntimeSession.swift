@@ -912,6 +912,13 @@ public actor HarnessRuntimeSession {
     ) {
         let installation = runtimeDependencies.computerUse
         installation.install(configuration, publish: publish)
+        configuration.registry.deviceDisplays.install(DeviceDisplays(
+            devices: runtimeDependencies.devices, connections: deviceConnections, liveView: configuration.deviceLiveView
+        ))
+        let domain = runtimeDependencies.persistenceDomain
+        installation.principal.install {
+            await domain.modelConversation(id: $0).map { InputSubmitter.ownerPrincipal(accountID: $0.ownerAccountID) }
+        }
         installation.replays.setDiscovery(ComputerUseReplayDiscovery.discovery(
             persistence: runtimeDependencies.persistenceDomain,
             installation: installation

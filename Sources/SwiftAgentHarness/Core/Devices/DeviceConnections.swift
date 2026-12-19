@@ -12,6 +12,13 @@ public actor DeviceConnections {
         var surface: DeviceSurfaceState?
         /// When the person last did something there, as far as anyone knows.
         var lastActiveAt: Date?
+        /// Displays it serves, while it is the connection that takes the device's calls.
+        var displays: Set<String> = []
+    }
+
+    private struct OpenChannel {
+        var channel: DeviceChannel
+        var connection: ConnectionID
     }
 
     private struct Subscriber {
@@ -34,6 +41,7 @@ public actor DeviceConnections {
     private let logger: Logger?
 
     private var connections: [ConnectionID: Connection] = [:]
+    private var channels: [String: OpenChannel] = [:]
     private var subscribers: [UUID: Subscriber] = [:]
     private var sequences: [TopicKey: Int] = [:]
     private var publishedRegistries: [String: DevicesRegistryPayload] = [:]
@@ -97,6 +105,7 @@ public actor DeviceConnections {
     }
 
     func receive(_ frame: DeviceClientFrame, from id: ConnectionID) async {
+        let connectionID = id
         guard let connection = connections[id] else { return }
         switch frame {
         case .state(let state):
@@ -113,6 +122,10 @@ public actor DeviceConnections {
             await calls.received(callId, from: connection.identity.deviceId)
         case .result(let callId, let result):
             await calls.finished(callId, result, from: connection.identity.deviceId)
+        case .channelData(let id, let data):
+            if channels[id]?.connection == connectionID { channels[id]?.channel.receive(data) }
+        case .channelClose(let id):
+            if channels[id]?.connection == connectionID { channels.removeValue(forKey: id)?.channel.end() }
         case .event(let event):
             // Not awaited: the work an event starts may call this very device, whose answers come in here.
             Task { await self.take(event, from: connection) }
@@ -138,12 +151,18 @@ public actor DeviceConnections {
         }
         // The connection may have ended meanwhile, and its end must not come before its start.
         guard connections[id] != nil else { return }
+        // The device's latest offer wins, for its displays as for its calls.
+        for other in connections.keys where other != id && connections[other]?.identity.deviceId == connection.identity.deviceId {
+            connections[other]?.displays = []
+        }
+        connections[id]?.displays = Set(capabilities.displays.map(\.id))
         await calls.hostJoined(connection.identity.deviceId, connection: id, transport: connection.transport)
         if connections[id] == nil { await calls.hostLeft(connection.identity.deviceId, connection: id) }
     }
 
     func disconnect(_ id: ConnectionID) async {
         guard let connection = connections.removeValue(forKey: id) else { return }
+        endChannels { $0 == id }
         await calls.hostLeft(connection.identity.deviceId, connection: id)
         await devices.recordSeen(connection.identity.deviceId)
         await refresh(principal: connection.identity.principal)
@@ -165,6 +184,7 @@ public actor DeviceConnections {
             }
         }
         // All of them first: nothing one of these sends while another closes may still count.
+        endChannels { cut[$0] != nil }
         let transports = cut.keys.compactMap { connections.removeValue(forKey: $0)?.transport }
         for transport in transports { await Self.close(transport, reason: .revoked) }
         switch revocation {
@@ -183,6 +203,49 @@ public actor DeviceConnections {
     private static func close(_ transport: DeviceTransport, reason: DeviceCloseReason) async {
         try? await transport.send(DeviceServerFrame.closing(reason).json)
         await transport.close(reason)
+    }
+
+    // MARK: - Displays
+
+    /// Whether a connected app of the device serves the display.
+    func hosts(display: String, deviceID: String) -> Bool { connection(serving: display, deviceID: deviceID) != nil }
+
+    func lastSeen(_ deviceID: String) async -> Date? { (try? await devices.device(deviceID))?.lastSeenAt }
+
+    private func connection(serving display: String, deviceID: String) -> (key: ConnectionID, value: Connection)? {
+        connections.first { $0.value.identity.deviceId == deviceID && $0.value.displays.contains(display) }
+    }
+
+    /// Opens a connection to a device's display over the device's session.
+    func openDisplay(_ display: String, deviceID: String) async throws -> any DisplayHostConnection {
+        guard let (id, connection) = connection(serving: display, deviceID: deviceID) else { throw DisplayHostError.connectionClosed }
+        let channelID = UUID().uuidString.lowercased()
+        let transport = connection.transport
+        let channel = DeviceChannel(id: channelID) { [weak self] outgoing in
+            switch outgoing {
+            case .data(let data): try await transport.send(DeviceServerFrame.channelData(channelId: channelID, data).json)
+            case .close:
+                await self?.forgetChannel(channelID)
+                try await transport.send(DeviceServerFrame.channelClose(channelId: channelID).json)
+            }
+        }
+        channels[channelID] = OpenChannel(channel: channel, connection: id)
+        do {
+            try await transport.send(DeviceServerFrame.channelOpen(channelId: channelID, display: display).json)
+        } catch {
+            channels.removeValue(forKey: channelID)?.channel.end()
+            throw error
+        }
+        return channel
+    }
+
+    private func forgetChannel(_ id: String) { channels[id] = nil }
+
+    private func endChannels(where matches: (ConnectionID) -> Bool) {
+        for (id, open) in channels where matches(open.connection) {
+            channels[id] = nil
+            open.channel.end()
+        }
     }
 
     // MARK: - Presence and attention
@@ -221,6 +284,10 @@ public actor DeviceConnections {
     private func refresh(principal: String) async {
         for device in (try? await devices.devices(principal: principal)) ?? [] where !device.grants.mayHost {
             await calls.hostRemoved(device.deviceId)
+            for (id, connection) in connections where connection.identity.deviceId == device.deviceId && !connection.displays.isEmpty {
+                connections[id]?.displays = []
+                endChannels { $0 == id }
+            }
         }
         let payload = await registry(principal: principal)
         if publishedRegistries[principal] != payload {

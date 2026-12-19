@@ -58,6 +58,9 @@ public struct ComputerUseConfiguration: Sendable {
     /// Refuses computer-use models whose vendor stores the conversation (`dataRetention: "vendor-stored"`), for
     /// hosts whose users or operators require that screenshots not be retained by the vendor.
     public var requiresZeroRetention: Bool
+    /// Serves the live view of enrolled devices' displays from here. `nil` leaves it to the device, whose own address
+    /// may not be reachable from where the owner watches.
+    public var deviceLiveView: DisplayLiveViewServer?
 
     /// With an approver that doesn't say where it was answered, which is taken as on the target.
     public init(
@@ -160,6 +163,8 @@ final class ComputerUseInstallation: Sendable {
     let replays = ComputerUseReplayIndex()
     let blobs = ComputerUseBlobLedger()
     let nativeFailures = ComputerUseNativeFailures()
+    /// Whose conversation it is, so the status can list their devices' displays too.
+    let principal = LateBound<@Sendable (UUID) async -> String?>()
 
     init() {}
 

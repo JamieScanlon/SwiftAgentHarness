@@ -23,18 +23,26 @@ public actor DeviceHost {
     private var running: [String: Running] = [:]
     private var outbox: AsyncStream<String>.Continuation?
     private var hasReported = false
+    /// Counts connections, to tell the current one from those it replaced.
+    private var serving = 0
     /// Events the Gateway hasn't answered yet, oldest first.
     private var events: [DeviceEvent] = []
+    private let displays: [DisplayTargetID: DisplayHostServer]
+    private var channels: [String: DeviceChannel] = [:]
     /// Why the Gateway last refused the offer.
     public private(set) var refusal: String?
 
+    /// - Parameter displays: Screens this device offers for computer use, each with an id of its own. They are added to
+    ///   what the device offers.
     public init(
         capabilities: DeviceCapabilities,
         journal: any DeviceCallJournaling,
+        displays: [DisplayHostServer] = [],
         logger: Logger? = nil,
         handler: @escaping Handler
     ) {
-        self.capabilities = capabilities
+        self.displays = Dictionary(displays.map { ($0.manifest.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.capabilities = Self.adding(displays, to: capabilities)
         self.journal = journal
         self.logger = logger
         self.handler = handler
@@ -46,6 +54,8 @@ public actor DeviceHost {
         let (queue, sink) = AsyncStream.makeStream(of: String.self)
         outbox?.finish()
         outbox = sink
+        serving += 1
+        let served = serving
         hasReported = false
         refusal = nil
         // One sender, so frames leave in the order they were decided on.
@@ -54,6 +64,7 @@ public actor DeviceHost {
                 do { try await send(text) } catch { return }
             }
         }
+        endChannels()
         post(.host(capabilities))
         for event in events { post(.event(event)) }
         for await text in frames {
@@ -61,12 +72,20 @@ public actor DeviceHost {
         }
         sink.finish()
         sender.cancel()
+        // A newer connection may have taken over, and its channels are its own.
+        if served == serving { endChannels() }
+    }
+
+    private static func adding(_ displays: [DisplayHostServer], to capabilities: DeviceCapabilities) -> DeviceCapabilities {
+        var capabilities = capabilities
+        if !displays.isEmpty { capabilities.displays = displays.map(\.manifest) }
+        return capabilities
     }
 
     /// Replaces what the device offers, now and on later connections.
     public func offer(_ capabilities: DeviceCapabilities) {
-        self.capabilities = capabilities
-        post(.host(capabilities))
+        self.capabilities = Self.adding(Array(displays.values), to: capabilities)
+        post(.host(self.capabilities))
     }
 
     /// Tells the agent about something that happened here. Kept, for as long as this process runs, until the Gateway has
@@ -75,6 +94,29 @@ public actor DeviceHost {
         if events.count >= Self.maxOpenEvents { events.removeFirst() }
         events.append(event)
         post(.event(event))
+    }
+
+    // MARK: - Displays
+
+    private func open(_ id: String, display: String) {
+        guard let server = displays[display], channels[id] == nil, let outbox else { return post(.channelClose(channelId: id)) }
+        let channel = DeviceChannel(id: id) { outgoing in
+            let frame: DeviceClientFrame = switch outgoing {
+            case .data(let data): .channelData(channelId: id, data)
+            case .close: .channelClose(channelId: id)
+            }
+            if case .terminated = outbox.yield(frame.json) { throw DisplayHostError.connectionClosed }
+        }
+        channels[id] = channel
+        Task {
+            await server.serve(channel)
+            self.channels[id] = nil
+        }
+    }
+
+    private func endChannels() {
+        for channel in channels.values { channel.end() }
+        channels = [:]
     }
 
     private static let maxOpenEvents = 256
@@ -89,6 +131,9 @@ public actor DeviceHost {
         case .invoke(let call): await take(call)
         case .cancel(let id): await forget(id)
         case .settled(let ids): for id in ids { await forget(id) }
+        case .channelOpen(let id, let display): open(id, display: display)
+        case .channelData(let id, let data): channels[id]?.receive(data)
+        case .channelClose(let id): channels.removeValue(forKey: id)?.end()
         // An unanswered event is sent again with the next connection.
         case .eventOutcome(let id, let outcome): if outcome != .unavailable { events.removeAll { $0.eventId == id } }
         }

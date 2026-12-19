@@ -443,6 +443,20 @@ public actor DeviceService {
         }
     }
 
+    /// The displays of an owner's devices, whether or not the devices are connected, in a stable order.
+    func hostedDisplays(principal: String) async -> [DeviceHostedDisplay] {
+        do { try await load() } catch { return [] }
+        return capabilitiesByID.values.sorted { $0.toolNamespace < $1.toolNamespace }.flatMap { record -> [DeviceHostedDisplay] in
+            guard let device = devicesByID[record.deviceId], device.principal == principal, !device.isRevoked, device.grants.mayHost
+            else { return [] }
+            return record.capabilities.displays.sorted { $0.id < $1.id }.map {
+                DeviceHostedDisplay(
+                    targetID: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.id), device: device, offering: $0
+                )
+            }
+        }
+    }
+
     // MARK: - Private
 
     private func load() async throws {

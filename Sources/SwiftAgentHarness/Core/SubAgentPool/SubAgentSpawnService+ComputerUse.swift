@@ -97,6 +97,7 @@ extension SubAgentSpawnService {
                     userPresent: origin.userPresent
                 ),
                 purpose: task.goal,
+                principal: InputSubmitter.ownerPrincipal(accountID: parentConversation.ownerAccountID),
                 answer: configuration.answerGrants
             )
         } catch {

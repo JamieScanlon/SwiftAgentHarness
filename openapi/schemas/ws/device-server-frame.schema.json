@@ -265,6 +265,68 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "description": "Connect to one of the device's displays. The channel carries display-host messages both ways until either side closes it or the connection ends.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "display"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_open"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "display": {
+          "type": "string",
+          "description": "The display's id in the device's offer."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "A message on an open channel.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "data"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_data"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "description": "One display-host message."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The channel is over.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "channel_close"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   ]
 }

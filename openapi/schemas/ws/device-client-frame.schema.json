@@ -184,6 +184,46 @@
         }
       },
       "additionalProperties": false
+    },
+    {
+      "description": "A message on a channel the Gateway opened.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId",
+        "data"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_channel_data"
+        },
+        "channelId": {
+          "type": "string"
+        },
+        "data": {
+          "type": "string",
+          "contentEncoding": "base64",
+          "description": "One display-host message."
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The channel is over, or the display it asked for isn't served here.",
+      "type": "object",
+      "required": [
+        "kind",
+        "channelId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_channel_close"
+        },
+        "channelId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     }
   ],
   "$defs": {
@@ -293,6 +333,84 @@
         "runsCommands": {
           "type": "boolean",
           "description": "The device runs shell commands outside any sandbox, when the owner chose it for that and approves each one."
+        },
+        "displays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/display"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "display": {
+      "description": "A screen of the device, as a target for computer use.",
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "platform",
+        "isolation",
+        "perception",
+        "delivery",
+        "humanPresence"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The device's own name for the display."
+        },
+        "label": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "display-target"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "isolation": {
+          "type": "string"
+        },
+        "perception": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delivery": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "semanticActions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "multiDisplay": {
+          "type": "boolean"
+        },
+        "observerAccess": {
+          "type": "string"
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "humanPresence": {
+          "type": "string"
+        },
+        "scripting": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

@@ -1199,7 +1199,9 @@ public actor OrchestratorRuntimeService {
                 providers.append(CredentialFillToolProvider(session: session, service: deps.secrets, runContext: secretRunContextProvider()))
             } else {
                 providers.append(ComputerUseDelegateToolProvider(
-                    targets: await computerUse.registry.manifests,
+                    targets: await computerUse.registry.targets(
+                        principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
+                    ).map(\.manifest),
                     defaults: computerUse.defaults
                 ))
             }

@@ -52,7 +52,9 @@
             "type": "object",
             "required": [
               "tools",
-              "workspaces"
+              "workspaces",
+              "displays",
+              "runsCommands"
             ],
             "properties": {
               "tools": {
@@ -66,10 +68,19 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "displays": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "runsCommands": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false,
-            "description": "Names of the tools and roots of the workspaces it offers. Absent when it offers nothing."
+            "description": "Names of the tools, roots of the workspaces and labels of the displays it offers, and whether it runs commands. Absent when it offers nothing."
           }
         },
         "additionalProperties": false

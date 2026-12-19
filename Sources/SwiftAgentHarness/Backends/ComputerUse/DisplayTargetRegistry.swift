@@ -89,6 +89,9 @@ public enum DisplayTargetRegistrationError: Error, Sendable, Equatable {
 /// The display targets available to a harness, and the policy that applies before any target is leased.
 public actor DisplayTargetRegistry {
     private var targets: [DisplayTargetID: any DisplayTarget] = [:]
+    /// The displays of enrolled devices, which belong to the devices' owners rather than to everyone.
+    nonisolated let deviceDisplays = LateBound<DeviceDisplays>()
+    private var deviceTargets: [DisplayTargetID: DeviceDisplayTarget] = [:]
     public nonisolated let reviewer: ComputerUseGrantReviewer
     public nonisolated let unattendedMaxDuration: Duration
     private let sandboxBackendIDs: @Sendable () -> Set<String>
@@ -130,8 +133,33 @@ public actor DisplayTargetRegistry {
         targets[id]
     }
 
+    /// The registered targets. Those of enrolled devices aren't among them.
     public var manifests: [DisplayTargetManifest] {
         targets.values.map(\.manifest).sorted { $0.id < $1.id }
+    }
+
+    /// The registered targets and the displays of one owner's devices.
+    func targets(principal: String?) async -> [any DisplayTarget] {
+        await ownedTargets(principal: principal).map { $0 as any DisplayTarget }
+            .filter { targets[$0.manifest.id] == nil }
+            .reduce(into: Array(targets.values)) { $0.append($1) }
+            .sorted { $0.manifest.id < $1.manifest.id }
+    }
+
+    private func target(for id: DisplayTargetID, principal: String?) async -> (any DisplayTarget)? {
+        if let target = targets[id] { return target }
+        return await ownedTargets(principal: principal).first { $0.manifest.id == id }
+    }
+
+    /// Kept between calls, because a target knows who holds it.
+    private func ownedTargets(principal: String?) async -> [DeviceDisplayTarget] {
+        guard let principal, let displays = deviceDisplays.value else { return [] }
+        return await displays.hosted(principal: principal).map { display in
+            if let known = deviceTargets[display.targetID], known.manifest == DeviceDisplayTarget.manifest(of: display) { return known }
+            let target = displays.target(display)
+            deviceTargets[display.targetID] = target
+            return target
+        }
     }
 
     /// Leases with an approver that doesn't say where it was answered, which is taken as on the target.
@@ -148,7 +176,17 @@ public actor DisplayTargetRegistry {
         purpose: String? = nil,
         answer: ComputerUseGrantAnswerer
     ) async throws(ComputerUseLeaseDenial) -> ComputerUseLeaseGrant {
-        guard let target = targets[request.target] else { throw .unknownTarget(request.target) }
+        try await lease(request, purpose: purpose, principal: nil, answer: answer)
+    }
+
+    /// - Parameter principal: Whose devices' displays may be leased too.
+    func lease(
+        _ request: LeaseRequest,
+        purpose: String?,
+        principal: String?,
+        answer: ComputerUseGrantAnswerer
+    ) async throws(ComputerUseLeaseDenial) -> ComputerUseLeaseGrant {
+        guard let target = await target(for: request.target, principal: principal) else { throw .unknownTarget(request.target) }
         let manifest = target.manifest
         if manifest.isolation == .host || manifest.humanPresence == .shared, !(request.initiator.isOperator && request.userPresent) {
             throw .hostTargetRequiresPresentOperator
@@ -156,6 +194,7 @@ public actor DisplayTargetRegistry {
         if request.delivery == .foregroundAllowed, !manifest.delivery.contains(.foreground) {
             throw .foregroundUnsupported
         }
+        if let reason = await target.unavailableReason() { throw .targetUnavailable(reason) }
         let missing = await target.permissions().missing(manifest.requires)
         if !missing.isEmpty { throw .permissionsMissing(missing) }
 

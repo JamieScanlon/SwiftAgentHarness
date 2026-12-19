@@ -44,11 +44,16 @@ public struct DevicesRegistryPayload: Codable, Sendable, Equatable {
     public struct Capabilities: Codable, Sendable, Equatable {
         public var tools: [String]
         public var workspaces: [String]
+        /// Labels of the displays computer use can work on.
+        public var displays: [String]
+        public var runsCommands: Bool
 
         init?(_ capabilities: DeviceCapabilities?) {
             guard let capabilities, capabilities != DeviceCapabilities() else { return nil }
             tools = capabilities.tools.map(\.name)
             workspaces = capabilities.workspaces.map(\.root)
+            displays = capabilities.displays.map(\.label)
+            runsCommands = capabilities.runsCommands
         }
     }
 
@@ -104,6 +109,9 @@ public enum DeviceClientFrame: Sendable {
     case result(callId: String, DeviceCallResult)
     /// Something happened on the device. Sent again on the next connection until ``DeviceServerFrame/eventOutcome(eventId:_:)`` arrives.
     case event(DeviceEvent)
+    /// A message on a channel the Gateway opened with ``DeviceServerFrame/channelOpen(channelId:display:)``.
+    case channelData(channelId: String, Data)
+    case channelClose(channelId: String)
 
     static let kindPrefix = "device_"
 
@@ -128,6 +136,11 @@ public enum DeviceClientFrame: Sendable {
         case "device_event":
             decoder.dateDecodingStrategy = .iso8601
             return (try? decoder.decode(Event.self, from: data)).map { .event($0.event) }
+        case "device_channel_data":
+            guard let channel = try? decoder.decode(Channel.self, from: data), let message = channel.data else { return nil }
+            return .channelData(channelId: channel.channelId, message)
+        case "device_channel_close":
+            return (try? decoder.decode(Channel.self, from: data)).map { .channelClose(channelId: $0.channelId) }
         default:
             return nil
         }
@@ -137,6 +150,12 @@ public enum DeviceClientFrame: Sendable {
         var kind = "device_event"
         var event: DeviceEvent
         enum CodingKeys: CodingKey { case kind, event }
+    }
+
+    private struct Channel: Codable {
+        var kind: String
+        var channelId: String
+        var data: Data?
     }
 
     private struct Host: Codable {
@@ -178,6 +197,8 @@ public enum DeviceClientFrame: Sendable {
         case .result(let callId, let result):
             DeviceFrameCoding.text(Call(kind: "device_result", callId: callId, result: result))
         case .event(let event): DeviceFrameCoding.text(Event(event: event))
+        case .channelData(let id, let data): DeviceFrameCoding.text(Channel(kind: "device_channel_data", channelId: id, data: data))
+        case .channelClose(let id): DeviceFrameCoding.text(Channel(kind: "device_channel_close", channelId: id))
         }
     }
 }
@@ -207,8 +228,16 @@ public enum DeviceServerFrame: Sendable, Equatable {
     /// Every open approval this device should show. It replaces the list sent before; a new connection starts with none.
     case approvals([DeviceApprovalCard])
     case eventOutcome(eventId: String, DeviceEventOutcome)
+    /// Connects to one of the device's displays. The channel carries display-host messages both ways until either side
+    /// closes it or the connection ends.
+    case channelOpen(channelId: String, display: String)
+    case channelData(channelId: String, Data)
+    case channelClose(channelId: String)
 
     private struct Frame: Codable {
+        var channelId: String?
+        var display: String?
+        var data: Data?
         var eventId: String?
         var outcome: DeviceEventOutcome?
         var kind: String
@@ -229,6 +258,9 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case .settled(let ids): Frame(kind: "settled", callIds: ids)
         case .approvals(let cards): Frame(kind: "approvals", approvals: cards)
         case .eventOutcome(let id, let outcome): Frame(eventId: id, outcome: outcome, kind: "event_outcome")
+        case .channelOpen(let id, let display): Frame(channelId: id, display: display, kind: "channel_open")
+        case .channelData(let id, let data): Frame(channelId: id, data: data, kind: "channel_data")
+        case .channelClose(let id): Frame(channelId: id, kind: "channel_close")
         }
         return DeviceFrameCoding.text(frame)
     }
@@ -249,6 +281,13 @@ public enum DeviceServerFrame: Sendable, Equatable {
         case "event_outcome":
             guard let id = frame.eventId, let outcome = frame.outcome else { return nil }
             return .eventOutcome(eventId: id, outcome)
+        case "channel_open":
+            guard let id = frame.channelId, let display = frame.display else { return nil }
+            return .channelOpen(channelId: id, display: display)
+        case "channel_data":
+            guard let id = frame.channelId, let data = frame.data else { return nil }
+            return .channelData(channelId: id, data)
+        case "channel_close": return frame.channelId.map(DeviceServerFrame.channelClose)
         default: return nil
         }
     }
