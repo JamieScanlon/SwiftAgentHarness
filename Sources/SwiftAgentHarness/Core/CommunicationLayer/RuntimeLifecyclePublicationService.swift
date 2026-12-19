@@ -38,6 +38,7 @@ actor RuntimeLifecyclePublicationService {
     func publishRuntimeLifecycleWithFanout(_ payload: RuntimeLifecycleEventPayload) async {
         var payload = payload
         if payload.deviceId == nil { payload.deviceId = await hostDeviceID(of: payload) }
+        payload = await deps.secretScrubber(conversationID: payload.conversationID).scrub(encoded: payload)
         if payload.name == .toolApprovalRequired || payload.name == .toolApprovalResolved {
             deps.logger?.debug(
                 "[approval-trace] server fanout runtimeLifecycle name=\(payload.name.rawValue) conversationID=\(payload.conversationID.uuidString) runID=\(payload.runID?.uuidString ?? "nil") tool=\(payload.toolName ?? "nil") publisherConfigured=\(conversationTopicPublisher != nil)"

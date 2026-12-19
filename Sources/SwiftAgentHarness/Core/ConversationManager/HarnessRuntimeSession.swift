@@ -707,7 +707,7 @@ public actor HarnessRuntimeSession {
         contextEngine: any ContextEngine,
         runtimeExecutorFactory: @escaping AgentRuntimeExecutorFactory
     ) {
-        self.logger = logger
+        self.logger = logger?.redactingSecrets()
         self.llmFactory = llmFactory
         self.registryEntryProvider = registryEntryProvider
         self.rankedRegistryEntriesProvider = rankedRegistryEntriesProvider
@@ -836,7 +836,6 @@ public actor HarnessRuntimeSession {
     public func setConversationTopicPublisher(_ publisher: (any ConversationTopicPublishing)?) async {
         conversationTopicPublisher = publisher
         await conversationStartupService.setConversationTopicPublisher(publisher)
-        await runtimeLifecyclePublicationService.setConversationTopicPublisher(publisher)
     }
 
     public func setTraceTopicPublisher(_ publisher: (any TraceTopicPublishing)?) async {

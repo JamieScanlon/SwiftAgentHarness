@@ -1067,6 +1067,7 @@ public actor OrchestratorRuntimeService {
                 return .cliDefault
             }
             let escapePath = await deviceEscapePath(workspace: workspace, ownerAccountID: activeConversation?.ownerAccountID)
+            let scrubber = SecretScrubber(registry: deps.secrets.redactor, ownerAccountID: activeConversation?.ownerAccountID)
             let files = WorkspaceFilesystemToolProvider(
                 workspaceRoot: filesRoot,
                 execRuntime: execRuntime,
@@ -1096,6 +1097,7 @@ public actor OrchestratorRuntimeService {
                 },
                 validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
                 logger: logger,
+                memoryScrubber: scrubber,
                 escapePath: escapePath,
                 sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
                 sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
@@ -1128,11 +1130,12 @@ public actor OrchestratorRuntimeService {
                 ))
             }
             if let memoryDirectory {
+                let recallStore = DreamRecallStore(memoryDirectory: memoryDirectory, scrubber: scrubber)
                 if let memoryService, let conversationID,
                    let searchDependencies = await memoryService.memorySearchToolDependencies(conversationID: conversationID) {
-                    providers.append(MemorySearchToolProvider(memoryDirectory: memoryDirectory, dependencies: searchDependencies))
+                    providers.append(MemorySearchToolProvider(memoryDirectory: memoryDirectory, dependencies: searchDependencies, recallStore: recallStore))
                 } else {
-                    providers.append(MemorySearchToolProvider(memoryDirectory: memoryDirectory, search: HybridMemorySearch()))
+                    providers.append(MemorySearchToolProvider(memoryDirectory: memoryDirectory, search: HybridMemorySearch(), recallStore: recallStore))
                 }
             }
             let workshopConfig = deps.configurationSet.skillWorkshop

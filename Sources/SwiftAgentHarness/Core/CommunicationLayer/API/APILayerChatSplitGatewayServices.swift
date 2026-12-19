@@ -356,6 +356,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         await backend.apiRegistryOwnerAccountID()
     }
 
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber {
+        await backend.apiSecretScrubber(ownerAccountID: ownerAccountID)
+    }
+
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
         await backend.apiLatestTranscriptSequence(conversationID: conversationID)
     }

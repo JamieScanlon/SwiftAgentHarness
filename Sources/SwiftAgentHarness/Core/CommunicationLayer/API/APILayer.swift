@@ -193,6 +193,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiGetConversationServerMetadata(conversationID: UUID) async -> ConversationServerMetadata?
     /// When non-nil, ``conversations/registry`` payloads exclude other tenants (see ``ConversationsRegistrySnapshotBuilder``).
     func apiRegistryOwnerAccountID() async -> UUID?
+    /// Takes an owner's secrets out of what subscribers are sent.
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber
 
     /// Store transcript head for `conversation/{id}/events` snapshot metadata (nil when unavailable).
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int?
@@ -552,6 +554,8 @@ extension APILayerConversationManaging {
 
     func apiRegistryOwnerAccountID() async -> UUID? { nil }
 
+    func apiSecretScrubber(ownerAccountID _: UUID?) async -> SecretScrubber { .patternsOnly }
+
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
         _ = conversationID
         return nil
@@ -836,7 +840,7 @@ public actor APILayer {
         serverTraceSubscribePolicy: ServerTraceSubscribePolicy = .open
     ) {
         self.port = port
-        self.logger = logger
+        self.logger = logger.redactingSecrets()
         self.serverTraceSubscribePolicy = serverTraceSubscribePolicy
     }
     

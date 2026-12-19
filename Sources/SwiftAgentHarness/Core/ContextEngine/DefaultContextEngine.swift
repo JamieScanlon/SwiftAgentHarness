@@ -630,7 +630,7 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
         let providerNotes = novelMiddleForProvider.isEmpty
             ? ""
             : await memoryService?.collectProviderPreCompressNotes(
-                messages: novelMiddleForProvider.map(\.content)
+                messages: novelMiddleForProvider.map(\.content), ownerAccountID: request.conversation.ownerAccountID
             ) ?? ""
         let inputForTransform = inputWithManualOverride.withCompactionProviderPreCompressNotes(
             providerNotes.isEmpty ? nil : providerNotes

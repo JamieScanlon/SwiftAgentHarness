@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Logging
 import SwiftAgentKit
 
@@ -27,6 +28,7 @@ struct ConversationRuntimeDependencies {
     /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
     /// installs a durable store.
     let secrets = SecretsService(store: InMemorySecretStore())
+    private let conversationOwners = ConversationOwnerCache()
     /// The owner's enrolled devices and their sign-ins.
     let devices: DeviceService
     /// The devices connected now.
@@ -117,6 +119,7 @@ struct ConversationRuntimeDependencies {
         restartRecovery: RestartRecoveryEnvironment = RestartRecoveryEnvironment(),
         logger: Logger?
     ) {
+        let logger = logger?.redactingSecrets()
         self.persistenceDomain = persistenceDomain
         self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         let devices = DeviceService(store: persistenceDomain, logger: logger)
@@ -127,7 +130,9 @@ struct ConversationRuntimeDependencies {
         let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
         self.deviceWorkspaces = deviceWorkspaces
         persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
-        (contextEngine as? DefaultContextEngine)?.memoryService?.deviceWorkspaces.install(deviceWorkspaces)
+        let memoryService = (contextEngine as? DefaultContextEngine)?.memoryService
+        memoryService?.deviceWorkspaces.install(deviceWorkspaces)
+        memoryService?.redactor.install(secrets.redactor)
         let deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
         self.deviceConnections = deviceConnections
         let deviceApprovals = DeviceApprovals(devices: devices, connections: deviceConnections)
@@ -148,7 +153,7 @@ struct ConversationRuntimeDependencies {
         self.agentHarness = agentHarness
         self.thinkingPolicyConfiguration = thinkingPolicyConfiguration
         self.conversationTransformConfiguration = conversationTransformConfiguration
-        self.conversationTransformer = conversationTransformer
+        self.conversationTransformer = SecretScrubbingTransformer(base: conversationTransformer, redactor: secrets.redactor)
         self.registryEntryProvider = registryEntryProvider
         self.rankedRegistryEntriesProvider = rankedRegistryEntriesProvider
         self.delegateCostTracker = delegateCostTracker
@@ -174,6 +179,19 @@ extension ConversationRuntimeDependencies {
         return standard
     }
 
+    /// Takes the secrets of a conversation's owner out of text that leaves it.
+    func secretScrubber(conversationID: UUID) async -> SecretScrubber {
+        let owner: SecretOwnerScope
+        if let known = conversationOwners[conversationID] {
+            owner = known
+        } else {
+            let conversation = await persistenceDomain.modelConversation(id: conversationID)
+            owner = SecretOwnerScope(accountID: conversation?.ownerAccountID)
+            if conversation != nil { conversationOwners[conversationID] = owner }
+        }
+        return SecretScrubber(registry: secrets.redactor, owner: owner)
+    }
+
     /// Resolves the auth profiles' secret references into their snapshot. Unresolved ones are logged by name and
     /// their profiles aren't offered, so the failure is visible now instead of mid-turn.
     func activateAuthSecretReferences() async {
@@ -184,6 +202,23 @@ extension ConversationRuntimeDependencies {
         await snapshot.activate(refs) { ref in try await secrets.resolveReference(ref, owner: .local) }
         for (ref, reason) in snapshot.unresolvedReferences.sorted(by: { $0.key.id < $1.key.id }) {
             logger?.warning("auth_profile_secret_unresolved", metadata: ["secret": .string(ref.id), "reason": .string(reason)])
+        }
+    }
+}
+
+/// Whose each conversation is. That never changes, and looking it up for every event would queue behind the
+/// conversation store.
+private final class ConversationOwnerCache: Sendable {
+    private let owners = Mutex<[UUID: SecretOwnerScope]>([:])
+    private static let capacity = 4_096
+
+    subscript(conversationID: UUID) -> SecretOwnerScope? {
+        get { owners.withLock { $0[conversationID] } }
+        set {
+            owners.withLock { owners in
+                if owners.count >= Self.capacity { owners.removeAll() }
+                owners[conversationID] = newValue
+            }
         }
     }
 }

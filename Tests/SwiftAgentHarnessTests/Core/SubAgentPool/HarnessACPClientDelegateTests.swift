@@ -185,6 +185,23 @@ struct HarnessACPClientDelegateTests {
         #expect(written == content)
     }
 
+    @Test("writeTextFile masks credentials in memory files and leaves workspace files alone")
+    func writeTextFileMasksMemoryCredentials() async throws {
+        let fixture = try makeWriteFixture()
+        defer { cleanupWriteFixture(fixture.workspace) }
+        let delegate = makeWriteDelegate(workspace: fixture.workspace, memory: fixture.memory, trustGatesExecution: false)
+        let content = "Deploy token: ghp_" + String(repeating: "a1B2", count: 9)
+        let note = fixture.memory.appendingPathComponent("deploy.md")
+        let file = fixture.workspace.appendingPathComponent("deploy.env")
+        for target in [note, file] {
+            _ = try await delegate.writeTextFile(ACPWriteTextFileRequest(sessionId: "s1", path: target.path, content: content))
+        }
+        let kept = try String(contentsOf: note, encoding: .utf8)
+        #expect(kept.hasPrefix("Deploy token: "))
+        #expect(!kept.contains("ghp_"))
+        #expect(try String(contentsOf: file, encoding: .utf8) == content)
+    }
+
     @Test("writeTextFile rejects injection content targeted at memory directory")
     func writeTextFileRejectsMemoryInjection() async throws {
         let fixture = try makeWriteFixture()

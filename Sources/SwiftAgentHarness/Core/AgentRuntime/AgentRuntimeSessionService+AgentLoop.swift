@@ -765,7 +765,10 @@ extension AgentRuntimeSessionService {
             prepareCodeMode: { [self] conversation, runID, isResuming in
                 await self.prepareCodeMode(conversation: conversation, runID: runID, isResuming: isResuming)
             },
-            steering: InputAdmissionSteeringPort(runtime: self)
+            steering: InputAdmissionSteeringPort(runtime: self),
+            secretScrubber: { [deps] conversation in
+                SecretScrubber(registry: deps.secrets.redactor, ownerAccountID: conversation.ownerAccountID)
+            }
         )
     }
 

@@ -15,11 +15,14 @@ protocol ConversationCatalogServicing: Sendable {
     func readTranscriptEntries(conversationID: UUID, request: SessionTranscriptReadRequest) async throws -> [SessionTranscriptEntry]
     func conversationEventsBackfill(conversationID: UUID, since: Int?) async throws -> ConversationEventsBackfillResponse
     func registryOwnerAccountID() async -> UUID?
+    func secretScrubber(ownerAccountID: UUID?) -> SecretScrubber
     /// A blob the conversation's attachments or messages reference; `nil` for any other blob, even one that exists.
     func conversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
 }
 
 extension ConversationCatalogServicing {
+    func secretScrubber(ownerAccountID _: UUID?) -> SecretScrubber { .patternsOnly }
+
     func conversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? { nil }
 }
 

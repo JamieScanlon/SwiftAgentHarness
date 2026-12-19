@@ -111,7 +111,8 @@ enum WebSocketTopicSubscriptionRouter {
                 let snapshot: @Sendable (UUID) async -> String = { cid in
                     let rows = await snapshotMessages(conversationSession: conversationSession, conversationID: cid)
                     let seq = await conversationSession.apiLatestTranscriptSequence(conversationID: cid)
-                    return ConversationTopicWireEncoding.messagesRefreshJSONUTF8(from: rows, latestTranscriptSequence: seq)
+                    let json = ConversationTopicWireEncoding.messagesRefreshJSONUTF8(from: rows, latestTranscriptSequence: seq)
+                    return await secretScrubber(conversationSession: conversationSession, conversationID: cid).scrubJSONText(json)
                 }
                 do {
                     let replayRequest: ConversationEventsReplayRequest
@@ -638,6 +639,14 @@ enum WebSocketTopicSubscriptionRouter {
         return []
     }
 
+    private static func secretScrubber(
+        conversationSession: APILayerConversationManaging,
+        conversationID: UUID
+    ) async -> SecretScrubber {
+        let owner = await conversationSession.apiGetConversation(id: conversationID)?.ownerAccountID
+        return await conversationSession.apiSecretScrubber(ownerAccountID: owner)
+    }
+
     private static func conversationEventsTranscriptReplay(
         conversationID: UUID,
         replay: ConversationEventsReplayRequest,
@@ -666,7 +675,9 @@ enum WebSocketTopicSubscriptionRouter {
             latestTotal: latest,
             latestMessage: heads.latestMessage,
             latestCheckpoint: heads.latestCheckpoint,
-            persistedReplayLines: lines,
+            persistedReplayLines: lines.map(
+                await secretScrubber(conversationSession: session, conversationID: conversationID).scrubJSONText
+            ),
             forceLagging: lagging
         )
     }

@@ -82,6 +82,8 @@ struct AgentLoopPorts: Sendable {
     let prepareCodeMode: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?, _ isResuming: Bool) async -> CodeModeRunStart)?
     /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
     let steering: (any RuntimeSteeringPort)?
+    /// Takes the owner's secrets out of what a reply streams.
+    let secretScrubber: @Sendable (_ conversation: ModelConversation) -> SecretScrubber
 
     init(
         model: any RuntimeModelPort,
@@ -98,8 +100,10 @@ struct AgentLoopPorts: Sendable {
         skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
         deviceNote: (@Sendable (_ conversation: ModelConversation) async -> String?)? = nil,
         prepareCodeMode: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?, _ isResuming: Bool) async -> CodeModeRunStart)? = nil,
-        steering: (any RuntimeSteeringPort)? = nil
+        steering: (any RuntimeSteeringPort)? = nil,
+        secretScrubber: @escaping @Sendable (_ conversation: ModelConversation) -> SecretScrubber = { _ in .patternsOnly }
     ) {
+        self.secretScrubber = secretScrubber
         self.steering = steering
         self.model = model
         self.context = context

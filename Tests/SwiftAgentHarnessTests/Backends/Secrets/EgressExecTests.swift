@@ -84,7 +84,7 @@ struct EgressExecTests {
                 configuration: .init(traffic: settings.traffic),
                 connector: connector,
                 resolve: { grant, entry in try store.resolve(grant.snapshot, name: entry.name, capability: .egressProxy) },
-                register: { value, name, owner in await service.redactor.register(value, name: name, owner: owner) }
+                register: { value, name, owner in service.redactor.register(value, name: name, owner: owner) }
             )
         })
         let context = SecretRunContext(conversationID: UUID(), runID: UUID(), owner: owner, headless: false, isSubAgent: false)

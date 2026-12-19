@@ -56,6 +56,7 @@ struct AgentMemoryStore: Sendable {
 
     /// Caller must already hold `MemoryFileLock.withLock` for this memory directory.
     func writeTopicAssumingLocked(filename: String, content: String) throws {
+        let content = SecretScrubber.patternsOnly.scrub(content)
         try MemoryContentScanner.validateWrite(content).get()
         try ensureLayout()
         let path = try WorkspacePathPolicy.resolveMemoryRelativePath(
@@ -74,7 +75,7 @@ struct AgentMemoryStore: Sendable {
 
     /// Caller must already hold `MemoryFileLock.withLock` for this memory directory.
     func writeIndexAssumingLocked(content: String) throws -> String? {
-        let prepared = try Self.validatedTruncatedIndexContent(content, indexCapProfile: indexCapProfile)
+        let prepared = try Self.validatedTruncatedIndexContent(SecretScrubber.patternsOnly.scrub(content), indexCapProfile: indexCapProfile)
         try ensureLayout()
         try MemoryFileLock.atomicWrite(text: prepared.text, to: indexURL, fileManager: .default)
         return prepared.capFired
@@ -124,7 +125,7 @@ struct AgentMemoryStore: Sendable {
         calendar: Calendar = Calendar(identifier: .gregorian),
         now: Date = Date()
     ) throws {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = SecretScrubber.patternsOnly.scrub(text).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         try MemoryContentScanner.validateWrite(trimmed).get()
         try ensureLayout()

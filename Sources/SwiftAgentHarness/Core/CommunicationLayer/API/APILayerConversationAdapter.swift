@@ -136,6 +136,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         await catalog.registryOwnerAccountID()
     }
 
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber {
+        catalog.secretScrubber(ownerAccountID: ownerAccountID)
+    }
+
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
         await catalog.latestTranscriptSequence(conversationID: conversationID)
     }

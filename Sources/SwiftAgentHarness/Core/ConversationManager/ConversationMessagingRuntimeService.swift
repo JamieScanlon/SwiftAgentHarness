@@ -493,11 +493,11 @@ actor ConversationMessagingRuntimeService {
                     order: 1000
                 ) { _, result in
                     let registry = self.deps.secrets.redactor
-                    if await registry.isEmpty, !SecretResultRedaction.mayCarryPlaceholder(result) { return result }
+                    if registry.isEmpty, !SecretResultRedaction.mayCarryPlaceholder(result) { return result }
                     let conversationID = await self.runtimeScopedConversationID()
                     let owner = await conversationID.asyncFlatMap { await self.deps.persistenceDomain.modelConversation(id: $0) }
                         .map { SecretOwnerScope(accountID: $0.ownerAccountID) } ?? .local
-                    return await SecretResultRedaction.scrub(result, owner: owner, registry: registry)
+                    return SecretResultRedaction.scrub(result, owner: owner, registry: registry)
                 },
             ]
         )

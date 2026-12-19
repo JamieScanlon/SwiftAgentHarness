@@ -63,7 +63,7 @@ enum ConversationStateSnapshotBuilder {
             orchestration: orchestration
         )
 
-        return ConversationStatePayload(
+        let payload = ConversationStatePayload(
             conversationID: conversationID,
             exists: true,
             sessionSelected: sessionSelected,
@@ -95,6 +95,7 @@ enum ConversationStateSnapshotBuilder {
             parks: runControl.parks.isEmpty ? nil : runControl.parks,
             workspace: row.workspace
         )
+        return await conversation.apiSecretScrubber(ownerAccountID: row.ownerAccountID).scrub(encoded: payload)
     }
 
     /// Derives ``ConversationContextBudget`` with projection-policy precedence for

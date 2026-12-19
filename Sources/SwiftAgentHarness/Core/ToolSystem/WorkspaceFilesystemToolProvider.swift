@@ -30,6 +30,8 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     private let validatePreCompactionFlushWrite: (@Sendable (String, String?, String) async throws -> Void)?
     /// Approves writes inside a memory directory (`path`, prior content, new content); throws to decline.
     private let validateMemoryWrite: (@Sendable (String, String?, String) async throws -> Void)?
+    /// Takes credentials out of what is written inside a memory directory.
+    private let memoryScrubber: SecretScrubber
     private let logger: Logger?
     private let bashRunnerFactory: @Sendable (ExecRuntimeContext) -> any BashShellRunning
     private let grepForceInProcess: Bool
@@ -100,6 +102,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         validatePreCompactionFlushWrite: (@Sendable (String, String?, String) async throws -> Void)? = nil,
         validateMemoryWrite: (@Sendable (String, String?, String) async throws -> Void)? = nil,
         logger: Logger? = nil,
+        memoryScrubber: SecretScrubber = .patternsOnly,
         bashRunnerFactory: (@Sendable (ExecRuntimeContext) -> any BashShellRunning)? = nil,
         escapePath: DeviceEscapePath?,
         grepForceInProcess: Bool = false,
@@ -116,6 +119,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         self.onMemoryWrite = onMemoryWrite
         self.validatePreCompactionFlushWrite = validatePreCompactionFlushWrite
         self.validateMemoryWrite = validateMemoryWrite
+        self.memoryScrubber = memoryScrubber
         self.logger = logger
         self.grepForceInProcess = grepForceInProcess
         self.sessionStoreRoot = sessionStoreRoot
@@ -373,8 +377,9 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         let raw = extractString(from: toolCall.arguments, key: "file_path") ?? ""
         do {
             let bridge = try await execRuntime.fsBridge(context: runtimeContext)
-            let content = extractString(from: toolCall.arguments, key: "content") ?? ""
+            let requested = extractString(from: toolCall.arguments, key: "content") ?? ""
             let path = try resolveToolPath(raw: raw, requireExists: false)
+            let content = isMemoryPath(path) ? memoryScrubber.scrub(requested) : requested
             try MemoryContentScanner.validateWriteIfSensitiveTarget(
                 path: path,
                 memoryDirectory: memoryDirectoryURL(),
@@ -395,7 +400,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
                 content: Data(content.utf8)
             )
             await notifyMemoryWrite(path)
-            return ok(toolCall, "Wrote \(path)")
+            return ok(toolCall, "Wrote \(path)" + (content == requested ? "" : Self.maskedInMemoryNote))
         } catch {
             return err(toolCall, pathErrorMessage(error, raw: raw))
         }
@@ -414,7 +419,8 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             guard content.contains(oldString) else {
                 return err(toolCall, "old_string not found")
             }
-            content = content.replacingOccurrences(of: oldString, with: newString)
+            let requested = content.replacingOccurrences(of: oldString, with: newString)
+            content = isMemoryPath(path) ? memoryScrubber.scrub(requested) : requested
             try MemoryContentScanner.validateWriteIfSensitiveTarget(
                 path: path,
                 memoryDirectory: memoryDirectoryURL(),
@@ -435,10 +441,19 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
                 content: Data(content.utf8)
             )
             await notifyMemoryWrite(path)
-            return ok(toolCall, "Edited \(path)")
+            return ok(toolCall, "Edited \(path)" + (content == requested ? "" : Self.maskedInMemoryNote))
         } catch {
             return err(toolCall, pathErrorMessage(error, raw: raw))
         }
+    }
+
+    private static let maskedInMemoryNote = ". Credentials in it were masked: memory files never hold them."
+
+    private func isMemoryPath(_ path: String) -> Bool {
+        guard let memoryDirectory = memoryDirectoryURL() else { return false }
+        return AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
+            path, projectMemoryDirectory: memoryDirectory, userMemoryDirectory: userMemoryDirectoryURL()
+        )
     }
 
     /// Memory-directory writes share `.memory.lock` with dreaming sweeps.
@@ -448,12 +463,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         absolutePath: String,
         content: Data
     ) async throws {
-        if let memoryDirectory = memoryDirectoryURL(),
-           AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
-               absolutePath,
-               projectMemoryDirectory: memoryDirectory,
-               userMemoryDirectory: userMemoryDirectoryURL()
-           ) {
+        if let memoryDirectory = memoryDirectoryURL(), isMemoryPath(absolutePath) {
             let lockDirectory: URL
             if let userMemoryDirectory = userMemoryDirectoryURL(),
                AgentMemoryPathResolver.isPathInsideMemoryDirectory(absolutePath, memoryDirectory: userMemoryDirectory) {

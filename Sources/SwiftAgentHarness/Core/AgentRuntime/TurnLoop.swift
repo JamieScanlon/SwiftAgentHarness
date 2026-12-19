@@ -250,6 +250,7 @@ struct TurnLoop {
                 context: messages + conv.messages
             )
             var linkSanitizer = linkPolicy.map { UntrustedLinkSanitizer(trustedHosts: $0.trustedHosts) }
+            var secretScrubber = SecretDeltaScrubber(ports.secretScrubber(conv))
             // A pin is bookkeeping in the history, whichever path assembled the request.
             messages.removeAll(where: PromptSeriesPinMessage.isPin)
             // Final provider-agnostic guard: never dispatch an unrenderable array (orphaned leading
@@ -323,6 +324,7 @@ struct TurnLoop {
                     if await publishStreamDelta(
                         event,
                         linkSanitizer: &linkSanitizer,
+                        secretScrubber: &secretScrubber,
                         conversationID: conversationID,
                         runID: runID
                     ) {
@@ -333,8 +335,10 @@ struct TurnLoop {
                     }
                     acc.consume(event)
                 }
-                if let tail = linkSanitizer?.flush(), !tail.isEmpty {
-                    await publishDelta(.text(tail), conversationID, runID)
+                var rest: [ChatStreamingPartial] = []
+                if let tail = linkSanitizer?.flush(), !tail.isEmpty { rest = secretScrubber.feed(.text(tail)) }
+                for partial in rest + secretScrubber.flush() {
+                    await publishDelta(partial, conversationID, runID)
                 }
                 if !sawStreamComplete {
                     let userStopRequested = await ports.conversation.stopRequested(conversationID: conversationID)
@@ -1004,63 +1008,42 @@ struct TurnLoop {
         return policy
     }
 
+    /// Publishes what `event` adds to the reply. `false` when nothing went out, because there was nothing or it waits
+    /// in a sanitizer.
     private func publishStreamDelta(
         _ event: ModelStreamEvent,
         linkSanitizer: inout UntrustedLinkSanitizer?,
+        secretScrubber: inout SecretDeltaScrubber,
         conversationID: UUID,
         runID: UUID?
     ) async -> Bool {
-        var published = false
-        switch event {
-        case .stream(let chunk):
-            if !chunk.content.isEmpty {
-                let text = linkSanitizer?.feed(chunk.content) ?? chunk.content
-                if !text.isEmpty {
-                    await publishDelta(.text(text), conversationID, runID)
-                    published = true
-                }
-            }
-            if let fragment = chunk.streamingFragment {
-                switch fragment {
-                case .text(let raw):
-                    let text = linkSanitizer?.feed(raw) ?? raw
-                    if !text.isEmpty {
-                        await publishDelta(.text(text), conversationID, runID)
-                        published = true
-                    }
-                case .reasoning(let text):
-                    await publishDelta(.reasoning(text, blockIndex: nil), conversationID, runID)
-                    published = true
-                case .toolCall(let id, let name, let args):
-                    await publishDelta(
-                        .toolCall(toolName: name, toolCallId: id, argumentsFragment: args, blockIndex: nil),
-                        conversationID,
-                        runID
-                    )
-                    published = true
-                case .toolCallStarted(let id, let name, let contentIndex):
-                    await publishDelta(
-                        .toolCallStarted(toolName: name, toolCallId: id, contentIndex: contentIndex),
-                        conversationID,
-                        runID
-                    )
-                    published = true
-                case .toolCallCompleted(let id, let name, let arguments):
-                    await publishDelta(
-                        .toolCallCompleted(
-                            toolName: name,
-                            toolCallId: id,
-                            arguments: arguments,
-                            blockIndex: nil
-                        ),
-                        conversationID,
-                        runID
-                    )
-                    published = true
-                }
-            }
-        case .complete:
+        guard case .stream(let chunk) = event else { return false }
+        var partials: [ChatStreamingPartial] = []
+        func add(text raw: String) {
+            let text = linkSanitizer?.feed(raw) ?? raw
+            if !text.isEmpty { partials.append(.text(text)) }
+        }
+        if !chunk.content.isEmpty { add(text: chunk.content) }
+        switch chunk.streamingFragment {
+        case .text(let raw):
+            add(text: raw)
+        case .reasoning(let text):
+            partials.append(.reasoning(text, blockIndex: nil))
+        case .toolCall(let id, let name, let args):
+            partials.append(.toolCall(toolName: name, toolCallId: id, argumentsFragment: args, blockIndex: nil))
+        case .toolCallStarted(let id, let name, let contentIndex):
+            partials.append(.toolCallStarted(toolName: name, toolCallId: id, contentIndex: contentIndex))
+        case .toolCallCompleted(let id, let name, let arguments):
+            partials.append(.toolCallCompleted(toolName: name, toolCallId: id, arguments: arguments, blockIndex: nil))
+        case nil:
             break
+        }
+        var published = false
+        for partial in partials {
+            for scrubbed in secretScrubber.feed(partial) {
+                await publishDelta(scrubbed, conversationID, runID)
+                published = true
+            }
         }
         return published
     }

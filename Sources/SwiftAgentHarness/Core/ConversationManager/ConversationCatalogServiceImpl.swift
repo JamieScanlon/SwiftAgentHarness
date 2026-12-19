@@ -154,8 +154,12 @@ struct ConversationCatalogServiceImpl: ConversationCatalogServicing {
             since: since,
             latestSeq: latest,
             lagging: hydrated.lagging,
-            events: hydrated.lines
+            events: hydrated.lines.map(await deps.secretScrubber(conversationID: conversationID).scrubJSONText)
         )
+    }
+
+    func secretScrubber(ownerAccountID: UUID?) -> SecretScrubber {
+        SecretScrubber(registry: deps.secrets.redactor, ownerAccountID: ownerAccountID)
     }
 
     func registryOwnerAccountID() async -> UUID? {

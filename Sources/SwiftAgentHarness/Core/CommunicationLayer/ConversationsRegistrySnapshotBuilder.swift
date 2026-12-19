@@ -9,9 +9,11 @@ enum ConversationsRegistrySnapshotBuilder {
             guard let scope else { return true }
             return row.ownerAccountID == scope
         }
-        let changes: [ConversationRegistryChange] = filtered.compactMap { row in
-            guard let conversationID = UUID(uuidString: row.id) else { return nil }
-            return ConversationRegistryChange(kind: .added, conversationID: conversationID, metadata: row)
+        var changes: [ConversationRegistryChange] = []
+        for row in filtered {
+            guard let conversationID = UUID(uuidString: row.id) else { continue }
+            let scrubber = await conversation.apiSecretScrubber(ownerAccountID: row.ownerAccountID)
+            changes.append(ConversationRegistryChange(kind: .added, conversationID: conversationID, metadata: scrubber.scrub(encoded: row)))
         }
         return ConversationsRegistryPayload(accountID: accountID, changes: changes, updatedAt: Date())
     }
@@ -24,12 +26,15 @@ enum ConversationsRegistrySnapshotBuilder {
     ) async -> ConversationsRegistryPayload {
         let scope = await conversation.apiRegistryOwnerAccountID()
         let rows = await conversation.apiListConversationMetadata(visibility: .catalogVisible)
-        let metadata = rows.first { $0.id == conversationID.uuidString }
+        var metadata = rows.first { $0.id == conversationID.uuidString }
         if metadata == nil, kind == .added {
             return ConversationsRegistryPayload(accountID: accountID, changes: [], updatedAt: Date())
         }
         if let scope, let meta = metadata, meta.ownerAccountID != scope {
             return ConversationsRegistryPayload(accountID: accountID, changes: [], updatedAt: Date())
+        }
+        if let row = metadata {
+            metadata = await conversation.apiSecretScrubber(ownerAccountID: row.ownerAccountID).scrub(encoded: row)
         }
         return ConversationsRegistryPayload(
             accountID: accountID,

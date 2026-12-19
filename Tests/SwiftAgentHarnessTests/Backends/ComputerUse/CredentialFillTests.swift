@@ -182,7 +182,7 @@ struct CredentialFillSessionTests {
         #expect(await target.writes.first?.map(\.mayType) == [true, false], "only the identifier may be typed")
         #expect(await target.writes.first?.map(\.purpose) == [nil, nil])
         #expect(await session.knownSecrets().contains("hunter2-password"))
-        #expect(await service.redactor.scrub("echo hunter2-password", owner: context.owner) == "echo [redacted secret GITHUB_LOGIN]")
+        #expect(service.redactor.scrub("echo hunter2-password", owner: context.owner) == "echo [redacted secret GITHUB_LOGIN]")
     }
 
     @Test("Without include_identifier only the password is written")
@@ -201,7 +201,7 @@ struct CredentialFillSessionTests {
         guard case .refused(let reason) = outcome else { Issue.record("filled an unbound origin"); return }
         #expect(reason.contains("--allow-origin"))
         #expect(await target.fills.isEmpty)
-        #expect(await service.redactor.registeredCount(owner: context.owner) == 0)
+        #expect(service.redactor.registeredCount(owner: context.owner) == 0)
     }
 
     @Test("A target that can't report an origin refuses and points to a handoff")
@@ -275,10 +275,10 @@ struct CredentialFillSessionTests {
         #expect(requests.count == 1)
         #expect(requests.first?.title.contains("VISA") == true && requests.first?.allowsDurableBypass == false)
         #expect(await target.fills.first?.allSatisfy(\.mask) == true)
-        let scrubbed = await service.redactor.scrub("card 4111111111111111 csc", owner: context.owner)
+        let scrubbed = service.redactor.scrub("card 4111111111111111 csc", owner: context.owner)
         #expect(!scrubbed.contains("4111111111111111"))
         #expect(await session.knownSecrets().contains("4111111111111111"))
-        #expect(await service.redactor.scrub("4111 1111 1111 1111, 12/29, 123", owner: context.owner) == "[redacted secret VISA], 12/29, 123")
+        #expect(service.redactor.scrub("4111 1111 1111 1111, 12/29, 123", owner: context.owner) == "[redacted secret VISA], 12/29, 123")
         #expect(await target.writes.first?.map(\.purpose) == ["cc-csc", "cc-exp", "cc-number"])
         #expect(await target.writes.first?.contains(where: \.mayType) == false)
     }
@@ -292,7 +292,7 @@ struct CredentialFillSessionTests {
             Issue.record("filled a denied card"); return
         }
         #expect(await target.fills.isEmpty)
-        #expect(await service.redactor.registeredCount(owner: context.owner) == 0)
+        #expect(service.redactor.registeredCount(owner: context.owner) == 0)
 
         let approving = RecordingComputerUseApprovals(.approved)
         let (headlessTarget, headless, headlessService, headlessContext) = try await CredentialFillFixtures.make(fields: fields, userPresent: false, approvals: approving)

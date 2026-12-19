@@ -5,10 +5,10 @@ import SwiftAgentKit
 /// Scrubs every channel of a tool result (content, structured output, error) against the owner's registered values
 /// and every placeholder, so a value that slipped through a delivery path doesn't reach context.
 enum SecretResultRedaction {
-    static func scrub(_ result: ToolResult, owner: SecretOwnerScope, registry: SecretRedactionRegistry) async -> ToolResult {
-        let content = await registry.scrub(result.content, owner: owner)
-        let error: String? = if let error = result.error { await registry.scrub(error, owner: owner) } else { nil }
-        let structured: JSON? = if let value = ToolResultChannels.structuredOutput(of: result) { await scrub(value, owner: owner, registry: registry) } else { nil }
+    static func scrub(_ result: ToolResult, owner: SecretOwnerScope, registry: SecretRedactionRegistry) -> ToolResult {
+        let content = registry.scrub(result.content, owner: owner)
+        let error: String? = if let error = result.error { registry.scrub(error, owner: owner) } else { nil }
+        let structured: JSON? = if let value = ToolResultChannels.structuredOutput(of: result) { scrub(value, owner: owner, registry: registry) } else { nil }
         guard content != result.content || error != result.error || structured.map({ !equal($0, ToolResultChannels.structuredOutput(of: result)) }) == true else {
             return result
         }
@@ -27,18 +27,14 @@ enum SecretResultRedaction {
         return data.range(of: Data(prefix.utf8)) != nil
     }
 
-    static func scrub(_ value: JSON, owner: SecretOwnerScope, registry: SecretRedactionRegistry) async -> JSON {
+    static func scrub(_ value: JSON, owner: SecretOwnerScope, registry: SecretRedactionRegistry) -> JSON {
         switch value {
         case .string(let text):
-            return .string(await registry.scrub(text, owner: owner))
+            return .string(registry.scrub(text, owner: owner))
         case .array(let items):
-            var out: [JSON] = []
-            for item in items { out.append(await scrub(item, owner: owner, registry: registry)) }
-            return .array(out)
+            return .array(items.map { scrub($0, owner: owner, registry: registry) })
         case .object(let object):
-            var out: [String: JSON] = [:]
-            for (key, item) in object { out[key] = await scrub(item, owner: owner, registry: registry) }
-            return .object(out)
+            return .object(object.mapValues { scrub($0, owner: owner, registry: registry) })
         default:
             return value
         }

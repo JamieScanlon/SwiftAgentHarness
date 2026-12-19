@@ -257,6 +257,8 @@ public struct ContextTransformInput: Sendable {
     var compactionPlannedSegments: ContextCompactionMessageSegments?
     /// A summary computed ahead of time for exactly this slice. It is committed as is, with no summarizer call.
     var compactionHeldSummary: [Message]?
+    /// Takes credentials out of what is summarized, and out of the summary.
+    var secretScrubber = SecretScrubber.patternsOnly
 
     init(
         messages: [Message],
@@ -369,6 +371,8 @@ public struct TurnSummaryTransformInput: Sendable {
     let conversation: ConversationTransformMetadata
     let turnMessageRangeStartIndex: Int
     let turnMessages: [Message]
+    /// Takes credentials out of what is summarized, and out of the summary.
+    var secretScrubber = SecretScrubber.patternsOnly
 }
 
 public struct TurnSummaryTransformOutput: Sendable {
@@ -380,6 +384,24 @@ public struct TurnSummaryTransformOutput: Sendable {
 public protocol ConversationTransforming: Sendable {
     func transformContext(_ input: ContextTransformInput) async throws -> ContextTransformOutput
     func transformTurnSummary(_ input: TurnSummaryTransformInput) async throws -> TurnSummaryTransformOutput
+}
+
+/// Gives every transform the secrets of the conversation's owner.
+struct SecretScrubbingTransformer: ConversationTransforming {
+    let base: any ConversationTransforming
+    let redactor: SecretRedactionRegistry
+
+    func transformContext(_ input: ContextTransformInput) async throws -> ContextTransformOutput {
+        var input = input
+        input.secretScrubber = SecretScrubber(registry: redactor, ownerAccountID: input.conversation.ownerAccountID)
+        return try await base.transformContext(input)
+    }
+
+    func transformTurnSummary(_ input: TurnSummaryTransformInput) async throws -> TurnSummaryTransformOutput {
+        var input = input
+        input.secretScrubber = SecretScrubber(registry: redactor, ownerAccountID: input.conversation.ownerAccountID)
+        return try await base.transformTurnSummary(input)
+    }
 }
 
 public struct NoOpConversationTransformer: ConversationTransforming {

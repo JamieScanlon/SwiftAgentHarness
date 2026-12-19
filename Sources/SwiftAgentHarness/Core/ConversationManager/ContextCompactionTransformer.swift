@@ -338,6 +338,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
         turnSummarizer: (any TurnSummarizing)? = nil,
         scheduling: ContextCompactionLLMScheduling? = nil
     ) {
+        let logger = logger?.redactingSecrets()
         self.config = config
         self.toolResultFormattingConfiguration = toolResultFormattingConfiguration
         self.logger = logger
@@ -420,7 +421,7 @@ public struct ContextCompactionTransformer: ConversationTransforming {
             )
             let output = summarizedOutput(
                 head: head,
-                summarizedMiddle: Self.validateCompactedMiddleMessages(held, maxMessages: middleBudget),
+                summarizedMiddle: Self.validateCompactedMiddleMessages(held.map(input.secretScrubber.scrub), maxMessages: middleBudget),
                 tail: tail,
                 originalMiddleMessages: originalMiddleMessages,
                 reinjectionMessages: reinjection
@@ -816,20 +817,23 @@ public struct ContextCompactionTransformer: ConversationTransforming {
             tokensCompressed: tokensCompressed,
             config: config
         )
+        let scrubber = input.secretScrubber
         let raw = try await summarizer.summarizeMiddle(
-            messages: middleForSummarizerLLM,
+            messages: middleForSummarizerLLM.map(scrubber.scrub),
             maxMessages: middleBudget,
             debugOutputPath: input.compactionSummarizerDebugOutputPath,
-            customInstructionsOverride: input.compactionCustomInstructionsOverride,
+            customInstructionsOverride: input.compactionCustomInstructionsOverride.map { scrubber.scrub($0) },
             identifierPreservationPolicy: input.compactionIdentifierPreservationPolicy,
-            previousSummaryText: input.compactionPreviousSummaryText,
-            providerPreCompressNotes: input.compactionProviderPreCompressNotes,
+            previousSummaryText: input.compactionPreviousSummaryText.map { scrubber.scrub($0) },
+            providerPreCompressNotes: input.compactionProviderPreCompressNotes.map { scrubber.scrub($0) },
             summaryBudgetTokens: summaryBudget,
             maxOutputTokens: config.resolvedSummarizerMaxOutputTokens,
             ownerAccountID: input.conversation.ownerAccountID,
             conversationID: input.conversation.conversationID
         )
-        return Self.validateCompactedMiddleMessages(raw, maxMessages: middleBudget)
+        // The cache-sharing summarizer reads the conversation's own cached request, which can't change, so the
+        // summary is scrubbed too.
+        return Self.validateCompactedMiddleMessages(raw.map(scrubber.scrub), maxMessages: middleBudget)
     }
 
     // MARK: - Threshold check
@@ -972,10 +976,10 @@ public struct ContextCompactionTransformer: ConversationTransforming {
                 "[ContextCompactionTransformer] LLM call: turnSummary messages=\(input.turnMessages.count) model=\(config.model)"
             )
             let decision = try await turnSummarizer.summarizeTurn(
-                turnMessages: input.turnMessages,
+                turnMessages: input.turnMessages.map(input.secretScrubber.scrub),
                 conversation: input.conversation
             )
-            let summary = decision.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = input.secretScrubber.scrub(decision.summary).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !summary.isEmpty else {
                 let output = TurnSummaryTransformOutput(
                     replacementTurnMessages: input.turnMessages,

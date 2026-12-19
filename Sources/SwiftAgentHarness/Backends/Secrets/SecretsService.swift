@@ -102,7 +102,7 @@ public actor SecretsService {
     public static let defaultTimeoutSeconds: Double = 900
 
     let store: any SecretStoreBackend
-    let redactor: SecretRedactionRegistry
+    nonisolated let redactor: SecretRedactionRegistry
     let grants: EgressGrantTable
     private let logger: Logger?
     private let sleep: @Sendable (Double) async throws -> Void
@@ -241,7 +241,7 @@ public actor SecretsService {
             authority: authority,
             configuration: .init(traffic: egressSettings.traffic),
             resolve: { grant, entry in try store.resolve(grant.snapshot, name: entry.name, capability: .egressProxy) },
-            register: { value, name, owner in await redactor.register(value, name: name, owner: owner) },
+            register: { value, name, owner in redactor.register(value, name: name, owner: owner) },
             audit: { record in
                 logger?.info("egress", metadata: [
                     "grant": .string(record.grantID?.uuidString ?? "-"),
@@ -295,7 +295,7 @@ public actor SecretsService {
     /// Resolves a name for one of the three resolving components, registering the value with the redactor first.
     func resolve(_ name: String, in snapshot: SecretSnapshot, capability: SecretResolutionCapability) async throws -> SecretBytes {
         let value = try store.resolve(snapshot, name: name, capability: capability)
-        await redactor.register(value, name: name, owner: snapshot.owner)
+        redactor.register(value, name: name, owner: snapshot.owner)
         return value
     }
 
@@ -306,7 +306,7 @@ public actor SecretsService {
     }
 
     func registerFilledField(_ value: SecretBytes, name: String, owner: SecretOwnerScope) async {
-        await redactor.register(value, name: name, owner: owner)
+        redactor.register(value, name: name, owner: owner)
     }
 
     // MARK: Masked requests
@@ -404,7 +404,7 @@ public actor SecretsService {
             loginIdentifier: answer.identifier
         )
         let meta = try await store.write(scope: request.context.owner, entry: write, via: .maskedPromptAnswer(answeredBy: answeredBy))
-        await redactor.register(answer.value, name: request.name, owner: request.context.owner)
+        redactor.register(answer.value, name: request.name, owner: request.context.owner)
         if let snapshot = runSnapshots[request.context.runID] {
             runSnapshots[request.context.runID] = snapshot.replacing(request.name, meta: meta, value: answer.value)
         }

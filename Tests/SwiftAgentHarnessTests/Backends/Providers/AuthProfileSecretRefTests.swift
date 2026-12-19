@@ -48,7 +48,7 @@ struct AuthProfileSecretRefTests {
         #expect(openai.profile.apiKeyRef == .store("OPENAI_KEY"))
         let anthropic = try store.resolveCredentialPool(providerID: "anthropic")
         #expect(Set(anthropic.compactMap(\.apiKey)) == ["sk-ant-store", "sk-plain"])
-        #expect(await service.redactor.scrub("key=sk-from-store", owner: .local) == "key=[redacted secret OPENAI_KEY]")
+        #expect(service.redactor.scrub("key=sk-from-store", owner: .local) == "key=[redacted secret OPENAI_KEY]")
         let unresolved = try #require(store.secretSnapshot).unresolvedReferences
         #expect(unresolved.keys.map(\.id) == ["WORK_KEY"])
         #expect(unresolved.values.first?.contains("vault") == true)

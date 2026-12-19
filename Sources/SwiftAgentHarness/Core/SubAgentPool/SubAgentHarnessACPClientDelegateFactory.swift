@@ -91,7 +91,8 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
             toolEntries: toolEntries,
             permissionPolicy: request.registryEntry.permissionPolicy,
             permissionAlreadyGranted: SubAgentTransportPermissionGate.permissionAlreadyGranted(request),
-            delegateToolName: request.registryEntry.delegateToolName
+            delegateToolName: request.registryEntry.delegateToolName,
+            memoryScrubber: SecretScrubber(registry: deps.secrets.redactor, ownerAccountID: conversation.ownerAccountID)
         )
         return HarnessACPClientDelegate(
             context: dispatchContext,

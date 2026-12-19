@@ -395,6 +395,33 @@ struct ContextCompactionTransformerTests {
         #expect(captured.providerPreCompressNotes == "Provider extracted durable fact.")
     }
 
+    @Test("transformContext keeps credentials from the summarizer and out of the summary")
+    func transformScrubsCredentials() async throws {
+        let token = "ghp_" + String(repeating: "a1B2", count: 9)
+        let summarizer = CapturingSummarizer(output: [
+            Message(id: UUID(), role: .assistant, content: "<summary>pushed with \(token)</summary>", timestamp: Date(), toolCalls: []),
+        ])
+        let transformer = ContextCompactionTransformer(config: summarizerPathConfig(), summarizer: summarizer)
+        var messages = compressibleTranscript()
+        messages[1].content = "push with \(token)"
+        let middle = Array(messages.dropFirst(1).dropLast(2))
+        let input = baseTransformInput(
+            messages: messages,
+            compactionEffectiveMiddle: middle,
+            compactionRawMiddleMessages: middle,
+            compactionPreviousSummaryText: "earlier: \(token)"
+        ).withCompactionProviderPreCompressNotes("noted \(token)")
+        let output = try await transformer.transformContext(input)
+        let captured = await summarizer.snapshot()
+        let seen = captured.messages.map(\.content) + [captured.previousSummaryText ?? "", captured.providerPreCompressNotes ?? ""]
+        #expect(seen.contains { $0.hasPrefix("push with ") })
+        #expect(seen.contains { $0.hasPrefix("earlier: ") })
+        #expect(seen.contains { $0.hasPrefix("noted ") })
+        #expect(!seen.contains { $0.contains(token) })
+        let summary = try #require(output.messages.first { $0.content.contains("pushed with") })
+        #expect(!summary.content.contains(token))
+    }
+
     // MARK: - Scheduling
 
     @Test("ContextCompactionLLMScheduling.modelID is deterministic for same endpoint and model")

@@ -160,6 +160,9 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func setConversationTopicPublisher(_ publisher: (any ConversationTopicPublishing)?) async {
+        let publisher = publisher.map { [deps] in
+            SecretScrubbingTopicPublisher(base: $0, scrubber: { await deps.secretScrubber(conversationID: $0) })
+        }
         conversationTopicPublisher = publisher
         await runtimeLifecyclePublication.setConversationTopicPublisher(publisher)
     }
@@ -169,7 +172,9 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func setSubAgentLifecyclePublisher(_ publisher: (any SubAgentPoolResourceTopicPublishing)?) async {
-        subAgentLifecyclePublisher = publisher
+        subAgentLifecyclePublisher = publisher.map { [deps] in
+            SecretScrubbingSubAgentPublisher(base: $0, scrubber: { await deps.secretScrubber(conversationID: $0) })
+        }
     }
 
     public func setResourceManager(_ resourceManager: ResourceManager) async {

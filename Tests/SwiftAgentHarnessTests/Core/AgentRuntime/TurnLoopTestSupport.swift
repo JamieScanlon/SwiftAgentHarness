@@ -241,7 +241,8 @@ enum TurnLoopTestPorts {
         steering: (any RuntimeSteeringPort)? = nil,
         streamCallCounter: TurnLoopStreamCallCounter? = nil,
         dispatchByCall: (@Sendable (ToolCallRequest) async -> ToolDispatchOutcome)? = nil,
-        configureTools: ((inout SessionRuntimeToolPort) -> Void)? = nil
+        configureTools: ((inout SessionRuntimeToolPort) -> Void)? = nil,
+        secretScrubber: @escaping @Sendable (ModelConversation) -> SecretScrubber = { _ in .patternsOnly }
     ) -> AgentLoopPorts {
         let emptySnapshot = RuntimeToolTurnPolicySnapshot(
             availabilitySnapshots: effectiveToolEntries.map {
@@ -391,7 +392,8 @@ enum TurnLoopTestPorts {
             logger: nil,
             reconnectMCPClient: reconnectMCPClient,
             settlementSink: settlementSink,
-            steering: steering
+            steering: steering,
+            secretScrubber: secretScrubber
         )
     }
 }

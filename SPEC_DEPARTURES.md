@@ -453,8 +453,21 @@ fills), `execution-environments/README.md`, `computer-use/README.md` and the pro
 - **No placeholder through the model-call chain.** Provider credentials resolved from references are handed to
   SwiftAgentKit's adapters as values at construction. Carrying a process-local placeholder to a guarded HTTP client
   needs a client hook in SwiftAgentKit.
-- **Redaction covers tool results only.** The `secret-redaction` middleware scrubs content, error and structured
-  output. Events, logs, compaction inputs and memory writes aren't scrubbed against the registry yet.
+- **Tool results are scrubbed by exact value only.** Memory, compaction, events, traces and logs also mask credentials
+  by shape and by field name, for secrets the harness never resolved. Tool results don't, because a model that reads a
+  file with a masked key in it can no longer edit that file by exact match, or would write the mask back.
+- **A command can write to memory unscrubbed.** The file tools, the ACP file writes and the memory store scrub what they
+  write. `bash` writes to the memory folder directly, so a secret it puts there stays on disk and is masked only when
+  memory is loaded into a prompt.
+- **Cache-shared compaction resends the conversation as it was.** The summary request reuses the conversation's cached
+  prefix, which must match byte for byte, so it isn't scrubbed. It goes to the model that has already seen it, and the
+  summary is scrubbed. Every other compaction input is scrubbed first.
+- **The stored transcript and REST message reads aren't scrubbed.** The event stream, its snapshots and its replays are,
+  so a client can see a masked value in the stream and the original in a message it reads over REST.
+- **A provider key resolved from a reference is registered for the local owner only.** In another account's
+  conversation it's masked by shape, not by value.
+- **Logs are scrubbed where the harness is handed a logger.** A component that makes its own logger is covered only if
+  the host installs `SecretRedactingLogHandler` in `LoggingSystem.bootstrap`, as `docs/QUICKSTART.md` shows.
 - **Code-mode interpreters get no placeholders.** Ambient interpreters run without secrets rather than with
   placeholders.
 - **No job-scoped grants.** Grants are per process. A background process keeps its grant until it exits or is

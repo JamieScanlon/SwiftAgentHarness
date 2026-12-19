@@ -55,12 +55,16 @@ struct DreamRecallStore: Sendable {
     let memoryDirectory: URL
     private let calendar: Calendar
     private let now: @Sendable () -> Date
+    /// Takes credentials out of the snippets kept here.
+    private let scrubber: SecretScrubber
 
     init(
         memoryDirectory: URL,
         calendar: Calendar = Calendar(identifier: .gregorian),
+        scrubber: SecretScrubber = .patternsOnly,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.scrubber = scrubber
         self.memoryDirectory = memoryDirectory
         self.calendar = calendar
         self.now = now
@@ -113,7 +117,7 @@ struct DreamRecallStore: Sendable {
                 source: .memorySearch,
                 filename: hit.filename,
                 score: hit.score,
-                snippet: String(hit.snippet.prefix(Self.maxSnippetLength)),
+                snippet: String(scrubber.scrub(hit.snippet).prefix(Self.maxSnippetLength)),
                 corpus: hit.provenance.corpus
             )
         }
@@ -129,7 +133,7 @@ struct DreamRecallStore: Sendable {
             source: .memoryGet,
             filename: filename,
             score: score,
-            snippet: String(snippet.prefix(Self.maxSnippetLength))
+            snippet: String(scrubber.scrub(snippet).prefix(Self.maxSnippetLength))
         )
         try append([entry])
     }

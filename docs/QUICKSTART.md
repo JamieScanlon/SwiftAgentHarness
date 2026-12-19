@@ -1,7 +1,7 @@
 # Quickstart
 
 **Date Created:** 2026-07-06
-**Date Updated:** 2026-12-18
+**Date Updated:** 2026-12-19
 **Classification:** Permanent
 
 Embed SwiftAgentHarness in a Swift app, stand up the gateway, and run a first conversation. For what each piece is, see [OVERVIEW.md](./OVERVIEW.md); for adding the package to your project, see the [README](../README.md#installation).
@@ -86,6 +86,15 @@ let (session, services) = HarnessRuntimeSession.makeProduction(
     contextEngine: DefaultContextEngine(),
     modeRegistry: ModeRegistryPortAdapter(service: ModeRegistryService.makeForHost())
 )
+```
+
+The harness masks credentials in everything it logs through the logger you pass. To cover loggers it doesn't create
+from yours, wrap your log handler when your app bootstraps logging, before it creates any logger:
+
+```swift
+LoggingSystem.bootstrap { label in
+    SecretRedactingLogHandler(wrapping: StreamLogHandler.standardError(label: label))
+}
 ```
 
 ## 4. Wire and start the gateway

@@ -65,7 +65,7 @@ struct SecretsServiceTests {
         #expect(delivery.events.withLock { $0 } == [.requested, .answered])
         let snapshotAfter = try await service.snapshot(for: ctx)
         #expect(try store.resolve(snapshotAfter, name: "STRIPE_API_KEY", capability: .egressProxy).utf8String == "sk_test_typed")
-        #expect(await service.redactor.scrub("echo sk_test_typed", owner: ctx.owner) == "echo [redacted secret STRIPE_API_KEY]")
+        #expect(service.redactor.scrub("echo sk_test_typed", owner: ctx.owner) == "echo [redacted secret STRIPE_API_KEY]")
         let other = try await service.snapshot(for: SecretRunContext(conversationID: ctx.conversationID, runID: UUID(), owner: ctx.owner, headless: false, isSubAgent: false))
         #expect(other.meta(named: "STRIPE_API_KEY")?.updatedBy == SecretPrincipal(kind: .human, id: "u1"))
     }
@@ -185,19 +185,19 @@ struct SecretsToolProviderTests {
     func resultRedaction() async throws {
         let registry = SecretRedactionRegistry()
         let owner = SecretOwnerScope(accountID: UUID())
-        await registry.register(SecretBytes("hunter2-password"), name: "LOGIN_PW", owner: owner)
+        registry.register(SecretBytes("hunter2-password"), name: "LOGIN_PW", owner: owner)
         let token = EgressPlaceholderCodec().encode(entryID: UUID(), grantID: UUID())
         let result = ToolResultChannels.replacingStructuredOutput(
             .object(["out": .array([.string("pw=hunter2-password")]), "env": .string(token)]),
             in: ToolResult(success: false, content: "printed hunter2-password", metadata: .object([:]), toolCallId: "t", error: "fail: hunter2-password")
         )
         #expect(SecretResultRedaction.mayCarryPlaceholder(result))
-        let scrubbed = await SecretResultRedaction.scrub(result, owner: owner, registry: registry)
+        let scrubbed = SecretResultRedaction.scrub(result, owner: owner, registry: registry)
         #expect(scrubbed.content == "printed [redacted secret LOGIN_PW]")
         #expect(scrubbed.error == "fail: [redacted secret LOGIN_PW]")
         let encoded = String(decoding: try JSONEncoder().encode(ToolResultChannels.structuredOutput(of: scrubbed)), as: UTF8.self)
         #expect(!encoded.contains("hunter2-password") && !encoded.contains("hp-sent-v1"))
-        let foreign = await SecretResultRedaction.scrub(ToolResult(success: true, content: "hunter2-password", metadata: .object([:]), toolCallId: "t"), owner: SecretOwnerScope(accountID: UUID()), registry: registry)
+        let foreign = SecretResultRedaction.scrub(ToolResult(success: true, content: "hunter2-password", metadata: .object([:]), toolCallId: "t"), owner: SecretOwnerScope(accountID: UUID()), registry: registry)
         #expect(foreign.content == "hunter2-password")
     }
 }
