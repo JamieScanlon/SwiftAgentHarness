@@ -12,14 +12,18 @@ public struct MCPServerBinding: Sendable {
     public var negotiatedResultTypes: Set<String>
     /// The tool that reads this server's resources, named in resource-link lines.
     public var resourceReaderToolName: String?
+    /// What the operator says the server is for.
+    public var summary: String?
 
     public init(
         session: any MCPServerSession,
         resendPolicy: MCPCallResendPolicy = MCPCallResendPolicy(),
         roots: [MCPRoot] = [],
         negotiatedResultTypes: Set<String> = [],
-        resourceReaderToolName: String? = nil
+        resourceReaderToolName: String? = nil,
+        summary: String? = nil
     ) {
+        self.summary = summary
         self.session = session
         self.resendPolicy = resendPolicy
         self.roots = roots
@@ -130,8 +134,10 @@ public actor MCPHarnessToolProvider: ToolProvider {
     }
 
     public func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
-        guard let tool = tools[definition.name], !tool.guarded.offeredToModel else { return [] }
-        return [ToolCallers.tag([.tools])]
+        guard let tool = tools[definition.name] else { return [] }
+        var tags = tool.guarded.offeredToModel ? [] : [ToolCallers.tag([.tools])]
+        if let summary = bindings[tool.serverName]?.summary { tags.append(DeferredToolLoading.sourceSummaryTag(summary)) }
+        return tags
     }
 
     public func rawSchema(for definition: ToolDefinition) async -> JSON? {
@@ -184,6 +190,9 @@ public actor MCPHarnessToolProvider: ToolProvider {
             return failure(call, MCPCallResendPolicy.outcomeUnknownText)
         } catch MCPCallError.authenticationRefreshed {
             return failure(call, Self.signInRenewedText)
+        } catch MCPModernError.missingCapability(let required) {
+            await counters.recordInputLoop(server: call.serverName, rounds: [], ending: .refused)
+            return failure(call, Self.missingCapabilityText(serverName: call.serverName, required: required))
         } catch let error as MCPConnectionReplacedError {
             return failure(
                 call, "The MCP server \(call.serverName) no longer knew the connection, possibly because it restarted, "
@@ -205,6 +214,24 @@ public actor MCPHarnessToolProvider: ToolProvider {
 
     static let signInRenewedText =
         "The MCP server refused this call because its sign-in had expired. The sign-in has been renewed, so call it again if it's still needed."
+
+    /// Names what the server said it needs, such as `sampling`. The names are the server's own, so they are kept short.
+    static func missingCapabilityText(serverName: String, required: JSONValue?) -> String {
+        var names: [String] = []
+        if case .object(let fields)? = required {
+            for (name, value) in fields.sorted(by: { $0.key < $1.key }) {
+                if name == "extensions", case .object(let extensions) = value, !extensions.isEmpty {
+                    names += extensions.keys.sorted()
+                } else {
+                    names.append(name)
+                }
+            }
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./"))
+        names = names.map { String(String.UnicodeScalarView($0.unicodeScalars.filter(allowed.contains).prefix(64))) }.filter { !$0.isEmpty }
+        let needed = names.isEmpty ? "something from this client" : "this client to offer \(names.prefix(5).joined(separator: ", "))"
+        return "The MCP server \(serverName) needs \(needed) to do this call. This client doesn't offer it, so the call wasn't done."
+    }
 
     private func failure(_ call: Call, _ text: String) -> ToolResult {
         ToolResult(

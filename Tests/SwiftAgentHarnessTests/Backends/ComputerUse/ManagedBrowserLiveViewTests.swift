@@ -99,6 +99,29 @@ struct ManagedBrowserLiveViewTests {
         await target.release(lease, reason: .completed)
     }
 
+    @Test("Focus moving away refuses a typed identifier; a value written directly doesn't depend on focus")
+    func focusDuringFill() async throws {
+        let server = DisplayLiveViewServer()
+        defer { Task { await server.stop() } }
+        let (browser, target, lease) = try await Self.leased(liveView: server)
+        var write = FillWrite(fieldID: "f1", value: SecretBytes("ada@example.com"), mask: false)
+        write.mayType = true
+        let origin = FillOrigin.web("https://shop.example.com")
+        let reverted = #"{"outcome":"reverted","failed":["f1"]}"#, kept = #"{"outcome":"kept"}"#
+
+        await browser.setConfirmations([kept], focusAfterTyping: "focusMoved")
+        #expect(try await target.fill(lease, writes: [write], expectedOrigin: origin) == .kept)
+        #expect(await browser.methods("Input.insertText").isEmpty)
+
+        await browser.setConfirmations([reverted, kept], focusAfterTyping: "focusMoved")
+        #expect(try await target.fill(lease, writes: [write], expectedOrigin: origin) == .focusMoved)
+
+        await browser.setConfirmations([reverted, kept])
+        #expect(try await target.fill(lease, writes: [write], expectedOrigin: origin) == .kept)
+        #expect(await browser.methods("Input.insertText").count == 2)
+        await target.release(lease, reason: .completed)
+    }
+
     @Test("A viewer's input reaches the page only during takeover")
     func takeoverInput() async throws {
         let server = DisplayLiveViewServer()

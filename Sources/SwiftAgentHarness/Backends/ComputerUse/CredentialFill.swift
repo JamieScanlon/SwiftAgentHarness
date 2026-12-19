@@ -54,6 +54,8 @@ public enum FillWriteOutcome: String, Sendable, Equatable {
     case reverted
     case originChanged
     case fieldMissing
+    /// The page moved focus away while a value was being typed. A value written directly doesn't depend on focus.
+    case focusMoved
 }
 
 /// How a target keeps values filled into plain fields out of captures.

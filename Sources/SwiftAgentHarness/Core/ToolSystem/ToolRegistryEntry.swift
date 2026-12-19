@@ -97,6 +97,8 @@ struct ToolRegistryEntry: Sendable {
     let risk: RiskClass?
     /// Keywords `tool_search` matches besides the name and description.
     let searchHint: String?
+    /// What the tool's source is for, in the operator's words.
+    let sourceSummary: String?
     /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
     let callers: Set<ToolCaller>
     /// The `loading` the provider declared; nil takes the source default.
@@ -132,6 +134,7 @@ struct ToolRegistryEntry: Sendable {
         maxResultSizeBeforeSpill: Int? = nil,
         spillExempt: Bool? = nil,
         searchHint: String? = nil,
+        sourceSummary: String? = nil,
         callers: Set<ToolCaller>? = nil,
         loading: ToolLoading? = nil,
         outputSchema: JSON? = nil,
@@ -143,6 +146,7 @@ struct ToolRegistryEntry: Sendable {
         self.risk = risk
         self.outputSchema = outputSchema
         self.searchHint = searchHint
+        self.sourceSummary = sourceSummary
         self.declaredLoading = loading
         self.callers = callers.flatMap { $0.isEmpty ? nil : $0 }
             ?? ToolCallers.defaultCallers(definition: definition, transportKind: transportKind, source: source)
@@ -312,6 +316,7 @@ struct ToolRegistryEntry: Sendable {
             maxResultSizeBeforeSpill: nil,
             spillExempt: ToolRegistrySpillPolicy.isSpillExempt(toolName: descriptor.definition.name),
             searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
+            sourceSummary: DeferredToolLoading.sourceSummary(fromPolicyTags: descriptor.policyTags),
             callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
             loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags),
             outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags),
@@ -363,6 +368,7 @@ struct ToolRegistryEntry: Sendable {
             maxResultSizeBeforeSpill: maxResultSizeBeforeSpill,
             spillExempt: spillExempt,
             searchHint: searchHint,
+            sourceSummary: sourceSummary,
             callers: callers,
             loading: declaredLoading,
             outputSchema: outputSchema,

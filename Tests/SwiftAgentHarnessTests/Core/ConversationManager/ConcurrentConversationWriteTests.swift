@@ -37,6 +37,20 @@ struct ConcurrentConversationWriteTests {
         #expect(DeferredToolLoading.loadedToolNames(from: metadata) == Set((0..<Self.rounds).map { "tool_\($0)" }))
     }
 
+    @Test("A direct call to an unloaded tool counts as a load: journaled, logged as a cache break, and in the loaded set")
+    func directCallIsALoad() async throws {
+        let store = try RestartRecoveryStore()
+        let booted = try await store.boot(createConversation: true)
+        let host = booted.host
+        let conversationID = try await booted.conversationID()
+        await host.orchestratorRuntimeService.persistLoadedDeferredTools(
+            ["echo"], conversationID: conversationID, trigger: .directCall, queries: []
+        )
+        let metadata = await host.modelConversation(id: conversationID)?.metadata
+        #expect(DeferredToolLoading.loadedToolNames(from: metadata) == ["echo"])
+        #expect(await host.contextProjectionService.consumePendingCacheBreakEvents(conversationID: conversationID).contains(.deferredToolLoad))
+    }
+
     @Test("A run's update from an older copy keeps what was written since, in memory and on disk")
     func staleRunUpdate() async throws {
         let store = try RestartRecoveryStore()

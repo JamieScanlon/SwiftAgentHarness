@@ -71,6 +71,8 @@ public struct SwiftAgentKitMCPServerSession: MCPServerSession {
 /// What the operator decides about one server, beyond how to reach it.
 public struct MCPServerOptions: Sendable {
     public var resendPolicy: MCPCallResendPolicy
+    /// What the server is for, in a few words. The model sees it where the server's tools aren't listed one by one.
+    public var summary: String?
     /// The directories the server is told about when it asks for roots.
     public var roots: [MCPRoot]
     /// Result types of extensions the client negotiated, which count as final.
@@ -82,8 +84,10 @@ public struct MCPServerOptions: Sendable {
         resendPolicy: MCPCallResendPolicy = MCPCallResendPolicy(),
         roots: [MCPRoot] = [],
         negotiatedResultTypes: Set<String> = [],
-        logLevel: MCPServerLogLevel? = nil
+        logLevel: MCPServerLogLevel? = nil,
+        summary: String? = nil
     ) {
+        self.summary = summary
         self.resendPolicy = resendPolicy
         self.roots = roots
         self.negotiatedResultTypes = negotiatedResultTypes
@@ -241,7 +245,8 @@ public actor MCPServerConnections {
                 ),
                 resendPolicy: options.resendPolicy,
                 roots: options.roots,
-                negotiatedResultTypes: options.negotiatedResultTypes
+                negotiatedResultTypes: options.negotiatedResultTypes,
+                summary: options.summary
             )
         }
     }

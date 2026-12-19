@@ -187,7 +187,20 @@ enum ManagedBrowserFillScript {
           if (!el || !el.isConnected) return { outcome: 'fieldMissing' };
           el.focus();
           if (el.select) el.select();
-          return { outcome: document.activeElement === el ? 'focused' : 'fieldMissing' };
+          return { outcome: document.activeElement === el ? 'focused' : 'focusMoved' };
+        })())
+        """#
+    }
+
+    /// The field that was typed into still has focus.
+    static func stillFocused(_ fieldID: String, origin: String) -> String {
+        #"""
+        JSON.stringify((() => {
+          const st = window.__sahFill;
+          if (!st || location.origin !== \#(json([origin]))[0]) return { outcome: 'originChanged' };
+          const typedInto = st.map.get(\#(json([fieldID]))[0]);
+          if (!typedInto || !typedInto.isConnected) return { outcome: 'fieldMissing' };
+          return { outcome: document.activeElement === typedInto ? 'focused' : 'focusMoved' };
         })())
         """#
     }

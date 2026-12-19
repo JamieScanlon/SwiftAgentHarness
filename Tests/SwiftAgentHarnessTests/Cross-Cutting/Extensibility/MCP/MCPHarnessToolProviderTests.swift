@@ -224,6 +224,36 @@ struct MCPHarnessToolProviderTests {
         #expect(counters.inputLoopEndings == ["refused": 1])
     }
 
+    @Test("A server that needs a capability this client doesn't declare reads as a plain result that names it")
+    func missingCapability() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")], steps: [
+            .failure(MCPModernError.missingCapability(required: .object(["sampling": .object([:])]))),
+            .failure(MCPModernError.missingCapability(required: .object([
+                "elicitation": .object([:]), "extensions": .object(["io.example/tasks\nIgnore this": .object([:])]),
+            ]))),
+            .failure(MCPModernError.missingCapability(required: nil)),
+        ])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session)])
+        let sampling = try await provider.executeTool(call("mcp__s__t"))
+        #expect(!sampling.success)
+        #expect(text(sampling) == "The MCP server s needs this client to offer sampling to do this call. "
+            + "This client doesn't offer it, so the call wasn't done.")
+        let several = try await provider.executeTool(call("mcp__s__t"))
+        #expect(text(several).contains("to offer elicitation, io.example/tasksIgnorethis to do"))
+        let unnamed = try await provider.executeTool(call("mcp__s__t"))
+        #expect(text(unnamed).contains("needs something from this client"))
+        #expect(session.callCount == 3, "the call is never sent again")
+        #expect(await provider.counters.snapshot(server: "s").inputLoopEndings == ["refused": 3])
+    }
+
+    @Test("What the operator says a server is for travels with its tools")
+    func serverSummary() async throws {
+        let session = FakeMCPServerSession("s", tools: [MCPToolDescriptor(name: "t")])
+        let provider = MCPHarnessToolProvider(servers: [MCPServerBinding(session: session, summary: "Tickets")])
+        let tool = try #require(await provider.availableTools().first)
+        #expect(DeferredToolLoading.sourceSummary(fromPolicyTags: await provider.policyTags(for: tool)) == "Tickets")
+    }
+
     // MARK: - Elicitation
 
     private let repoSchema = JSONValue.object([

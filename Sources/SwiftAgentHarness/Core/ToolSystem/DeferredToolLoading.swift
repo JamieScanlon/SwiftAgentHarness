@@ -1,5 +1,6 @@
 import EasyJSON
 import Foundation
+import Logging
 import SwiftAgentKit
 
 /// Whether a tool's schema is offered up front or held back until a search loads it.
@@ -18,13 +19,23 @@ struct DeferredToolCandidate: Sendable, Equatable {
     var parameterText: String
     /// The source the tool comes from, for the directory and for no-match replies: an MCP server, or `core`.
     var source: String
+    /// What that source is for, in the operator's words.
+    var sourceSummary: String?
 
-    init(name: String, description: String, searchHint: String?, parameterText: String = "", source: String = "core") {
+    init(
+        name: String,
+        description: String,
+        searchHint: String?,
+        parameterText: String = "",
+        source: String = "core",
+        sourceSummary: String? = nil
+    ) {
         self.name = name
         self.description = description
         self.searchHint = searchHint
         self.parameterText = parameterText
         self.source = source
+        self.sourceSummary = sourceSummary
     }
 
     init(entry: ToolRegistryEntry) {
@@ -33,7 +44,8 @@ struct DeferredToolCandidate: Sendable, Equatable {
             description: entry.description,
             searchHint: entry.searchHint,
             parameterText: DeferredToolLoading.parameterText(for: entry),
-            source: DeferredToolLoading.sourceGroup(for: entry)
+            source: DeferredToolLoading.sourceGroup(for: entry),
+            sourceSummary: entry.sourceSummary
         )
     }
 }
@@ -46,6 +58,7 @@ enum DeferredToolLoading {
     static let metadataKey = "loadedDeferredToolNames"
     static let loadingTagPrefix = "loading:"
     static let searchHintTagPrefix = "search-hint:"
+    static let sourceSummaryTagPrefix = "source-summary:"
     /// The most tools one search loads, across all its queries.
     static let maxLoadsPerSearch = 16
 
@@ -75,6 +88,16 @@ enum DeferredToolLoading {
     static func searchHint(fromPolicyTags tags: [ToolPolicyTag]) -> String? {
         let hints = tags.map(\.rawValue).filter { $0.hasPrefix(searchHintTagPrefix) }.map { String($0.dropFirst(searchHintTagPrefix.count)) }
         return hints.isEmpty ? nil : hints.joined(separator: " ")
+    }
+
+    /// What the tool's source is for, shown beside the source's name where its tools aren't listed.
+    static func sourceSummaryTag(_ summary: String) -> ToolPolicyTag {
+        ToolPolicyTag(rawValue: sourceSummaryTagPrefix + summary)
+    }
+
+    static func sourceSummary(fromPolicyTags tags: [ToolPolicyTag]) -> String? {
+        tags.lazy.map(\.rawValue).first { $0.hasPrefix(sourceSummaryTagPrefix) }
+            .map { String($0.dropFirst(sourceSummaryTagPrefix.count)) }
     }
 
     // MARK: - The loaded set
@@ -403,10 +426,34 @@ extension ToolRegistryEntry {
 /// Each conversation's deferred-tool candidates from its latest turn snapshot, for `tool_search` to search.
 actor DeferredToolCatalog {
     private var candidates: [UUID: [DeferredToolCandidate]] = [:]
+    private var directoryTiers: [UUID: DeferredToolDirectory.Tier] = [:]
+    /// Loaded since the candidates were taken.
+    private var loaded: [UUID: Set<String>] = [:]
     private var reportedUnfitPins: Set<String> = []
 
-    func setCandidates(_ candidates: [DeferredToolCandidate], for conversationID: UUID) {
+    func setCandidates(
+        _ candidates: [DeferredToolCandidate],
+        directoryTier: DeferredToolDirectory.Tier? = nil,
+        for conversationID: UUID
+    ) {
         self.candidates[conversationID] = candidates.isEmpty ? nil : candidates
+        directoryTiers[conversationID] = directoryTier
+        loaded[conversationID] = nil
+    }
+
+    func markLoaded(_ names: Set<String>, for conversationID: UUID) {
+        guard candidates[conversationID] != nil else { return }
+        loaded[conversationID, default: []].formUnion(names)
+    }
+
+    /// The candidates nothing has loaded yet, which is what the model is told is left to find.
+    func unloadedCandidates(for conversationID: UUID) -> [DeferredToolCandidate] {
+        let loaded = loaded[conversationID] ?? []
+        return candidates(for: conversationID).filter { !loaded.contains($0.name) }
+    }
+
+    func directoryTier(for conversationID: UUID) -> DeferredToolDirectory.Tier? {
+        directoryTiers[conversationID]
     }
 
     func candidates(for conversationID: UUID) -> [DeferredToolCandidate] {
@@ -422,7 +469,7 @@ actor DeferredToolCatalog {
 /// How a deferred tool came to be loaded.
 enum DeferredToolLoadTrigger: String, Sendable, Codable {
     case search
-    case directCall = "direct_call"
+    case directCall = "direct-call"
 }
 
 /// `tool_search`: finds deferred tools and loads them into the conversation, so their schemas reach the prompt only
@@ -432,14 +479,17 @@ struct ToolSearchToolProvider: ToolProvider {
     let catalog: DeferredToolCatalog
     /// Records the names as loaded for the conversation, with the queries that found them.
     let load: @Sendable (UUID, [String], [String]) async -> Void
+    let logger: Logger?
 
     init(
         resolveConversationID: @escaping @Sendable () -> UUID?,
         catalog: DeferredToolCatalog,
+        logger: Logger? = nil,
         load: @escaping @Sendable (UUID, [String], [String]) async -> Void
     ) {
         self.resolveConversationID = resolveConversationID
         self.catalog = catalog
+        self.logger = logger
         self.load = load
     }
 
@@ -491,7 +541,9 @@ struct ToolSearchToolProvider: ToolProvider {
         let candidates = await catalog.candidates(for: conversationID)
         let matches = DeferredToolLoading.rank(candidates, queries: queries, limit: limit)
         guard !matches.isEmpty else {
-            return ToolResult(success: true, content: Self.noMatchText(queries: queries, candidates: candidates), toolCallId: toolCall.id)
+            logger?.info("[ToolSearch] no match conversation=\(conversationID) queries=\(queries.joined(separator: " | "))")
+            let unloaded = await catalog.unloadedCandidates(for: conversationID)
+            return ToolResult(success: true, content: Self.noMatchText(queries: queries, unloaded: unloaded), toolCallId: toolCall.id)
         }
         await load(conversationID, matches.map(\.name), queries)
         let lines = matches.map { "- \($0.name): \(Self.firstSentence($0.description))" }
@@ -527,13 +579,16 @@ struct ToolSearchToolProvider: ToolProvider {
     }
 
     /// A miss names the sources that are searchable, so a lexical miss isn't read as "no such capability".
-    static func noMatchText(queries: [String], candidates: [DeferredToolCandidate]) -> String {
+    static func noMatchText(queries: [String], unloaded: [DeferredToolCandidate]) -> String {
         let quoted = queries.map { "\"\($0)\"" }.joined(separator: ", ")
-        let counts = Dictionary(grouping: candidates, by: \.source).mapValues(\.count)
-        guard !counts.isEmpty else {
+        let groups = Dictionary(grouping: unloaded, by: \.source)
+        guard !groups.isEmpty else {
             return "No tools match \(quoted). There are no tools left to load; use the tools you have."
         }
-        let sources = counts.keys.sorted().map { "- \($0) (\(counts[$0]!) \(counts[$0]! == 1 ? "tool" : "tools"))" }
+        let sources = groups.sorted { $0.key < $1.key }.map { source, tools in
+            "- \(source) (\(DeferredToolDirectory.toolCount(tools.count)))"
+                + (DeferredToolDirectory.sourceSummary(of: tools).map { ": \($0)" } ?? "")
+        }
         return "No tools match \(quoted). Tools that can still be loaded come from:\n" + sources.joined(separator: "\n")
             + "\nTry other words, or a tool name."
     }

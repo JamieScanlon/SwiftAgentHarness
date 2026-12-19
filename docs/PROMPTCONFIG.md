@@ -139,6 +139,7 @@ Agent-build loop behavior (`AgentHarnessConfiguration`). Integer keys are clampe
 | `legacyStreamedTextSurfaces` | [String] | `[]` | — | Deprecated; kept for backward compatibility, no effect. |
 | `untrustedLinkSanitizer` | Bool | `true` | — | While the model's context holds wrapped external content, rewrite assistant text so remote images don't load and data-carrying links show as inert code. Applies to streamed and saved text. |
 | `untrustedLinkTrustedHosts` | [String] | `[]` | — | Hosts (and their subdomains) exempt from `untrustedLinkSanitizer`. |
+| `deferredToolDirectoryTokens` | Int | `nil` (2% of the context window, 1,000–4,000) | 1–50,000 | Most tokens the system prompt's listing of tools the model can load may take. A listing that doesn't fit falls back to names, then to one line per source with a count. |
 
 ## `toolPolicy`
 

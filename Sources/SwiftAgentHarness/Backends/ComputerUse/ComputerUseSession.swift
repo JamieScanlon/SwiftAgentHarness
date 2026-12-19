@@ -558,6 +558,8 @@ public actor ComputerUseSession {
             ))
         case .reverted: return .refused("The page didn't keep the values, so nothing counts as filled.")
         case .originChanged: return .refused("The page left \(origin) before the fill finished; nothing was filled.")
+        case .focusMoved:
+            return .refused("The page moved focus to another field while the value was being typed, so nothing counts as filled.")
         case .fieldMissing: return .refused("The fields changed before the fill; observe again and retry.")
         }
     }

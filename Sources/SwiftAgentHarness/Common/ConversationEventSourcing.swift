@@ -240,9 +240,35 @@ struct CompletionAnnounceEventPayload: Codable, Sendable {
 
 struct DeferredToolsLoadedEventPayload: Codable, Sendable, Equatable {
     var toolNames: [String]
-    /// `search` or `direct_call`.
-    var trigger: String
+    /// `search` or `direct-call`.
+    var via: String
     var queries: [String]
+    /// The tier of the directory the model was shown.
+    var tier: Int?
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case trigger
+    }
+
+    init(toolNames: [String], via: String, queries: [String], tier: Int? = nil) {
+        self.toolNames = toolNames
+        self.via = via
+        self.queries = queries
+        self.tier = tier
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        toolNames = try container.decode([String].self, forKey: .toolNames)
+        queries = try container.decode([String].self, forKey: .queries)
+        tier = try container.decodeIfPresent(Int.self, forKey: .tier)
+        if let via = try container.decodeIfPresent(String.self, forKey: .via) {
+            self.via = via
+        } else {
+            let trigger = try decoder.container(keyedBy: LegacyCodingKeys.self).decode(String.self, forKey: .trigger)
+            via = trigger == "direct_call" ? "direct-call" : trigger
+        }
+    }
 }
 
 struct WorkspaceChangedEventPayload: Codable, Sendable, Equatable {

@@ -1439,6 +1439,8 @@ extension ManagedBrowserDisplayTarget: CredentialFillingTarget {
                 let focused: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.focus(write.fieldID, origin: origin))
                 guard focused.outcome == "focused" else { return FillWriteOutcome(rawValue: focused.outcome) ?? .fieldMissing }
                 try await send("Input.insertText", ["text": .string(write.value.utf8String ?? "")])
+                let after: ManagedBrowserFillScript.Outcome = try await evaluate(ManagedBrowserFillScript.stillFocused(write.fieldID, origin: origin))
+                guard after.outcome == "focused" else { return FillWriteOutcome(rawValue: after.outcome) ?? .focusMoved }
             }
             try await Task.sleep(for: .milliseconds(300))
             confirmed = try await evaluate(ManagedBrowserFillScript.confirm(origin: origin))

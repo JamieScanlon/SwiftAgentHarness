@@ -962,6 +962,7 @@ public actor OrchestratorRuntimeService {
             ToolSearchToolProvider(
                 resolveConversationID: { ConversationScope.current?.selfID ?? searchConv?.id },
                 catalog: deps.deferredTools,
+                logger: logger,
                 load: { [weak self] conversationID, names, queries in
                     await self?.persistLoadedDeferredTools(names, conversationID: conversationID, trigger: .search, queries: queries)
                 }

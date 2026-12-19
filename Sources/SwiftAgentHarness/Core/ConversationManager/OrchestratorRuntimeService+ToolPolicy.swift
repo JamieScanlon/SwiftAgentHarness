@@ -318,8 +318,12 @@ extension OrchestratorRuntimeService {
             }
         let resolved = ToolOfferResolution.offered(decisions, conversation: conversation)
         let candidates = DeferredToolLoading.candidates(resolved)
-        await deps.deferredTools.setCandidates(candidates, for: conversation.id)
-        await persistDeferredToolDirectoryIfChanged(candidates, conversation: conversation)
+        let directory = DeferredToolDirectory.render(candidates, budget: DeferredToolDirectory.budgetCharacters(
+            contextWindowTokens: conversation.model.maxContextLength ?? 0,
+            operatorTokens: deps.agentHarness.deferredToolDirectoryTokens
+        ))
+        await deps.deferredTools.setCandidates(candidates, directoryTier: directory?.tier, for: conversation.id)
+        await persistDeferredToolDirectoryIfChanged(directory, toolCount: candidates.count, conversation: conversation)
         let unfitPins = DeferredToolPlacement.place(
             decisions.filter { $0.decision.isAdvertisedToModel }.map(\.entry)
         ).unfitPins
@@ -359,15 +363,18 @@ extension OrchestratorRuntimeService {
     }
 
     /// Keeps the directory of loadable tools in conversation metadata, where prompt assembly (and its replay) reads
-    /// it. Written only when the policy-filtered catalog changes, so the cached prefix stays byte-stable.
-    private func persistDeferredToolDirectoryIfChanged(_ candidates: [DeferredToolCandidate], conversation: ModelConversation) async {
-        let rendered = DeferredToolDirectory.render(candidates)
+    /// it. Written only when the policy-filtered catalog or its budget changes, so the cached prefix stays byte-stable.
+    private func persistDeferredToolDirectoryIfChanged(
+        _ rendered: DeferredToolDirectory.Rendered?,
+        toolCount: Int,
+        conversation: ModelConversation
+    ) async {
         guard rendered?.text != DeferredToolDirectory.text(from: conversation.metadata) else { return }
         await mutateConversationMetadata(conversationID: conversation.id) {
             DeferredToolDirectory.replacingText(rendered?.text, in: $0)
         }
         if let rendered {
-            deps.logger?.info("[ToolSearch] directory conversation=\(conversation.id) tier=\(rendered.tier.rawValue) tools=\(candidates.count)")
+            deps.logger?.info("[ToolSearch] directory conversation=\(conversation.id) tier=\(rendered.tier.rawValue) tools=\(toolCount)")
         }
     }
 
@@ -391,17 +398,19 @@ extension OrchestratorRuntimeService {
         guard !names.isEmpty, let conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
         let newlyLoaded = Set(names).subtracting(DeferredToolLoading.loadedToolNames(from: conversation.metadata))
         guard !newlyLoaded.isEmpty else { return }
+        let tier = await deps.deferredTools.directoryTier(for: conversationID)?.rawValue
+        await deps.deferredTools.markLoaded(newlyLoaded, for: conversationID)
         do {
             try await deps.persistenceDomain.appendDeferredToolsLoadedEvent(
                 conversationID: conversationID,
-                payload: DeferredToolsLoadedEventPayload(toolNames: newlyLoaded.sorted(), trigger: trigger.rawValue, queries: queries)
+                payload: DeferredToolsLoadedEventPayload(toolNames: newlyLoaded.sorted(), via: trigger.rawValue, queries: queries, tier: tier)
             )
         } catch {
             deps.logger?.warning("[ToolSearch] Failed to journal loaded tools for \(conversationID): \(error)")
         }
         await contextProjection.recordCacheBreakEvent(conversationID: conversationID, reason: .deferredToolLoad)
         deps.logger?.info(
-            "[ToolSearch] loaded conversation=\(conversationID) trigger=\(trigger.rawValue) tools=\(newlyLoaded.sorted().joined(separator: ",")) queries=\(queries.joined(separator: " | "))"
+            "[ToolSearch] loaded conversation=\(conversationID) via=\(trigger.rawValue) tier=\(tier ?? 0) tools=\(newlyLoaded.sorted().joined(separator: ",")) queries=\(queries.joined(separator: " | "))"
         )
         await mutateConversationMetadata(conversationID: conversationID) {
             DeferredToolLoading.mergingLoadedToolNames(newlyLoaded, into: $0)

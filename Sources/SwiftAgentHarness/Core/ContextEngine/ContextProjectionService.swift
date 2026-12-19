@@ -95,7 +95,7 @@ actor ContextProjectionService {
         pendingCacheBreakEventsByConversationID[conversationID] = events
     }
 
-    private func consumePendingCacheBreakEvents(conversationID: UUID) -> Set<CacheBreakEventReason> {
+    func consumePendingCacheBreakEvents(conversationID: UUID) -> Set<CacheBreakEventReason> {
         let events = pendingCacheBreakEventsByConversationID[conversationID] ?? []
         pendingCacheBreakEventsByConversationID[conversationID] = nil
         return events
