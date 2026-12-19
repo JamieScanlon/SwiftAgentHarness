@@ -84,10 +84,13 @@ enum ToolPolicyGatingEvaluator {
                 rules: denyRules,
                 entry: entry,
                 arguments: arguments,
-                groupIndex: groupIndex
+                groupIndex: groupIndex,
+                purpose: .refusing
             ) {
                 if let matched = denyRules.first(where: {
-                    ToolPolicyCallMatcher.matches(rule: $0, entry: entry, arguments: arguments, groupIndex: groupIndex)
+                    ToolPolicyCallMatcher.matches(
+                        rule: $0, entry: entry, arguments: arguments, groupIndex: groupIndex, purpose: .refusing
+                    )
                 }) {
                     return .deny(reason: .rule(matched, scope: scope.name))
                 }

@@ -132,43 +132,6 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
         }
     }
 
-    /// Whether this scope matches a call via the full rule grammar.
-    func matchesCall(
-        entry: ToolRegistryEntry,
-        arguments: JSON,
-        groupIndex: ToolPolicyGroupIndex
-    ) -> Bool {
-        switch self {
-        case .toolRule(let rule, _):
-            return ToolPolicyCallMatcher.matches(
-                rule: rule,
-                entry: entry,
-                arguments: arguments,
-                groupIndex: groupIndex
-            )
-        case .toolName(let name):
-            return ToolNamePolicyNormalization.canonical(entry.name)
-                == ToolNamePolicyNormalization.canonical(name)
-        case .ownerToolName(_, let name):
-            return ToolNamePolicyNormalization.canonical(entry.name)
-                == ToolNamePolicyNormalization.canonical(name)
-        case .commandName(let commandName):
-            let values = ToolPolicyArgumentExtractor.extractedValues(
-                toolName: entry.name,
-                arguments: arguments
-            )
-            return values.contains { value in
-                if let grantName = ExecApprovalGrantCommandName.durableGrantCommandName(from: value) {
-                    return grantName == commandName
-                }
-                return value == commandName
-            }
-        case .deviceToolRule, .exactCommand, .directory:
-            // A device's rules are only looked up for a conversation in one of its workspaces.
-            return false
-        }
-    }
-
     /// Canonical tool name when this scope refers to a tool grant.
     var canonicalToolName: String? {
         switch self {
@@ -324,8 +287,14 @@ enum ToolPolicyDurableRuleFactory {
         arguments: JSON
     ) -> ToolPolicyRule {
         let canonical = ToolNamePolicyNormalization.canonical(toolName)
+        if canonical == "bash", let command = ToolPolicyArgumentExtractor.stringValue(arguments, keys: ["command"]) {
+            let chain = ShellCommandChain(command)
+            // A chain, or a command with another one in it, is allowed only as it stands.
+            let isOneCommand = chain.segments.count == 1 && !chain.hidesCommand
+            return .argumentMatcher(toolName: canonical, pattern: isOneCommand ? chain.segments[0] : command)
+        }
         let values = ToolPolicyArgumentExtractor.extractedValues(toolName: canonical, arguments: arguments)
-        if values.count == 1, !values[0].contains("&&"), !values[0].contains("|") {
+        if values.count == 1 {
             return .argumentMatcher(toolName: canonical, pattern: values[0])
         }
         return .bareName(canonical)

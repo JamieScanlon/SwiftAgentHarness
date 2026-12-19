@@ -47,9 +47,12 @@ enum ToolCallCapabilityClassifier {
         guard let command = ToolPolicyArgumentExtractor.stringValue(arguments, keys: ["command"]) else {
             return mutatingCapability
         }
-        let segments = ShellCommandChainParser.segments(in: command)
-        guard !segments.isEmpty, !runsHiddenCommand(command) else { return mutatingCapability }
-        let allReadOnly = segments.allSatisfy(isReadOnlyBashSegment(_:))
+        let chain = ShellCommandChain(command)
+        // `test -v` runs a substitution even between single quotes, and the checks below don't read escapes.
+        guard !chain.segments.isEmpty, !chain.hidesCommand, !chain.hasEscapes, !command.contains("$("), !command.contains("`") else {
+            return mutatingCapability
+        }
+        let allReadOnly = chain.segments.allSatisfy(isReadOnlyBashSegment(_:))
         return allReadOnly ? readOnlyParallelSafeCapability : mutatingCapability
     }
 
@@ -79,45 +82,6 @@ enum ToolCallCapabilityClassifier {
 
         let commandName = basenameOfCommandToken(commandToken)
         return readOnlyCommandNames.contains(commandName) && !writesOrRuns(commandName, Array(tokens.dropFirst()))
-    }
-
-    /// Whether a command may hold another one that isn't a segment of its own, or quoting that the segments can't be
-    /// trusted to have followed.
-    private static func runsHiddenCommand(_ command: String) -> Bool {
-        if ["$(", "`", "<("].contains(where: command.contains) { return true }
-        let characters = Array(command)
-        // With a combining mark, a quote or separator is another character here and still itself to the shell.
-        if characters.contains(where: { $0.unicodeScalars.count > 1 && $0.unicodeScalars.first!.isASCII && !$0.isLetter && $0 != "\r\n" }) {
-            return true
-        }
-        func next(_ index: Int) -> Character? { index + 1 < characters.count ? characters[index + 1] : nil }
-        var quote: Character?
-        var index = 0
-        while index < characters.count {
-            let character = characters[index]
-            switch character {
-            // An escaped quote opens or closes nothing. Between single quotes a backslash is only a character.
-            case "\\" where quote != "'": return true
-            case "'", "\"":
-                if quote == nil { quote = character } else if quote == character { quote = nil }
-            case _ where quote != nil: break
-            // `$'…'` has escapes of its own.
-            case "$" where next(index) == "'": return true
-            // The body of a here-document is text, and its quotes don't pair up with the command's.
-            case "<" where next(index) == "<": return true
-            case "&":
-                guard next(index) == "&" else { return true }
-                index += 1
-            // So is a comment.
-            case "#" where index == 0 || characters[index - 1].isWhitespace || ";|&".contains(characters[index - 1]):
-                let comment = characters[index...].prefix { !$0.isNewline }
-                if comment.contains(where: { "'\"".contains($0) }) { return true }
-                index += comment.count - 1
-            default: break
-            }
-            index += 1
-        }
-        return quote != nil
     }
 
     /// The commands that run another program or change something when a certain argument asks for it.
