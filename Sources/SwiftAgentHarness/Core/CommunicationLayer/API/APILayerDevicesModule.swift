@@ -4,6 +4,7 @@ import Vapor
 /// The device service with what the API needs beside it.
 struct DevicesAPIService: Sendable {
     let service: DeviceService
+    let connections: DeviceConnections
     let openWork: @Sendable (_ deviceID: String) async throws -> DeviceOpenWork
 }
 
@@ -26,6 +27,27 @@ enum APIDeviceAuthentication {
     static func isOpenToAnyone(method: HTTPMethod, path: String) -> Bool {
         guard method == .POST else { return false }
         return ["/api/devices/pairings/claim", "/api/devices/sign-in", "/api/devices/sign-in/challenge"].contains(path)
+    }
+
+    /// Who opens a WebSocket, or the response that refuses it.
+    static func webSocketCaller(
+        _ req: Request,
+        requiresCredential: Bool,
+        validator: (any APIAccessTokenValidating)?,
+        devices: @Sendable () async -> DeviceService?
+    ) async -> Result<DeviceSessionIdentity?, RefusedUpgrade> {
+        do {
+            if let device = try await identity(from: req.headers, devices: devices) { return .success(device) }
+        } catch {
+            return .failure(RefusedUpgrade(response: APILayerDevicesModule.response(for: error as? DeviceError ?? .unavailable)))
+        }
+        let account = APISessionAuthenticatedOwnerResolver.resolve(from: req.headers, validator: validator)
+        if requiresCredential, account == nil { return .failure(RefusedUpgrade(response: missingCredential())) }
+        return .success(nil)
+    }
+
+    struct RefusedUpgrade: Error {
+        let response: Response
     }
 
     static func missingCredential() -> Response {
@@ -88,6 +110,7 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
 
     private struct DeviceResponse: Encodable {
         var device: DeviceRecord
+        var presence: DevicePresence
         var sessions: [DeviceSessionRecord]
     }
 
@@ -110,7 +133,11 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
                 let principal = try Self.principal(of: req)
                 var entries: [DeviceResponse] = []
                 for device in try await devices.service.devices(principal: principal) {
-                    entries.append(DeviceResponse(device: device, sessions: try await devices.service.sessions(deviceID: device.deviceId)))
+                    entries.append(DeviceResponse(
+                        device: device,
+                        presence: await devices.connections.presence(of: device.deviceId),
+                        sessions: try await devices.service.sessions(deviceID: device.deviceId)
+                    ))
                 }
                 return Self.json(ListResponse(devices: entries))
             }

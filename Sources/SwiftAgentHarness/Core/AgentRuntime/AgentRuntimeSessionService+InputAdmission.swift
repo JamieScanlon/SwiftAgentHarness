@@ -91,6 +91,9 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         guard conversation.lifecycle == .active else {
             throw InputAdmissionError.conversationNotActive(lifecycle: conversation.lifecycle)
         }
+        if let sessionID = command.submitter.authSource?.deviceSessionID {
+            await deps.deviceConnections.noteActivity(sessionID: sessionID)
+        }
         if let expectedRunID = command.expectedRunID {
             let current = await inFlightRunID(conversationID: conversation.id)
             guard current == expectedRunID else {

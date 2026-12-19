@@ -109,6 +109,7 @@ public actor DeviceService {
     private var challenges: [String: (deviceID: String, expiresAt: Date)] = [:]
     private var failedClaims: [Date] = []
     private let revocationObservers = Mutex<[@Sendable (Revocation) async -> Void]>([])
+    private let changeObservers = Mutex<[@Sendable (_ principal: String) async -> Void]>([])
 
     init(
         store: any DeviceStoring,
@@ -341,6 +342,7 @@ public actor DeviceService {
         devicesByID[id] = device
         let changed = device
         try await write { try await self.store.saveDevice(changed) }
+        await announceChange(principal: device.principal)
         return device
     }
 
@@ -370,11 +372,26 @@ public actor DeviceService {
         let revoked = device
         // Cut off in this process before the write, so a failing disk doesn't keep a lost device signed in.
         await announce(.device(id))
+        await announceChange(principal: principal)
         try await write { try await self.store.saveDevice(revoked) }
     }
 
     nonisolated func observeRevocations(_ observer: @escaping @Sendable (Revocation) async -> Void) {
         revocationObservers.withLock { $0.append(observer) }
+    }
+
+    /// Told when the set of an owner's devices changes, or a device's name or grants.
+    nonisolated func observeChanges(_ observer: @escaping @Sendable (_ principal: String) async -> Void) {
+        changeObservers.withLock { $0.append(observer) }
+    }
+
+    /// A device connected or went away.
+    func recordSeen(_ deviceID: String) async {
+        guard var device = devicesByID[deviceID] else { return }
+        device.lastSeenAt = now()
+        devicesByID[deviceID] = device
+        let seen = device
+        try? await write { try await self.store.saveDevice(seen) }
     }
 
     // MARK: - Private
@@ -426,6 +443,7 @@ public actor DeviceService {
             devicesByID[id] = nil
             throw error
         }
+        await announceChange(principal: principal)
         return device
     }
 
@@ -458,15 +476,16 @@ public actor DeviceService {
 
     /// Writes `lastSeenAt` at most once a minute, so an active device doesn't write on every request.
     private func noteSeen(deviceID: String) async {
-        guard var device = devicesByID[deviceID], now().timeIntervalSince(device.lastSeenAt ?? .distantPast) >= 60 else { return }
-        device.lastSeenAt = now()
-        devicesByID[deviceID] = device
-        let seen = device
-        try? await write { try await self.store.saveDevice(seen) }
+        guard let device = devicesByID[deviceID], now().timeIntervalSince(device.lastSeenAt ?? .distantPast) >= 60 else { return }
+        await recordSeen(deviceID)
     }
 
     private func announce(_ revocation: Revocation) async {
         for observer in revocationObservers.withLock({ $0 }) { await observer(revocation) }
+    }
+
+    private func announceChange(principal: String) async {
+        for observer in changeObservers.withLock({ $0 }) { await observer(principal) }
     }
 
     private func purgeExpired() {

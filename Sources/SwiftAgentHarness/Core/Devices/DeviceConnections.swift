@@ -1,0 +1,265 @@
+import Foundation
+import Logging
+
+/// The live connections of enrolled devices, and what follows from them: who is online, and which device the person
+/// is using. A device may hold several connections, one per app or window.
+public actor DeviceConnections {
+    public typealias ConnectionID = UUID
+
+    private struct Connection {
+        var identity: DeviceSessionIdentity
+        var transport: DeviceTransport
+        var surface: DeviceSurfaceState?
+        /// When the person last did something there, as far as anyone knows.
+        var lastActiveAt: Date?
+    }
+
+    private struct Subscriber {
+        var principal: String
+        var topics: Set<DeviceTopic> = []
+        var send: @Sendable (HarnessOutboundWireLine) async throws -> Void
+    }
+
+    private struct TopicKey: Hashable {
+        var topic: DeviceTopic
+        var principal: String
+    }
+
+    /// How long a device stays attended after the person last used it.
+    static let attentionWindow: TimeInterval = 5 * 60
+
+    private let devices: DeviceService
+    private let now: @Sendable () -> Date
+    private let logger: Logger?
+
+    private var connections: [ConnectionID: Connection] = [:]
+    private var subscribers: [UUID: Subscriber] = [:]
+    private var sequences: [TopicKey: Int] = [:]
+    private var publishedRegistries: [String: DevicesRegistryPayload] = [:]
+    private var attended: [String: AttentionPayload] = [:]
+    private var decay: [String: Task<Void, Never>] = [:]
+
+    init(devices: DeviceService, logger: Logger? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.devices = devices
+        self.logger = logger
+        self.now = now
+        devices.observeRevocations { [weak self] revocation in await self?.disconnect(after: revocation) }
+        devices.observeChanges { [weak self] principal in await self?.refresh(principal: principal) }
+    }
+
+    deinit {
+        for task in decay.values { task.cancel() }
+    }
+
+    // MARK: - Connections
+
+    /// Runs one device connection until `frames` ends or the device is revoked. Frames are handled in order.
+    public func serve(
+        _ identity: DeviceSessionIdentity,
+        over transport: DeviceTransport,
+        frames: AsyncStream<DeviceClientFrame>
+    ) async {
+        guard let id = await connect(identity, over: transport) else { return }
+        for await frame in frames {
+            guard connections[id] != nil else { break }
+            await receive(frame, from: id)
+        }
+        await disconnect(id)
+    }
+
+    /// `nil` when the session was revoked before the connection was up.
+    func connect(_ identity: DeviceSessionIdentity, over transport: DeviceTransport) async -> ConnectionID? {
+        let id = ConnectionID()
+        connections[id] = Connection(identity: identity, transport: transport)
+        // Looked up after registering, so a revocation lands either here or on the registered connection.
+        guard case .active = try? await devices.sessionStanding(identity.sessionId) else {
+            await close(id, reason: .revoked)
+            return nil
+        }
+        await devices.recordSeen(identity.deviceId)
+        await refresh(principal: identity.principal)
+        return connections[id] == nil ? nil : id
+    }
+
+    func receive(_ frame: DeviceClientFrame, from id: ConnectionID) async {
+        guard let connection = connections[id] else { return }
+        switch frame {
+        case .state(let state):
+            connections[id]?.surface = state
+            connections[id]?.lastActiveAt = state.foreground && state.screenLocked != true
+                ? now().addingTimeInterval(-max(0, state.idleSeconds ?? 0))
+                : nil
+            await refresh(principal: connection.identity.principal)
+        }
+    }
+
+    func disconnect(_ id: ConnectionID) async {
+        guard let connection = connections.removeValue(forKey: id) else { return }
+        await devices.recordSeen(connection.identity.deviceId)
+        await refresh(principal: connection.identity.principal)
+    }
+
+    /// The person did something through this session, such as sending a message.
+    func noteActivity(sessionID: String) async {
+        let matching = connections.filter { $0.value.identity.sessionId == sessionID }
+        guard let principal = matching.first?.value.identity.principal else { return }
+        for id in matching.keys { connections[id]?.lastActiveAt = now() }
+        await refreshAttention(principal: principal)
+    }
+
+    private func disconnect(after revocation: DeviceService.Revocation) async {
+        let cut = connections.filter { _, connection in
+            switch revocation {
+            case .session(let sessionID, _): connection.identity.sessionId == sessionID
+            case .device(let deviceID): connection.identity.deviceId == deviceID
+            }
+        }
+        // All of them first: nothing one of these sends while another closes may still count.
+        let transports = cut.keys.compactMap { connections.removeValue(forKey: $0)?.transport }
+        for transport in transports { await Self.close(transport, reason: .revoked) }
+        for principal in Set(cut.values.map(\.identity.principal)) { await refresh(principal: principal) }
+    }
+
+    private func close(_ id: ConnectionID, reason: DeviceCloseReason) async {
+        guard let connection = connections.removeValue(forKey: id) else { return }
+        await Self.close(connection.transport, reason: reason)
+    }
+
+    private static func close(_ transport: DeviceTransport, reason: DeviceCloseReason) async {
+        try? await transport.send(DeviceServerFrame.closing(reason).json)
+        await transport.close(reason)
+    }
+
+    // MARK: - Presence and attention
+
+    public func presence(of deviceID: String) -> DevicePresence {
+        let own = connections.values.filter { $0.identity.deviceId == deviceID }
+        if own.isEmpty { return .offline }
+        return own.contains { $0.surface?.foreground != false } ? .online : .backgrounded
+    }
+
+    /// The device the owner is most plausibly using now; `nil` when none was used lately.
+    public func attendedDevice(principal: String) async -> AttentionPayload.Attended? {
+        await refreshAttention(principal: principal)
+        return attended[principal]?.attended
+    }
+
+    private func registry(principal: String) async -> DevicesRegistryPayload {
+        let enrolled = (try? await devices.devices(principal: principal)) ?? []
+        return DevicesRegistryPayload(devices: enrolled.filter { !$0.isRevoked }.map { device in
+            let presence = presence(of: device.deviceId)
+            return .init(
+                deviceId: device.deviceId,
+                name: device.name,
+                deviceClass: device.deviceClass,
+                presence: presence,
+                // While it is connected the time would change with every request and say nothing.
+                lastSeenAt: presence == .offline ? device.lastSeenAt : nil
+            )
+        })
+    }
+
+    private func refresh(principal: String) async {
+        let payload = await registry(principal: principal)
+        if publishedRegistries[principal] != payload {
+            publishedRegistries[principal] = payload
+            await publish(payload, to: TopicKey(topic: .registry, principal: principal))
+        }
+        await refreshAttention(principal: principal)
+    }
+
+    private func refreshAttention(principal: String) async {
+        let cutoff = now().addingTimeInterval(-Self.attentionWindow)
+        let latest = connections.values
+            .filter { $0.identity.principal == principal && ($0.lastActiveAt ?? .distantPast) > cutoff }
+            .max { ($0.lastActiveAt ?? .distantPast) < ($1.lastActiveAt ?? .distantPast) }
+        scheduleDecay(principal: principal, lastActiveAt: latest?.lastActiveAt)
+
+        let current = attended[principal]?.attended
+        var next: AttentionPayload.Attended?
+        if let latest, let device = try? await devices.device(latest.identity.deviceId) {
+            next = .init(
+                deviceId: device.deviceId,
+                name: device.name,
+                deviceClass: device.deviceClass,
+                since: current?.deviceId == device.deviceId ? current?.since ?? now() : now(),
+                quiet: latest.surface?.quiet ?? false
+            )
+        }
+        guard attended[principal]?.attended != next || attended[principal] == nil else { return }
+        let payload = AttentionPayload(attended: next)
+        attended[principal] = payload
+        await publish(payload, to: TopicKey(topic: .attention, principal: principal))
+    }
+
+    /// Looks again when the attended device's time is up, since nothing arrives from a device nobody touches.
+    private func scheduleDecay(principal: String, lastActiveAt: Date?) {
+        decay[principal]?.cancel()
+        decay[principal] = nil
+        guard let lastActiveAt else { return }
+        let remaining = lastActiveAt.addingTimeInterval(Self.attentionWindow).timeIntervalSince(now())
+        decay[principal] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, remaining) + 0.05))
+            guard !Task.isCancelled else { return }
+            await self?.refreshAttention(principal: principal)
+        }
+    }
+
+    // MARK: - Topics
+
+    /// Subscribes to `devices/registry` or `attention`. These are state topics: a subscriber always starts from the
+    /// current value, whatever it saw before.
+    func subscribe(
+        _ subscriberID: UUID,
+        to topic: DeviceTopic,
+        principal: String,
+        send: @escaping @Sendable (HarnessOutboundWireLine) async throws -> Void
+    ) async throws {
+        var subscriber = subscribers[subscriberID] ?? Subscriber(principal: principal, send: send)
+        subscriber.topics.insert(topic)
+        subscribers[subscriberID] = subscriber
+        let key = TopicKey(topic: topic, principal: principal)
+        switch topic {
+        case .registry:
+            let payload = await registry(principal: principal)
+            publishedRegistries[principal] = payload
+            try await sendSnapshot(payload, of: key, send)
+        case .attention:
+            await refreshAttention(principal: principal)
+            try await sendSnapshot(attended[principal] ?? AttentionPayload(attended: nil), of: key, send)
+        }
+    }
+
+    func unsubscribe(_ subscriberID: UUID, from topic: DeviceTopic) {
+        subscribers[subscriberID]?.topics.remove(topic)
+    }
+
+    func removeSubscriber(_ subscriberID: UUID) {
+        subscribers[subscriberID] = nil
+    }
+
+    private func sendSnapshot(
+        _ payload: some Codable & Sendable,
+        of key: TopicKey,
+        _ send: @Sendable (HarnessOutboundWireLine) async throws -> Void
+    ) async throws {
+        let envelope = CommResourceTopicMessage(snapshot: key.topic.rawValue, seq: sequences[key] ?? 0, value: payload)
+        guard let line = HarnessOutboundWireLine.makeOrLog(from: envelope, hubLabel: "DeviceConnections", logger: logger) else { return }
+        try await send(line)
+    }
+
+    private func publish(_ payload: some Codable & Sendable, to key: TopicKey) async {
+        let seq = (sequences[key] ?? 0) + 1
+        sequences[key] = seq
+        let envelope = CommResourceTopicMessage(event: key.topic.rawValue, seq: seq, value: payload)
+        guard let line = HarnessOutboundWireLine.makeOrLog(from: envelope, hubLabel: "DeviceConnections", logger: logger) else { return }
+        for (id, subscriber) in subscribers where subscriber.principal == key.principal && subscriber.topics.contains(key.topic) {
+            do {
+                try await subscriber.send(line)
+            } catch {
+                logger?.debug("[Devices] dropping a subscriber whose connection failed: \(error)")
+                subscribers[id] = nil
+            }
+        }
+    }
+}

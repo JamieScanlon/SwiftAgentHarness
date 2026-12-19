@@ -1440,14 +1440,26 @@ public actor APILayer {
         let wireTenancyPolicy = tenancyPolicySettings
         
         // WebSocket route for chat
-        app.webSocket("ws", maxFrameSize: WebSocketMaxFrameSize(integerLiteral: Int(UInt32.max))) { req, ws in
-            
+        app.get("ws") { req async -> Response in
+            let wireDevices = await wireConversation.apiDevices()
+            let wsDevice: DeviceSessionIdentity?
+            switch await APIDeviceAuthentication.webSocketCaller(
+                req,
+                requiresCredential: wireTenancyPolicy.requireCredentialOnEveryRequest,
+                validator: wireAccessTokenValidator,
+                devices: { wireDevices?.service }
+            ) {
+            case .success(let device): wsDevice = device
+            case .failure(let refused): return refused.response
+            }
+            return req.webSocket(maxFrameSize: WebSocketMaxFrameSize(integerLiteral: Int(UInt32.max))) { req, ws in
+
             let logger = wireLogger
             let wsRequestID: String = req.headers.first(name: "request-id")
                 ?? req.headers.first(name: "x-request-id")
                 ?? req.logger[metadataKey: "request-id"]?.description
                 ?? "unknown"
-            let wsAuthenticatedOwner: UUID? = APISessionAuthenticatedOwnerResolver.resolve(
+            let wsAuthenticatedOwner: UUID? = wsDevice?.accountID ?? APISessionAuthenticatedOwnerResolver.resolve(
                 from: req.headers,
                 validator: wireAccessTokenValidator
             )
@@ -1575,6 +1587,18 @@ public actor APILayer {
                     topicRegistration.conversationsRegistryTopicHubToken = token
                 }
             }
+            let (deviceFrames, deviceFrameSink) = AsyncStream.makeStream(of: DeviceClientFrame.self)
+            if let wsDevice, let connections = wireDevices?.connections {
+                // A phone that loses its network doesn't say so; an unanswered ping closes its connection.
+                ws.pingInterval = .seconds(30)
+                let transport = DeviceTransport(
+                    send: { [weak ws] json in try await ws?.send(json) },
+                    close: { [weak ws] reason in
+                        try? await ws?.close(code: .init(codeNumber: Int(reason.webSocketCode)))
+                    }
+                )
+                Task { await connections.serve(wsDevice, over: transport, frames: deviceFrames) }
+            }
             // Stable scope for this socket's ledger row (mirrors REST X-SAH-Client-Session / cookie semantics).
             let connectionNamespace = UUID()
             
@@ -1592,6 +1616,18 @@ public actor APILayer {
                     Task {
                         await sendControlPayload(APILayer.harnessErrorPayload(message: "Invalid JSON message"))
                     }
+                    return
+                }
+                if (obj["kind"] as? String)?.hasPrefix(DeviceClientFrame.kindPrefix) == true {
+                    guard wsDevice != nil, let frame = DeviceClientFrame.decode(data) else {
+                        Task {
+                            await sendControlPayload(APILayer.harnessErrorPayload(
+                                message: wsDevice == nil ? "Only an enrolled device can send this" : "Invalid device message"
+                            ))
+                        }
+                        return
+                    }
+                    deviceFrameSink.yield(frame)
                     return
                 }
                 if let schemaErr = WebSocketCommClientControlValidator.validationError(jsonObject: obj) {
@@ -1613,6 +1649,7 @@ public actor APILayer {
                 )
                 Task {
                     await APISessionContext.$connectionNamespace.withValue(connectionNamespace) {
+                        await APISessionContext.$device.withValue(wsDevice) {
                         await APISessionContext.$authenticatedOwnerAccountID.withValue(wsAuthenticatedOwner) {
                         if let err = await WebSocketTopicSubscriptionRouter.applyCommClientControlMessage(
                             modelHub: wireModelStateHub,
@@ -1622,6 +1659,7 @@ public actor APILayer {
                             subAgentLifecycleHub: wireSubAgentLifecycleHub,
                             capabilityRegistryHub: wireCapabilityRegistryHub,
                             conversationsRegistryHub: wireConversationsRegistryHub,
+                            deviceConnections: wireDevices?.connections,
                             coordinator: wireModelInvocationCoordinator,
                             conversationSession: wireConversation,
                             chatRuntime: wireRuntime,
@@ -1659,6 +1697,7 @@ public actor APILayer {
                             )
                         }
                         }
+                        }
                     }
                 }
             }
@@ -1672,7 +1711,9 @@ public actor APILayer {
             let conversationsRegistryHubForClose = wireConversationsRegistryHub
             let subAgentLifecycleHubForClose = wireSubAgentLifecycleHub
             ws.onClose.whenComplete { _ in
+                deviceFrameSink.finish()
                 Task {
+                    await wireDevices?.connections.removeSubscriber(topicRegistration.deviceSubscriberID)
                     if let token = topicRegistration.modelTopicHubToken, let hub = topicHubForClose {
                         await hub.unregisterConnection(token)
                     }
@@ -1694,8 +1735,10 @@ public actor APILayer {
                     if let token = topicRegistration.conversationsRegistryTopicHubToken, let hub = conversationsRegistryHubForClose {
                         await hub.unregisterConnection(token)
                     }
-                    await wireRuntime.apiCancelMessageStream()
+                    // A device's connection comes and goes while its runs carry on.
+                    if wsDevice == nil { await wireRuntime.apiCancelMessageStream() }
                 }
+            }
             }
         }
     }
@@ -1739,6 +1782,7 @@ actor WebSocketOutboundSchemaViolationTracker {
 
 /// Holds per-`/ws` connection tokens for multiplexed topic hubs (model pool + conversation events + conversation state + capability registries).
 final class WebSocketTopicWireRegistration: Sendable {
+    let deviceSubscriberID = UUID()
     private let modelBox = Mutex<ModelStateTopicHub.ConnectionToken?>(nil)
     private let conversationBox = Mutex<ConversationEventsTopicHub.ConnectionToken?>(nil)
     private let conversationStateBox = Mutex<ConversationStateTopicHub.ConnectionToken?>(nil)

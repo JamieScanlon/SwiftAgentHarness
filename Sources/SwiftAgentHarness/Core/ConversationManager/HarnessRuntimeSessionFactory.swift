@@ -36,6 +36,7 @@ public enum HarnessRuntimeSessionFactory {
             let runtime = agentRuntimeSessionService
             return DevicesAPIService(
                 service: orchestratorRuntimeService.deps.devices,
+                connections: orchestratorRuntimeService.deps.deviceConnections,
                 openWork: { try await runtime.openWork(deviceID: $0) }
             )
         }

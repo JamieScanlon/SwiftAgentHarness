@@ -1,5 +1,7 @@
 import Foundation
 import NIOCore
+import NIOWebSocket
+import Synchronization
 import Testing
 import Vapor
 import VaporTesting
@@ -9,11 +11,13 @@ import VaporTesting
 struct APILayerDevicesRouteTests {
     private let clock = DeviceTestClock()
     private let service: DeviceService
+    private let connections: DeviceConnections
     private let conversationID = UUID()
 
     init() {
         let clock = clock
         service = DeviceService(store: TestDeviceStore(), now: { clock.now })
+        connections = DeviceConnections(devices: service, now: { clock.now })
     }
 
     private func withRoutes(
@@ -24,7 +28,7 @@ struct APILayerDevicesRouteTests {
         let conversation = InputRouteSupport.conversation(id: conversationID, currentRunID: nil)
         let stub = ProtocolOnlyConversationGatewayStub(
             conversationsByID: [conversationID: conversation],
-            devices: DevicesAPIService(service: service, openWork: { _ in DeviceOpenWork() })
+            devices: DevicesAPIService(service: service, connections: connections, openWork: { _ in DeviceOpenWork() })
         )
         let api = APILayer(port: 0)
         await api.setTenancyPolicySettings(TenancyPolicySettings(
@@ -158,5 +162,65 @@ struct APILayerDevicesRouteTests {
         #expect(submitter.inputTrustRaw == TrustLevel.userDirect.rawValue)
         #expect(submitter.senderIsOwner == true)
         #expect(submitter.principal == InputSubmitter.localPrincipal)
+    }
+
+    /// A WebSocket client that keeps what it receives.
+    private final class SocketClient: Sendable {
+        private let received = Mutex<[String]>([])
+        private let socket = Mutex<WebSocket?>(nil)
+        var messages: [String] { received.withLock { $0 } }
+        var closeCode: WebSocketErrorCode? { socket.withLock { $0?.closeCode } }
+        var isClosed: Bool { socket.withLock { $0?.isClosed ?? false } }
+
+        func connect(port: Int, token: String?) async throws {
+            var headers = HTTPHeaders()
+            if let token { headers.bearerAuthorization = BearerAuthorization(token: token) }
+            try await WebSocket.connect(to: "ws://127.0.0.1:\(port)/ws", headers: headers) { [self] ws in
+                ws.onText { _, text in self.received.withLock { $0.append(text) } }
+                socket.withLock { $0 = ws }
+            }
+        }
+
+        func send(_ text: String) async throws {
+            let ws = try #require(socket.withLock { $0 })
+            try await ws.send(text)
+        }
+    }
+
+    @Test("Over a real WebSocket: a dead token is refused, presence follows the connection, revocation closes it")
+    func webSocket() async throws {
+        let mac = try await service.enrolled()
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        try await withRoutes(requiresCredential: true) { app async throws in
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            do {
+                for token in [nil, "sahd_made-up"] {
+                    await #expect(throws: (any Error).self) { try await SocketClient().connect(port: port, token: token) }
+                }
+                let (watcher, client) = (SocketClient(), SocketClient())
+                try await watcher.connect(port: port, token: mac.token)
+                try await watcher.send(#"{"kind":"subscribe","topic":"devices/registry"}"#)
+                try await client.connect(port: port, token: phone.token)
+                await waitUntil(timeoutMS: 10_000) {
+                    await connections.presence(of: phone.identity.deviceId) == .online
+                }
+                try await client.send(#"{"kind":"device_state","foreground":false}"#)
+                await waitUntil(timeoutMS: 10_000) {
+                    watcher.messages.contains { $0.contains("devices") && $0.contains("backgrounded") }
+                }
+                #expect(watcher.messages.contains { $0.contains("backgrounded") })
+
+                try await service.revokeDevice(phone.identity.deviceId, principal: InputSubmitter.localPrincipal)
+                await waitUntil(timeoutMS: 10_000) { client.isClosed }
+                #expect(client.messages.contains(#"{"kind":"closing","reason":"revoked"}"#))
+                #expect(client.isClosed)
+                #expect(!watcher.isClosed)
+            } catch {
+                await app.server.shutdown()
+                throw error
+            }
+            await app.server.shutdown()
+        }
     }
 }

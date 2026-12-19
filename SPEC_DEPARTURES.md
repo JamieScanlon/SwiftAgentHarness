@@ -29,6 +29,7 @@ Spec pages are named relative to `harness-template/`. Numbered lists are numbere
 - [Secrets](#secrets)
 - [MCP client](#mcp-client)
 - [Triggers](#triggers)
+- [Placement and devices](#placement-and-devices)
 
 ## Agent Runtime
 
@@ -686,10 +687,18 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 6. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
    account token alone isn't enough. Listing and revoking work with an account token, so a lost phone can be cut off
    from anywhere.
+7. **Presence is new here.** The spec derives device presence from an existing client-presence map. Swift had none, so
+   the map of live connections in `DeviceConnections` is that map. A WebSocket ping every 30 seconds takes the place of
+   a TTL. Connections without a device session aren't in it.
+8. **State topics don't replay.** `devices/registry` and `attention` answer a subscribe with the current value whatever
+   `since` says. Only the latest value matters.
+9. **Closing a socket cancels the run only for callers without a device.** The older behaviour stays for clients that
+   don't sign in with a device key. A device's connection can drop and come back while its runs carry on.
 
 ### Questions for the spec
 
 1. **`RiskClass` is used but never defined.** Swift uses `read < write < execute < elevated`.
 2. **The first device.** Enrollment needs an already trusted device, and nothing says how the first one gets in. Swift
    lets the process running the Gateway enroll it.
-3. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.
+3. **Attention decay.** No number is given. Swift uses five minutes since the last reported touch.
+4. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.

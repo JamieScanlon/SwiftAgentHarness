@@ -89,6 +89,9 @@ extension HarnessRuntimeSession {
     /// The owner's devices. The process running the Gateway enrolls the first one here.
     public nonisolated var devices: DeviceService { runtimeDependencies.devices }
 
+    /// The devices connected now. The app around an embedded Gateway connects its own device here.
+    public nonisolated var deviceConnections: DeviceConnections { runtimeDependencies.deviceConnections }
+
     /// Plugs in the check a captured requester's authority goes through before the harness acts for them with nobody
     /// present: a restart continuation, a delayed followup, a wake.
     public func setRequesterAuthorityChecker(_ checker: any RequesterAuthorityChecking) {
