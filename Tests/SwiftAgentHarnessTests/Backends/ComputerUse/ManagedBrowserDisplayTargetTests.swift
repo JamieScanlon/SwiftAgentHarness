@@ -31,6 +31,7 @@ struct ManagedBrowserDisplayTargetTests {
         /// Whether a field that was typed into still has focus.
         var focusAfterTyping = "focused"
         private var blockedOnDialog: [CheckedContinuation<Void, Never>] = []
+        var isBlockedOnDialog: Bool { !blockedOnDialog.isEmpty }
         private(set) var calls: [(method: String, params: JSON)] = []
         private(set) var shutdowns = 0
         private var continuations: [AsyncStream<CDPEvent>.Continuation] = []
@@ -630,12 +631,10 @@ struct ManagedBrowserDisplayTargetTests {
         let fixture = try await Self.fixture()
         await fixture.browser.setConfirmOnClick("Leave?")
         let observation = try await Self.observe(fixture)
-        let clock = ContinuousClock()
-        let started = clock.now
         let outcome = try #require(try await fixture.target.act(
             fixture.lease, ActionBatch([.click(at: .point(DisplayPoint(x: 10, y: 10), observation: observation.id))])
         ).first)
-        #expect(clock.now - started < .seconds(5))
+        #expect(await fixture.browser.isBlockedOnDialog, "the page still hasn't answered the click")
         #expect(outcome.evidence?.contains("opened a confirm dialog") == true, "\(outcome)")
         #expect(outcome.escalation == .observe)
         let dialog = try await Self.observe(fixture)

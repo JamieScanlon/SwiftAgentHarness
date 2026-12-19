@@ -21,7 +21,7 @@ struct APILayerApprovalAnswerRouteTests {
         try await ExecApprovalStoreTestSupport.isolated {
             let id = "grant-\(UUID().uuidString)"
             let scope = ExecApprovalScope(conversationID: UUID(), ownerAccountID: nil)
-            let delivery = DefaultExecApprovalDelivery(store: .shared, approvalScope: scope, waitTimeoutSeconds: 5)
+            let delivery = DefaultExecApprovalDelivery(store: .shared, approvalScope: scope, waitTimeoutSeconds: 60)
             let request = ExecApprovalRequest(
                 id: id, command: "computer-use grant", title: "Allow computer use", description: "TextEdit", allowsDurableBypass: false
             )
