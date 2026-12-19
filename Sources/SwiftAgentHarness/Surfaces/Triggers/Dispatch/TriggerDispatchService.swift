@@ -211,7 +211,7 @@ struct TriggerDispatchService: Sendable {
                 text: built.userMessageBody,
                 systemReminder: mergedReminder.isEmpty ? nil : mergedReminder,
                 inputTrustRaw: TriggerTrustCodec.inputTrustRaw(for: resolved.trust),
-                resolvedInputTrustClass: TriggerTrustCodec.executionPolicyClass(for: resolved.trust),
+                resolvedInputTrustClass: resolved.trust.policyClass,
                 enableTools: resolved.enableTools,
                 enableAgents: resolved.enableAgents,
                 originSurface: resolved.sourceMetadata["channel"] ?? resolved.source.rawValue,

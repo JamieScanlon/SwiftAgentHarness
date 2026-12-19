@@ -30,19 +30,21 @@ enum MessageOutputTurnConfiguration {
         return configuration
     }
 
-    /// Stamps first-party interactive surfaces with direct-user-entry trust when input trust is omitted.
+    /// Stamps first-party interactive surfaces as the user typing, when nothing has decided the input's trust yet.
+    /// A policy class without a trust level is a decision: the API's, about a caller that only claims a surface.
     static func applyingDirectUserEntryTrustWhenEligible(
         to configuration: AgentRuntimeTurnConfiguration
     ) -> AgentRuntimeTurnConfiguration {
         var out = configuration
-        guard MessageInputTrustCodec.sanitizedInputTrustRaw(out.inputTrustRaw) == nil else {
+        guard MessageInputTrustCodec.sanitizedInputTrustRaw(out.inputTrustRaw) == nil,
+              out.resolvedInputTrustClass == nil else {
             return out
         }
         guard let surface = out.originSurface,
               surface == InteractiveSurfaceID.tui || surface == InteractiveSurfaceID.cli else {
             return out
         }
-        out.inputTrustRaw = MessageInputTrust.directUserEntry.rawValue
+        out.inputTrustRaw = TrustLevel.userDirect.rawValue
         out.resolvedInputTrustClass = .trusted
         return out
     }
@@ -192,15 +194,15 @@ extension ComposerSubmission {
     ) -> AgentRuntimeTurnConfiguration {
         var baseWithProvenance = base
         baseWithProvenance.inputTrustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(provenance.inputTrustRaw)
-        if baseWithProvenance.resolvedInputTrustClass == nil {
-            baseWithProvenance.resolvedInputTrustClass = MessageInputTrustCodec.safePolicyClass(
-                raw: baseWithProvenance.inputTrustRaw
+        var configuration = MessageOutputTurnConfiguration.applyingDirectUserEntryTrustWhenEligible(
+            to: MessageOutputTurnConfiguration.forInteractiveSend(
+                base: baseWithProvenance,
+                originSurface: provenance.originSurface,
+                harness: harness
             )
-        }
-        return MessageOutputTurnConfiguration.applyingDirectUserEntryTrustWhenEligible(to: MessageOutputTurnConfiguration.forInteractiveSend(
-            base: baseWithProvenance,
-            originSurface: provenance.originSurface,
-            harness: harness
-        ))
+        )
+        configuration.resolvedInputTrustClass = configuration.resolvedInputTrustClass
+            ?? MessageInputTrustCodec.safePolicyClass(raw: configuration.inputTrustRaw)
+        return configuration
     }
 }

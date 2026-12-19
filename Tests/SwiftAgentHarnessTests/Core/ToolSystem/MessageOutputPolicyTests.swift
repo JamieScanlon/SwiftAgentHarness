@@ -102,7 +102,7 @@ struct MessageOutputTurnConfigurationTests {
     @Test("CLI send stamps direct user entry trust")
     func cliSendTrustStamp() {
         let configuration = MessageOutputTurnConfiguration.forCLISend()
-        #expect(configuration.inputTrustRaw == MessageInputTrust.directUserEntry.rawValue)
+        #expect(configuration.inputTrustRaw == TrustLevel.userDirect.rawValue)
         #expect(configuration.resolvedInputTrustClass == .trusted)
     }
 
@@ -114,7 +114,7 @@ struct MessageOutputTurnConfigurationTests {
         )
         let configuration = submission.runtimeTurnConfiguration()
         #expect(configuration.originSurface == InteractiveSurfaceID.tui)
-        #expect(configuration.inputTrustRaw == MessageInputTrust.directUserEntry.rawValue)
+        #expect(configuration.inputTrustRaw == TrustLevel.userDirect.rawValue)
         #expect(configuration.resolvedInputTrustClass == .trusted)
         #expect(configuration.ephemeralSystemReminder?.contains("message") == true)
     }
@@ -162,7 +162,7 @@ struct MessageOutputTurnConfigurationTests {
         let explicit = AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.tui)
         let merged = MessageOutputTurnConfiguration.applyingInteractiveSendDefaults(to: explicit)
         #expect(merged.originSurface == InteractiveSurfaceID.tui)
-        #expect(merged.inputTrustRaw == MessageInputTrust.directUserEntry.rawValue)
+        #expect(merged.inputTrustRaw == TrustLevel.userDirect.rawValue)
         #expect(merged.resolvedInputTrustClass == .trusted)
     }
 
@@ -171,18 +171,18 @@ struct MessageOutputTurnConfigurationTests {
         let explicit = AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.cli)
         let merged = MessageOutputTurnConfiguration.applyingInteractiveSendDefaults(to: explicit)
         #expect(merged.originSurface == InteractiveSurfaceID.cli)
-        #expect(merged.inputTrustRaw == MessageInputTrust.directUserEntry.rawValue)
+        #expect(merged.inputTrustRaw == TrustLevel.userDirect.rawValue)
         #expect(merged.resolvedInputTrustClass == .trusted)
     }
 
     @Test("Interactive send defaults do not upgrade explicit automation trust on TUI")
     func interactiveSendDefaultsPreservesExplicitAutomationTrust() {
         let explicit = AgentRuntimeTurnConfiguration(
-            inputTrustRaw: MessageInputTrust.automation.rawValue,
+            inputTrustRaw: TrustLevel.userDeferred.rawValue,
             originSurface: InteractiveSurfaceID.tui
         )
         let merged = MessageOutputTurnConfiguration.applyingInteractiveSendDefaults(to: explicit)
-        #expect(merged.inputTrustRaw == MessageInputTrust.automation.rawValue)
+        #expect(merged.inputTrustRaw == TrustLevel.userDeferred.rawValue)
         #expect(merged.resolvedInputTrustClass == nil)
         #expect(MessageInputTrustCodec.safePolicyClass(raw: merged.inputTrustRaw) == .lowTrust)
     }

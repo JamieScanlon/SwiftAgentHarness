@@ -15,6 +15,17 @@ public enum TrustLevel: String, Codable, Sendable, Equatable, Hashable, CaseIter
     /// Anyone or anything else.
     case unknownParty = "unknown-party"
 
+    /// Names that were stored before there was one vocabulary.
+    static let retiredNames: [String: TrustLevel] = [
+        "user": .userDirect,
+        "direct_user_entry": .userDirect,
+        "automation": .userDeferred,
+        "scripted": .userDeferred,
+        "trigger": .userDeferred,
+        "channel-trusted": .knownParty,
+        "channel-untrusted": .unknownParty,
+    ]
+
     /// Reads a stored or wire value, including the names used before there was one vocabulary.
     ///
     /// Returns `nil` when nothing is stored. A value that isn't recognized is ``unknownParty``.
@@ -22,12 +33,25 @@ public enum TrustLevel: String, Codable, Sendable, Equatable, Hashable, CaseIter
         guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !value.isEmpty else {
             return nil
         }
-        if let level = TrustLevel(rawValue: value) { return level }
-        switch value {
-        case "user", "direct_user_entry": return .userDirect
-        case "automation", "scripted": return .userDeferred
-        case "harness_injected": return .system
-        default: return .unknownParty
+        return TrustLevel(rawValue: value) ?? retiredNames[value] ?? .unknownParty
+    }
+
+    /// How execution and context policy treat this source.
+    public var policyClass: TrustPolicyClass {
+        switch self {
+        case .system, .userDirect, .knownParty: .trusted
+        case .userDeferred, .unknownParty: .lowTrust
+        }
+    }
+
+    /// Higher means more caution.
+    var risk: Int {
+        switch self {
+        case .system: 0
+        case .userDirect: 1
+        case .knownParty: 2
+        case .userDeferred: 3
+        case .unknownParty: 4
         }
     }
 }

@@ -28,7 +28,7 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
         session: EmbeddedHarnessAPISession,
         headers additionalHeaders: HTTPHeaders = [:],
         body: ByteBuffer? = nil,
-        automation: AutomationReference? = nil
+        source: InProcessInputSource? = nil
     ) async throws -> EmbeddedLoopbackHTTPResponse {
         let normalizedPath = Self.normalizeAPIPath(path)
         var headers = additionalHeaders
@@ -44,7 +44,7 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             path: normalizedPath,
             headers: headers,
             body: body ?? ByteBufferAllocator().buffer(capacity: 0),
-            automation: automation
+            source: source
         )
     }
 
@@ -102,7 +102,12 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
         if let idempotencyKey = request.idempotencyKey {
             headers.replaceOrAdd(name: APIInputAdmissionHTTP.idempotencyKeyHeader, value: idempotencyKey)
         }
-        let effectiveInputTrust = request.inputTrust ?? MessageInputTrust.directUserEntry.rawValue
+        let source = InProcessInputSource(
+            trust: TrustLevel.decoding(stored: request.inputTrust) ?? .userDirect,
+            surface: request.originSurface ?? InteractiveSurfaceID.cli,
+            senderID: request.originSenderID,
+            automation: request.automation
+        )
         let chatRequest = ChatRequest(
             conversationID: conversationID.uuidString,
             message: request.message,
@@ -110,9 +115,9 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             includeTools: request.includeTools,
             includeAgents: request.includeAgents,
             expectedPreviousTailHarnessMessageID: request.expectedPreviousTailHarnessMessageID,
-            inputTrust: effectiveInputTrust,
-            originSurface: request.originSurface ?? InteractiveSurfaceID.cli,
-            originSenderID: request.originSenderID,
+            inputTrust: source.trust?.rawValue,
+            originSurface: source.surface,
+            originSenderID: source.senderID,
             originSenderIsNonOwner: request.originSenderIsNonOwner,
             kind: request.kind == .message ? nil : request.kind,
             delivery: request.delivery,
@@ -126,7 +131,7 @@ public actor EmbeddedHarnessAPIClient: HarnessMutationTransporting {
             session: session,
             headers: headers,
             body: ByteBuffer(data: data),
-            automation: request.automation
+            source: source
         )
         guard response.status == .created || response.status == .ok || response.status == .accepted else {
             throw HarnessMutationTransportError.unexpectedStatus(response.status)

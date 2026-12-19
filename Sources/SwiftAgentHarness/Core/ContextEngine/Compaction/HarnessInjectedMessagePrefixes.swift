@@ -31,7 +31,7 @@ enum HarnessInjectedMessageMetadata {
     static let inputTrustRaw = "harness_injected"
 
     static func isHarnessInjected(_ message: Message) -> Bool {
-        if MessageInputTrustCodec.sanitizedInputTrustRaw(message.inputTrustRaw) == inputTrustRaw {
+        if message.inputTrustRaw?.trimmingCharacters(in: .whitespacesAndNewlines) == inputTrustRaw {
             return true
         }
         guard message.role == .system else { return false }

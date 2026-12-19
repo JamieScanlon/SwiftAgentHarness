@@ -2,14 +2,22 @@ import Foundation
 import NIOCore
 import Vapor
 
-/// The automation behind an in-process request. Only ``EmbeddedHarnessInProcessHTTP`` stores it, so a handler that
-/// finds one knows the harness itself fired the request.
-private struct RequestAutomationKey: StorageKey {
-    typealias Value = AutomationReference
+/// What the harness knows about an input it submits to itself: how far to trust it, and who or what sent it.
+struct InProcessInputSource: Sendable, Equatable {
+    var trust: TrustLevel?
+    var surface: String?
+    var senderID: String?
+    var automation: AutomationReference?
+}
+
+/// Only ``EmbeddedHarnessInProcessHTTP`` stores this, so a handler that finds one knows the harness itself sent the
+/// request. The same facts in a request body are claims.
+private struct RequestInputSourceKey: StorageKey {
+    typealias Value = InProcessInputSource
 }
 
 extension Request {
-    var firedByAutomation: AutomationReference? { storage[RequestAutomationKey.self] }
+    var inProcessInputSource: InProcessInputSource? { storage[RequestInputSourceKey.self] }
 }
 
 /// Dispatches HTTP requests through a Vapor application's route pipeline without a listen socket.
@@ -20,7 +28,7 @@ enum EmbeddedHarnessInProcessHTTP {
         path: String,
         headers: HTTPHeaders,
         body: ByteBuffer,
-        automation: AutomationReference? = nil
+        source: InProcessInputSource? = nil
     ) async throws -> EmbeddedLoopbackHTTPResponse {
         try await app.asyncBoot()
 
@@ -41,7 +49,7 @@ enum EmbeddedHarnessInProcessHTTP {
             logger: app.logger,
             on: eventLoop
         )
-        request.storage[RequestAutomationKey.self] = automation
+        request.storage[RequestInputSourceKey.self] = source
 
         let response = try await app.responder.respond(to: request).get()
         let responseBody = try await response.body.collect(on: eventLoop).get()

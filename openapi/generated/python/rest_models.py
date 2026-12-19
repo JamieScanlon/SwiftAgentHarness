@@ -784,7 +784,7 @@ class ChatRequest(BaseModel):
     )
     inputTrust: Optional[str] = Field(
         None,
-        description='Optional user-input trust string. Known values include `direct_user_entry`, `automation`,\nand `scripted`. Unknown non-empty values are accepted for forward compatibility and mapped\nto the server trust-policy safe default class.\n',
+        description='The server decides trust from how the request was authenticated. A caller may only lower it, to say it\nis relaying someone else\'s words: `user-deferred`, `known-party` or `unknown-party`. An unrecognized\nvalue counts as `unknown-party`; a claim of more trust is ignored.\n',
     )
 
 

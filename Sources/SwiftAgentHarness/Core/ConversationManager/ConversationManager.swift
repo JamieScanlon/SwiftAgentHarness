@@ -1113,6 +1113,7 @@ final class ConversationManager {
             )
             updated.lineageKind = .root
             updated.origin = .system
+            updated.originTrust = trigger.trust
             updated.modeProfileID = updated.modeProfileID ?? "trigger-host"
             updated.updatedAt = Date()
             conversations[index] = updated
@@ -1144,6 +1145,7 @@ final class ConversationManager {
         var patch = SessionConversationUpdatePatch()
         patch.lineageKind = .set(.root)
         patch.origin = .set(.system)
+        patch.originTrust = .set(trigger.trust)
         patch.metadataJSON = .set(record.metadataJSON)
         patch.modeProfileID = .set(record.modeProfileID)
         patch.updatedAt = .set(Date())

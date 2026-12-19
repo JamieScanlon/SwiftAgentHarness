@@ -9,13 +9,6 @@ enum SubAgentPermissionPolicy: String, Codable, Sendable, Equatable {
     case askUser = "ask-user"
 }
 
-enum SubAgentTrustLevel: String, Codable, Sendable, Equatable {
-    case system
-    case userDeferred = "user-deferred"
-    case knownParty = "known-party"
-    case unknownParty = "unknown-party"
-}
-
 public struct SubAgentHostingPolicy: Sendable, Codable, Equatable {
     public var hostPersonaID: String?
     public var delegationAllowlist: [String]
@@ -422,7 +415,7 @@ struct SubAgentRegistryEntry: Codable, Sendable, Equatable {
     var maxRecursionDepth: Int?
     var streaming: Bool?
     var longRunning: Bool?
-    var defaultTrustLevel: SubAgentTrustLevel
+    var defaultTrustLevel: TrustLevel
     var permissionPolicy: SubAgentPermissionPolicy
     var hostingPolicy: SubAgentHostingPolicy
     var limits: SubAgentLimits
@@ -439,7 +432,7 @@ struct SubAgentRegistryEntry: Codable, Sendable, Equatable {
         maxRecursionDepth: Int? = nil,
         streaming: Bool? = nil,
         longRunning: Bool? = nil,
-        defaultTrustLevel: SubAgentTrustLevel = .unknownParty,
+        defaultTrustLevel: TrustLevel = .unknownParty,
         permissionPolicy: SubAgentPermissionPolicy = .askUser,
         hostingPolicy: SubAgentHostingPolicy = SubAgentHostingPolicy(),
         limits: SubAgentLimits = SubAgentLimits(),
@@ -491,7 +484,7 @@ extension SubAgentRegistryEntry {
 protocol SubAgentToolClassifying: Sendable {
     func isDelegateTool(entry: ToolRegistryEntry) -> Bool
     func permissionPolicy(for entry: ToolRegistryEntry) -> SubAgentPermissionPolicy
-    func trustLevel(for entry: ToolRegistryEntry) -> SubAgentTrustLevel
+    func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel
     func maxRecursionDepth(for entry: ToolRegistryEntry) -> Int?
 }
 
@@ -703,7 +696,7 @@ struct SubAgentDelegationContext: Sendable {
     var resolvedAgentID: String?
     var transportKind: SubAgentTransportKind
     var effectivePermissionPolicy: SubAgentPermissionPolicy
-    var effectiveTrustLevel: SubAgentTrustLevel
+    var effectiveTrustLevel: TrustLevel
     var handleID: String?
     var runID: UUID?
     var selectedViaQuery: Bool
@@ -883,7 +876,7 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         }
     }
 
-    func trustLevel(for entry: ToolRegistryEntry) -> SubAgentTrustLevel {
+    func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel {
         switch resolvedTransportKind(for: entry) {
         case .a2a:
             return .knownParty
@@ -1132,7 +1125,7 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         case .inProcess: .askParent
         case .unknown: .askUser
         }
-        let effectiveTrust: SubAgentTrustLevel = switch effectiveTransport {
+        let effectiveTrust: TrustLevel = switch effectiveTransport {
         case .a2a: .knownParty
         case .acpStdio, .customEndpoint: .unknownParty
         case .inProcess: .system

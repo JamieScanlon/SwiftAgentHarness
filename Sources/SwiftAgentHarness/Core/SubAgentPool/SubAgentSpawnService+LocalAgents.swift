@@ -435,7 +435,7 @@ extension SubAgentSpawnService {
             childConversationID: childConversationID,
             delegateToolName: delegateToolName,
             phase: Self.lifecyclePhase(for: outcome),
-            defaultTrustLevel: SubAgentTrustLevel.system.rawValue,
+            defaultTrustLevel: TrustLevel.system.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askParent.rawValue,
             approvalRoute: .parent,
             toolCallID: toolCallID,

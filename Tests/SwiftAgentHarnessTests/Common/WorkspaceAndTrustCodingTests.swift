@@ -11,7 +11,7 @@ struct WorkspaceAndTrustCodingTests {
         for level in TrustLevel.allCases { #expect(TrustLevel.decoding(stored: level.rawValue) == level) }
         let retired: [(String, TrustLevel)] = [
             ("user", .userDirect), ("direct_user_entry", .userDirect), (" User ", .userDirect),
-            ("automation", .userDeferred), ("scripted", .userDeferred), ("harness_injected", .system),
+            ("automation", .userDeferred), ("scripted", .userDeferred),
             ("made-up", .unknownParty), ("owner", .unknownParty),
         ]
         for (raw, level) in retired { #expect(TrustLevel.decoding(stored: raw) == level, "\(raw)") }

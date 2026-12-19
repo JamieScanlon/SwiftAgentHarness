@@ -96,7 +96,7 @@ struct SubAgentTransportKindResolutionTests {
             case .inProcess: .askParent
             case .a2a, .acpStdio, .customEndpoint, .unknown: .askUser
             }
-            let expectedTrust: SubAgentTrustLevel = switch classified {
+            let expectedTrust: TrustLevel = switch classified {
             case .inProcess: .system
             case .a2a: .knownParty
             case .acpStdio, .customEndpoint, .unknown: .unknownParty

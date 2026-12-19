@@ -22,7 +22,7 @@ struct SubAgentRemoteTransportSessionStoreTests {
             correlation: correlation,
             parentConversationID: parentConversationID,
             delegateToolName: "delegate_remote",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running
         )

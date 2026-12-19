@@ -2412,15 +2412,16 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         }
 
         let images = APILayerImageLoader.loadImages(names: chatRequest.imageNames, logger: dependencies.logger)
-        let inputTrustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(chatRequest.inputTrust)
+        let source = req.inProcessInputSource
+        let inputTrustRaw = APIInputAdmissionHTTP.trust(claimed: chatRequest.inputTrust, source: source)?.rawValue
         let resolvedTrustClass = MessageInputTrustCodec.safePolicyClass(raw: inputTrustRaw)
         let expectedTail = ifMatch != nil
             ? APILayer.parseMessageTailIfMatch(ifMatch)
             : chatRequest.expectedPreviousTailHarnessMessageID
         // Resolved server-side from the authenticated principal, never from the request body: the
         // ownership verdict is what control-plane tool policy keys off, so a caller must not be able
-        // to assert it. `originSurface`/`originSenderID` below are client-supplied provenance and
-        // carry no authority.
+        // to assert it. A sender counts only when the harness itself names one; `originSurface` is
+        // client-supplied, picks how replies are shown, and carries no authority.
         //
         // An unreadable conversation yields `nil`, not `false`. `apiGetConversation` also returns
         // `nil` for a soft-deleted row, and "we could not determine ownership" is a different claim
@@ -2442,21 +2443,17 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             inputTrustRaw: inputTrustRaw,
             resolvedInputTrustClass: resolvedTrustClass,
             originSurface: chatRequest.originSurface,
-            originSenderID: chatRequest.originSenderID,
+            originSenderID: source?.senderID,
             originSenderIsOwner: senderIsOwner
         )
         let origin = APIInputAdmissionHTTP.origin(requested: chatRequest.inputOrigin, inputTrustRaw: inputTrustRaw)
         let submitter = InputSubmitter(
-            principal: APIInputAdmissionHTTP.principal(originSenderID: chatRequest.originSenderID),
+            principal: APIInputAdmissionHTTP.principal(originSenderID: source?.senderID),
             inputTrustRaw: inputTrustRaw,
             senderIsOwner: senderIsOwner,
             origin: origin,
-            authSource: req.firedByAutomation?.authSource ?? APIInputAdmissionHTTP.authSource(
-                originSenderID: chatRequest.originSenderID,
-                originSurface: chatRequest.originSurface,
-                origin: origin
-            ),
-            automation: req.firedByAutomation
+            authSource: APIInputAdmissionHTTP.authSource(source: source, origin: origin),
+            automation: source?.automation
         )
         let requestID: String?
         do {

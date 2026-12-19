@@ -66,22 +66,16 @@ sub-agent-pool sections it links to.
    always `true`. The harness has no admission-time capability probe for the run's model, so an image steer is
    not refused there. Image handling falls back to the attachment pipeline at delivery.
 
-5. **Trust vocabulary.** The spec orders `owner > user > channel-trusted > channel-untrusted` and leaves out
-   `trigger`. Swift maps its persisted trust strings onto that order in `InputTrustRank.resolve`:
-   - an affirmative ownership verdict is `owner`
-   - absent, `direct_user_entry`, `user-direct` and `system` are `user`
-   - `known-party` is `channel-trusted`
-   - `unknown-party` and any unrecognized value are `channel-untrusted`
-   - `automation`, `scripted` and `user-deferred` are trigger-class
-
-   There is no `delegate` rank. Sub-agent runs aren't admission targets here.
+5. **A body may lower trust.** The spec never reads trust from a request body. Swift ignores any claim of more trust,
+   but honours `inputTrust` when it lowers the caller's own (`user-deferred`, `known-party`, `unknown-party`), so a
+   client that relays someone else's words can say so. `InputTrustRank.resolve` ranks the stored level as the spec
+   does, and an unrecognized value ranks lowest.
 
 6. **Principal.** A principal is `account:<uuid>` for an authenticated owner account, `sender:<id>` for a
-   channel sender, and otherwise the local caller (`local`).
+   channel sender named by an in-process channel dispatch, and otherwise the local caller (`local`).
 
-7. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's
-   `content`) and `inputTrust` (the spec's `trustClass`). `GET /inputs` reports `trustClass` as the persisted raw
-   trust string, or `user` when it is absent. `runOptions.model` is a model slug.
+7. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's `content`).
+   `GET /inputs` reports `trust`, absent for a direct API caller. `runOptions.model` is a model slug.
 
 8. **Unknown chain opener.** A run's chain opener is remembered in memory and in the durable queue record (the
    last 16 runs per conversation). If it's unknown, for example for a run from before this feature or one that
@@ -523,7 +517,7 @@ is silent or ambiguous, and gaps worth revisiting. How to set decision models up
 | Topic | Behavior |
 |---|---|
 | Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident concern would also land in the act band. The gate therefore requires `clear` as well as `act`, and evaluates concerns against the separate `denyPolicy`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
-| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`direct_user_entry`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
+| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`system`, `user-direct`, `known-party`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
 | Gatekeeper wire contract | `approvalResolutionKind` and `approvalSource` gain `classifier`, and the lifecycle `source` is `runtime.approvalClassifier`. |
 | Model routing scope | Only the per-turn `main` model and `decide` rank stages are routed. `compactor`, `background-small`, and `subagent` aren't resolved through role bindings in this codebase. Cache warmth is approximated by "has history on the current model", because the Pool has no per-model cache telemetry. |
 | Route receipt schema | `openapi/schemas/ws/route-receipt-wire.schema.json`. The generated Python enum was updated by hand. The bundled TUI doesn't render receipts yet. |

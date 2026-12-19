@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.42.0
+  version: 1.43.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -108,6 +108,8 @@ info:
     **v1.41.0:** Questions from MCP servers (elicitation). **`GET /conversations/{id}/elicitations`** lists those waiting for a person; answer one by signalling its **`id`** with **`POST /conversations/{id}/runs/{runId}/signals/{key}`**. The call waits parked, so a question outlives a restart.
 
     **v1.42.0:** Workspaces name a device as well as a path. Create and patch payloads take **`workspace`** (`{deviceId?, root}`); **`cwd`** still works and names a path on the Gateway. A conversation created without one has none, where it used to get the server's own directory. Changing it during a run answers **409** `workspace_change_run_in_progress`. New: **`GET /projects`** lists projects and where each is checked out, and **`PUT /projects/location`** moves one checkout to another project or a new one.
+
+    **v1.43.0:** Trust uses one vocabulary everywhere: `system`, `user-direct`, `user-deferred`, `known-party`, `unknown-party`. The server sets it from how a request was authenticated; **`inputTrust`** on a message can only lower it, and a sender id in the body no longer counts as the authenticated principal. **`PendingInput.trustClass`** is now the optional **`trust`**.
 
 servers:
   - url: "{origin}/api"
@@ -4438,7 +4440,7 @@ components:
 
     PendingInput:
       type: object
-      required: [inputId, conversationId, delivery, trustClass, principal, acceptedAt, state]
+      required: [inputId, conversationId, delivery, principal, acceptedAt, state]
       properties:
         inputId:
           type: string
@@ -4455,8 +4457,10 @@ components:
           description: Set for a steer.
         content:
           $ref: "#/components/schemas/PendingInputContent"
-        trustClass:
+        trust:
           type: string
+          enum: [system, user-direct, user-deferred, known-party, unknown-party]
+          description: How the input was authenticated. Absent for a direct API caller, which ranks as a user.
         principal:
           type: string
         runOptions:
@@ -4819,9 +4823,9 @@ components:
         inputTrust:
           type: string
           description: |
-            Optional user-input trust string. Known values include `direct_user_entry`, `automation`,
-            and `scripted`. Unknown non-empty values are accepted for forward compatibility and mapped
-            to the server trust-policy safe default class.
+            The server decides trust from how the request was authenticated. A caller may only lower it, to say it
+            is relaying someone else's words: `user-deferred`, `known-party` or `unknown-party`. An unrecognized
+            value counts as `unknown-party`; a claim of more trust is ignored.
         kind:
           type: string
           enum: [message, continue]

@@ -15,7 +15,7 @@ struct SubAgentACPDelegateStreamMapper {
             delegateToolName: session.delegateToolName,
             asyncHandleID: session.correlation.completionHandleID,
             phase: .running,
-            eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            eventTrustLevel: TrustLevel.unknownParty.rawValue,
             defaultTrustLevel: session.defaultTrustLevel,
             permissionPolicy: session.permissionPolicy,
             updatedAt: Date()

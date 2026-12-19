@@ -996,8 +996,40 @@ struct TranscriptRunDerivationTests {
         #expect(run.iterationCount == 3)
     }
 
-    @Test("Non-opening trust class input does not start a new run segment")
-    func nonOpeningTrustClassDoesNotStartRun() throws {
+    @Test("A run's kind follows from the trust level of the input that opened it", arguments: [
+        (nil, ConversationRunKind.live), ("user-direct", .live), ("direct_user_entry", .live),
+        ("system", .trigger), ("user-deferred", .trigger), ("automation", .trigger),
+        ("known-party", .channel), ("unknown-party", .channel), ("channel-trusted", .channel),
+    ])
+    func runKindFromTrust(raw: String?, kind: ConversationRunKind) throws {
+        let runID = UUID()
+        let base = Date(timeIntervalSince1970: 1_700_000_040)
+        let opener = SessionTranscriptEntry(
+            sequence: 1,
+            entryId: SessionEntryID(rawValue: "p1111111"),
+            parentEntryId: nil,
+            type: .message,
+            harnessTypeRaw: nil,
+            timestamp: base,
+            payloadJSON: try DerivationTestMessagePayload.json(
+                role: .user, transcriptRunID: runID, timestamp: base, inputTrustRaw: raw
+            )
+        )
+        let runs = TranscriptRunDerivation.deriveConversationRuns(
+            sortedEntries: [opener], conversationID: UUID(), activeRuntimeRunID: nil, activeRuntimeConversationID: nil
+        )
+        for candidate in [ConversationRunKind.live, .trigger, .channel] {
+            let listed = TranscriptRunDerivation.listConversationRuns(
+                derivedRunsNewestFirst: runs,
+                sortedEntries: [opener],
+                filter: ConversationRunListFilter(kinds: [candidate], outcomes: nil, limit: 5)
+            )
+            #expect(listed.runs.map(\.id) == (candidate == kind ? [runID] : []), "\(candidate)")
+        }
+    }
+
+    @Test("A message the harness injected does not start a new run segment")
+    func injectedMessageDoesNotStartRun() throws {
         let cid = UUID()
         let runID = UUID()
         let base = Date(timeIntervalSince1970: 1_700_000_040)
@@ -1013,7 +1045,7 @@ struct TranscriptRunDerivationTests {
                     role: .user,
                     transcriptRunID: runID,
                     timestamp: base,
-                    inputTrustRaw: "internal_continuation"
+                    inputTrustRaw: HarnessInjectedMessageMetadata.inputTrustRaw
                 )
             ),
         ]

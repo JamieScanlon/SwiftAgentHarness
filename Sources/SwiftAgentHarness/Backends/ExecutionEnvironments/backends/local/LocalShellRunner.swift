@@ -63,7 +63,7 @@ public enum ShellProcessRunner {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
         } catch {
-            terminateImmediateChild(process)
+            await terminateImmediateChild(process)
             _ = await stdoutDrain
             _ = await stderrDrain
             throw error
@@ -197,9 +197,20 @@ public enum ShellProcessRunner {
 
     #if os(macOS) || os(Linux)
     /// Terminates the direct child only; does not signal a process group or remote/container work.
-    private static func terminateImmediateChild(_ process: Process) {
+    ///
+    /// Polls instead of calling `waitUntilExit()`, which waits on the calling thread's run loop and can miss the exit
+    /// of a process that was started on another thread, as happens across an `await`.
+    private static func terminateImmediateChild(_ process: Process) async {
         process.terminate()
-        process.waitUntilExit()
+        // Detached, so the caller's own cancellation doesn't cut the wait short.
+        await Task.detached {
+            var polls = 0
+            while process.isRunning {
+                if polls == 200 { kill(process.processIdentifier, SIGKILL) }
+                polls += 1
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+        }.value
     }
     #endif
 

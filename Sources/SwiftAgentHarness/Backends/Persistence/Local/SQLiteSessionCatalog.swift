@@ -587,18 +587,11 @@ final class SQLiteSessionCatalog {
                 try exec("ALTER TABLE conversations DROP COLUMN cwd;")
             }
             if try conversationsHasColumn(name: "trust_class") {
+                let names = TrustLevel.allCases.map { ($0.rawValue, $0) } + TrustLevel.retiredNames.map { ($0.key, $0.value) }
+                let cases = names.map { "WHEN '\($0.0)' THEN '\($0.1.rawValue)'" }.sorted().joined(separator: " ")
                 try exec("""
                 UPDATE conversations SET origin_trust = CASE LOWER(TRIM(trust_class))
-                  WHEN '' THEN NULL
-                  WHEN 'user' THEN 'user-direct'
-                  WHEN 'direct_user_entry' THEN 'user-direct'
-                  WHEN 'automation' THEN 'user-deferred'
-                  WHEN 'scripted' THEN 'user-deferred'
-                  WHEN 'system' THEN 'system'
-                  WHEN 'user-direct' THEN 'user-direct'
-                  WHEN 'user-deferred' THEN 'user-deferred'
-                  WHEN 'known-party' THEN 'known-party'
-                  ELSE 'unknown-party' END
+                  WHEN '' THEN NULL \(cases) ELSE '\(TrustLevel.unknownParty.rawValue)' END
                 WHERE trust_class IS NOT NULL;
                 """)
                 try exec("ALTER TABLE conversations DROP COLUMN trust_class;")

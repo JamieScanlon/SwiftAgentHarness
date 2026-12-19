@@ -12,7 +12,7 @@ struct AvailabilityFacts: Sendable, Equatable {
     let approvalGranted: Bool
     let approvalRoute: ToolApprovalRoute?
     let delegationPermissionPolicy: SubAgentPermissionPolicy?
-    let delegationTrustLevel: SubAgentTrustLevel?
+    let delegationTrustLevel: TrustLevel?
 
     init(
         isSensitive: Bool,
@@ -22,7 +22,7 @@ struct AvailabilityFacts: Sendable, Equatable {
         approvalGranted: Bool,
         approvalRoute: ToolApprovalRoute?,
         delegationPermissionPolicy: SubAgentPermissionPolicy?,
-        delegationTrustLevel: SubAgentTrustLevel?
+        delegationTrustLevel: TrustLevel?
     ) {
         self.isSensitive = isSensitive
         self.requiresEscalation = requiresEscalation
@@ -45,7 +45,7 @@ struct ToolAvailabilityDecision: Sendable, Equatable {
     let approvalGranted: Bool
     let approvalRoute: ToolApprovalRoute?
     let delegationPermissionPolicy: SubAgentPermissionPolicy?
-    let delegationTrustLevel: SubAgentTrustLevel?
+    let delegationTrustLevel: TrustLevel?
 
     init(
         allowed: Bool,
@@ -57,7 +57,7 @@ struct ToolAvailabilityDecision: Sendable, Equatable {
         approvalGranted: Bool,
         approvalRoute: ToolApprovalRoute?,
         delegationPermissionPolicy: SubAgentPermissionPolicy?,
-        delegationTrustLevel: SubAgentTrustLevel?
+        delegationTrustLevel: TrustLevel?
     ) {
         self.allowed = allowed
         self.blockReason = blockReason

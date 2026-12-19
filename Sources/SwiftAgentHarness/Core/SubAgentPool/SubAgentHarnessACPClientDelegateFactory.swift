@@ -74,7 +74,7 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
             runID: conversation.currentRunID
         )
         var runtimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: policyConfiguration)
-        runtimeConfiguration.inputTrustRaw = SubAgentTrustLevel.unknownParty.rawValue
+        runtimeConfiguration.inputTrustRaw = TrustLevel.unknownParty.rawValue
         let modePolicyContext = await resolveModePolicyContext(conversation)
         let toolEntries = await resolveToolEntries()
         let dispatchContext = SubAgentACPToolDispatchContext(

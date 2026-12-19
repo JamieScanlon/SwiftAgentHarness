@@ -1557,7 +1557,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         candidateToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel],
+        trustLevelByToolName: [String: TrustLevel],
         preApprovedToolNames: Set<String>
     ) async -> ContextEnginePrepareSubagentSpawnResult {
         let response = await contextEngine.prepareSubagentSpawn(
@@ -1579,7 +1579,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         toolName: String,
         permissionPolicy: SubAgentPermissionPolicy?,
-        trustLevel: SubAgentTrustLevel?
+        trustLevel: TrustLevel?
     ) async -> ContextEngineSubagentEndedResult {
         let response = await contextEngine.onSubagentEnded(
             request: ContextEngineSubagentEndedRequest(

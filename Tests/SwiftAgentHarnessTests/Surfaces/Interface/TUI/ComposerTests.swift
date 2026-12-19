@@ -53,7 +53,7 @@ struct TUIControlInputBridgeTests {
             text: "/help",
             provenance: ComposerProvenance(
                 originSurface: InteractiveSurfaceID.tui,
-                inputTrustRaw: MessageInputTrust.directUserEntry.rawValue
+                inputTrustRaw: TrustLevel.userDirect.rawValue
             )
         )
         let result = bridge.classify(submission)
@@ -86,7 +86,7 @@ struct TUIControlInputBridgeTests {
             text: "/help",
             provenance: ComposerProvenance(
                 originSurface: InteractiveSurfaceID.rest,
-                inputTrustRaw: MessageInputTrust.automation.rawValue
+                inputTrustRaw: TrustLevel.userDeferred.rawValue
             )
         )
         let result = bridge.classify(submission)

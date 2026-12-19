@@ -1646,7 +1646,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
 
     private func invalidationKindsForPrepare(
         approvedToolNames: [String],
-        trustLevelByToolName: [String: SubAgentTrustLevel]
+        trustLevelByToolName: [String: TrustLevel]
     ) -> [String] {
         let hasElevatedTrustDelegation = approvedToolNames.contains { toolName in
             let trust = trustLevelByToolName[toolName] ?? .unknownParty
@@ -1659,7 +1659,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         ]
     }
 
-    private func invalidationKindsForSubagentEnded(trustLevel: SubAgentTrustLevel?) -> [String] {
+    private func invalidationKindsForSubagentEnded(trustLevel: TrustLevel?) -> [String] {
         var kinds: [String] = [HarnessCheckpointInvalidationKind.memoryInjectionSnapshot]
         if let trustLevel, trustLevel != .system {
             kinds.append(HarnessCheckpointInvalidationKind.attachmentProjection)
@@ -1673,7 +1673,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         toolName: String?,
         approvedToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel]
+        trustLevelByToolName: [String: TrustLevel]
     ) -> String {
         let approved = approvedToolNames.sorted().joined(separator: ",")
         let permissionPairs = permissionPolicyByToolName

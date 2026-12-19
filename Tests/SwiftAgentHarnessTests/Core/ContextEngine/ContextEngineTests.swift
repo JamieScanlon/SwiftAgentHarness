@@ -534,7 +534,7 @@ struct ContextEngineTests {
             content: "old low trust",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.scripted.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let assistant = Message(id: UUID(), role: .assistant, content: "ack", timestamp: Date(), toolCalls: [])
         let latestLowTrust = Message(
@@ -543,13 +543,13 @@ struct ContextEngineTests {
             content: "latest low trust",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.automation.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let assembleReq = makeAssembleRequest(
             messages: [oldLowTrust, assistant, latestLowTrust],
             conversation: conv,
             projectionPolicy: ContextEngineProjectionPolicyInput(
-                requestInputTrustRaw: MessageInputTrust.scripted.rawValue,
+                requestInputTrustRaw: TrustLevel.userDeferred.rawValue,
                 safeDefaultTrustClass: .lowTrust,
                 downgradeLowTrustContext: true
             )
@@ -923,7 +923,7 @@ struct ContextEngineTests {
             durability: .durable,
             originalName: "notes.txt",
             mimeType: "text/plain",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -934,7 +934,7 @@ struct ContextEngineTests {
             name: "diagram.png",
             mimeType: "image/png",
             byteSize: 10_000,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let lowTrust = ConversationAttachmentDescriptor(
             id: UUID(),
@@ -942,7 +942,7 @@ struct ContextEngineTests {
             name: "generated.pdf",
             mimeType: "application/pdf",
             byteSize: 4_000_000,
-            trustRaw: AttachmentInputTrust.automation.rawValue
+            trustRaw: TrustLevel.unknownParty.rawValue
         )
         let blobReader = AttachmentBlobReading.harness(harness, conversationID: conv.id)
         let policy = ContextEngineProjectionPolicyInput(
@@ -1013,7 +1013,7 @@ struct ContextEngineTests {
             durability: .durable,
             originalName: "notes.txt",
             mimeType: "text/plain",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -1024,7 +1024,7 @@ struct ContextEngineTests {
             name: "notes.txt",
             mimeType: "text/plain",
             byteSize: Int64(body.utf8.count),
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: attachmentID,
