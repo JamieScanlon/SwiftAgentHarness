@@ -1,7 +1,7 @@
 # Decision Models
 
 **Date Created:** 2026-10-22
-**Date Updated:** 2026-12-18
+**Date Updated:** 2026-12-19
 **Classification:** Permanent
 
 How SwiftAgentHarness uses decision models ("deciders"), how to set them up, and how to turn on each use case.
@@ -215,6 +215,7 @@ Use `surface: .openAIDecisions` and `serverURL: https://api.openai.com/v1`. That
 
 These apply to every use case, with no configuration needed:
 - **Retries:** 408, 429, 529, and 5xx are retried with jittered backoff, within a total time budget per call.
+- **Several keys:** when a provider has more than one key (`TYPESAFE_API_KEY_1`, `TYPESAFE_API_KEY_2`, or several in `auth-profiles.json`), a key that is refused (401 or 403), rate-limited (429) or out of credit (402) gives way to the next one, within the same time budget. A rate-limited key is then skipped for 15 minutes, and one out of credit for an hour. A provider's only key is never skipped. If every key is refused, the call fails without falling back to another model.
 - **Too many questions for the context window:** a single retry splits the questions across two requests. With only one question, it trims the longest text in the state instead, leaving a visible marker.
 - **Request body too large (413):** a single retry with image assets re-encoded smaller.
 

@@ -1,5 +1,9 @@
 # Model Pool
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-19
+**Classification:** Permanent
+
 The Model Pool is the harness chokepoint for model dispatch, budget enforcement, failover, and pool-derived UI signals.
 
 ## Budget enforcement
@@ -52,7 +56,7 @@ This differs from the harness template, which places thinking resolution in the 
 | `lmStudio` | `LMStudioLLM` |
 | `anthropic` | `AnthropicLLM` |
 
-`MultiBindingFailoverLLM` rotates across ordered `ProviderBinding` rows when the registry supplies multiple bindings. Discovery merges single-binding provider rows that share a `canonicalModelKey` into one logical entry (see below).
+`MultiBindingFailoverLLM` rotates across ordered `ProviderBinding` rows when the registry supplies multiple bindings. Inside a binding, `CredentialRotatingLLM` moves from a refused, rate-limited or out-of-credit key to the next one. While every key that isn't refused is cooling down, calls go to the next binding; when every key is refused, the call fails without switching binding or model. Discovery merges single-binding provider rows that share a `canonicalModelKey` into one logical entry (see below).
 
 Cross-provider binding merge:
 

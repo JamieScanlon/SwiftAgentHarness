@@ -105,7 +105,7 @@ struct CredentialRotatingLLM: LLMProtocol {
                 var lastError: Error?
                 while true {
                     guard let selection = await nextSelection(excludeIDs: excludeIDs) else {
-                        continuation.finish(throwing: lastError ?? LLMError.authenticationFailed)
+                        continuation.finish(throwing: await noKeyLeftError(after: lastError))
                         return
                     }
                     let credential = selection.credential
@@ -162,7 +162,7 @@ struct CredentialRotatingLLM: LLMProtocol {
         var lastError: Error?
         while true {
             guard let selection = await nextSelection(excludeIDs: excludeIDs) else {
-                throw lastError ?? LLMError.authenticationFailed
+                throw await noKeyLeftError(after: lastError)
             }
             let credential = selection.credential
             await rotationState.recordUse(credentialID: credential.id)
@@ -198,10 +198,7 @@ struct CredentialRotatingLLM: LLMProtocol {
 
     private func nextSelection(excludeIDs: Set<String>) async -> AuthProfileSelector.SelectionResult? {
         let cursor = await rotationState.roundRobinCursorValue()
-        var cooldownStates: [String: AuthProfileCooldownState] = [:]
-        for profile in credentialPool {
-            cooldownStates[profile.id] = await cooldownRegistry.state(forKey: profile.id)
-        }
+        let cooldownStates = await cooldownRegistry.states(for: credentialPool)
         let usageCounts = await rotationState.snapshotUsageCounts()
         let input = AuthProfileSelector.SelectionInput(
             pool: credentialPool,
@@ -216,19 +213,31 @@ struct CredentialRotatingLLM: LLMProtocol {
         return result
     }
 
-    private func shouldRotateCredential(for error: Error) async -> Bool {
-        let classification = ProviderRuntimeHooks.failoverClassification(
-            error: error,
-            providerID: binding.providerId
+    /// What the binding fails with once no key is left to try. A key that is only cooling down makes the binding
+    /// unavailable for now, so the call may move to the next one; an authentication failure would end it here.
+    private func noKeyLeftError(after lastError: Error?) async -> Error {
+        if let lastError, failoverClassification(of: lastError) != .authError { return lastError }
+        let reason = AuthProfileSelector.coolingDownReason(
+            pool: credentialPool,
+            cooldownStates: await cooldownRegistry.states(for: credentialPool)
         )
-        return ProviderFailoverRecoveryHints.hints(for: classification).shouldRotateCredential
+        switch reason {
+        case .rateLimited: return LLMError.rateLimitExceeded
+        case .credentialExhausted: return LLMError.quotaExceeded
+        default: return lastError ?? LLMError.authenticationFailed
+        }
+    }
+
+    private func failoverClassification(of error: Error) -> ProviderFailoverClassification {
+        ProviderRuntimeHooks.failoverClassification(error: error, providerID: binding.providerId)
+    }
+
+    private func shouldRotateCredential(for error: Error) async -> Bool {
+        ProviderFailoverRecoveryHints.hints(for: failoverClassification(of: error)).shouldRotateCredential
     }
 
     private func markCooldown(for credential: AuthProfile, error: Error) async {
-        let classification = ProviderRuntimeHooks.failoverClassification(
-            error: error,
-            providerID: binding.providerId
-        )
+        let classification = failoverClassification(of: error)
         var effectiveRateLimitCooldown = rateLimitCooldown
         if let retryAfter = TransientErrorClassifier.retryAfterSeconds(error) {
             effectiveRateLimitCooldown = max(rateLimitCooldown, retryAfter)

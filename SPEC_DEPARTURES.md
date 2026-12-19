@@ -1,7 +1,7 @@
 # Where SwiftAgentHarness departs from the harness spec
 
 **Date Created:** 2026-12-17
-**Date Updated:** 2026-12-18
+**Date Updated:** 2026-12-19
 **Classification:** Permanent (kept current: an entry is removed once the code or the spec closes it)
 
 The spec is the locked `harness-template` folder. This is the one place that records where the implementation
@@ -394,12 +394,16 @@ is silent or ambiguous, and gaps worth revisiting. How to set decision models up
 | `parts` image encoding | Multipart with a JSON part named `request` plus one part per asset key. The spec doesn't fix the vendor layout. |
 | Decide bindings' `ModelProtocol` | Decide-only bindings carry the placeholder `.openAIAPI`. Nothing reads it, because non-`generate` rows are filtered out of every chat path (`ModelQuery`, slug index, `getAvailableModels`, `resolve`). |
 | Logprobs emulation rung | SwiftAgentKit has no logprobs API. The codec sends `logprobs` / `top_logprobs` in `additionalParameters` and reads `modelMetadata.top_logprobs`. No adapter fills that in today, so the rung is chosen only when a `generate` profile declares a `logprobs` feature. Otherwise the schema rung is used. |
+| Key cooldown | The spec keeps a rate-limited or out-of-credit key out of selection until its cooldown ends. A decision binding with one key keeps using it, because a gate that fails for 15 minutes after one 429 costs more than the extra request. Cooldowns are kept per decision provider, at the default lengths, and aren't shared with chat models. |
 | Endpoint paths | `serverURL` is the API root. A URL ending in the surface's endpoint path is trimmed at config time, and `DecisionEndpoint.url` leaves a base that already ends in the path unchanged. Both the decide call and the `v1/models` warm-up use it. |
 
 ### Selection, policy, and cost
 
 | Topic | Behavior |
 |---|---|
+| Refused and cooling keys in one binding | The spec says a refused key never causes fallback and a rate-limited one may, but not what a binding with both does. Swift treats it as unavailable for now, so the call may move on. |
+| No model substitution on exhausted credit | The spec lets a `generate` call fall back to another model when credentials are exhausted. Swift tries the model's other bindings, but not another model: the harness's own spent budget raises the same `quotaExceeded` error, and that must never be worked around by switching models. |
+| A key check that fails before the call | When the harness holds no stored key for a binding, some adapters check their key before the call, and a failed check skips to the model's next binding. The spec rules out model fallback on `auth-error` but doesn't mention checks made before a call. |
 | Assumed price for an unknown cost | The spec lets the operator state an assumed price without saying per what. Swift's `assumedUSDWhenUnknownProjectedCost` is one amount per call. A model query's price ceiling reads it in that ceiling's unit. |
 | Emulation cost | Reasoning tokens settle at their own price, but SwiftAgentKit reports no reasoning-token count today, so they are billed only where an adapter adds one. |
 | Declared aliases | The spec lets an answer count as tuned whenever its served version matches a tuned one. Swift never tunes an id the registry declares as an alias, even when the bands name it. |

@@ -59,6 +59,8 @@ public enum DecisionProviderError: Error, Sendable, Equatable {
     case inconsistentModelVersions([String])
     case image(String)
     case missingCredential(ProviderID)
+    /// Every key the binding could use is cooling down after a rate limit or exhausted credit.
+    case keysCoolingDown(ProviderFailoverClassification)
     case timeBudgetExhausted
 }
 
@@ -74,6 +76,8 @@ public enum DecisionErrorClassifier {
                 return .transient
             case .missingCredential:
                 return .authError
+            case .keysCoolingDown(let reason):
+                return reason
             case .invalidResponse, .unsupportedQuestionKind, .unsupportedSurface, .inconsistentModelVersions, .image:
                 return .permanent
             }
@@ -98,6 +102,8 @@ public enum DecisionErrorClassifier {
             return .authError
         case 400:
             return isTokenLimit(body) ? .contextOverflow : .permanent
+        case 402:
+            return .credentialExhausted
         case 404:
             return .modelNotFound
         case 408, 529:

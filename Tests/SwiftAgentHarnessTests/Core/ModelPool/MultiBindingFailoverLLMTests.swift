@@ -474,6 +474,13 @@ struct BindingFailoverClassifierTests {
         #expect(BindingFailoverClassifier.classify(LLMError.unsupportedCapability(.imageGeneration)) == .tryNextBinding)
     }
 
+    @Test("A binding out of credit gives way to the next; a spent harness budget doesn't give way to another model")
+    func quotaDependsOnTheLayer() {
+        #expect(BindingFailoverClassifier.classify(LLMError.quotaExceeded, providerID: "not-registered") == .tryNextBinding)
+        #expect(BindingFailoverClassifier.classify(LLMError.quotaExceeded) == .terminal)
+        #expect(SubstitutionFallbackClassifier.shouldTryNextModel(LLMError.quotaExceeded) == false)
+    }
+
     @Test("cancellation and auth are terminal")
     func cancellationAndAuthTerminal() {
         #expect(BindingFailoverClassifier.classify(CancellationError()) == .terminal)

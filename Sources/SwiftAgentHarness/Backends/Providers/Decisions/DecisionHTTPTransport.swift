@@ -79,7 +79,7 @@ public struct DecisionRetryExecutor: Sendable {
 
     public var policy: DecisionRetryPolicy
     private let sleep: Sleeper
-    private let now: Clock
+    let now: Clock
     private let jitter: Jitter
 
     public init(
@@ -94,13 +94,17 @@ public struct DecisionRetryExecutor: Sendable {
         self.jitter = jitter
     }
 
+    func totalBudget(within budget: Duration?) -> Duration {
+        budget.map { min($0, policy.totalBudget) } ?? policy.totalBudget
+    }
+
     public func execute(
         _ request: URLRequest,
         transport: any DecisionHTTPTransport,
         budget: Duration? = nil
     ) async throws -> (Data, HTTPURLResponse) {
         let start = now()
-        let totalBudget = budget.map { min($0, policy.totalBudget) } ?? policy.totalBudget
+        let totalBudget = totalBudget(within: budget)
         var attempt = 0
         while true {
             try Task.checkCancellation()
