@@ -110,25 +110,37 @@ let modelManager = ModelManager(authProfileStore: AuthProfileStore.production())
 await session.offerDeviceModels(in: modelManager) // models on your enrolled devices, while they are connected
 await api.setModelManager(modelManager)
 await api.setStartupService(services.conversationStartupService)
+let tokenFile = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".swiftAgentHarness/local-token")
+await api.setListener(bindHost: "127.0.0.1", localCallerAccess: .tokenFile(tokenFile)) // this machine only, with a token
 try await api.start()
 ```
+
+Every caller from outside the process needs a credential: a signed-in device, an account token, or, on a server that only this machine can reach, the token in `tokenFile`. The server writes a new one at each start, readable only by you. Leave out `setListener(...)` to listen on every address; then only devices and accounts can come in.
+
+The first time, the server prints a one-time code on standard error. A device app enrolls with it from this machine (`POST /api/devices/enroll`); every later device pairs from one you already trust. If you lose them all, call `session.devices.reopenEnrollment()` on this machine and start the server again in the same process, or enroll a device directly with `session.devices.enroll(...)`.
+
+A client that can't send a credential yet can be let in with `localCallerAccess: .unauthenticated`. Any program on the machine can then act as you, so use it only while you move that client over. It needs a loopback `bindHost`, and each use is logged.
 
 ## 5. Talk to it
 
 The wire contract is specified in [`openapi/openapi.yaml`](../openapi/openapi.yaml) (REST control plane) and [`openapi/asyncapi.yaml`](../openapi/asyncapi.yaml) (WebSocket data plane).
 
 ```bash
+auth="Authorization: Bearer $(cat ~/.swiftAgentHarness/local-token)"
+
 # Health + available models
-curl http://localhost:8080/status
-curl http://localhost:8080/models
+curl -H "$auth" http://localhost:8080/api/status
+curl -H "$auth" http://localhost:8080/api/models
 
 # Create a conversation (modelRef accepts a UUID or slug from /models)
-curl -X POST http://localhost:8080/conversations \
+curl -X POST http://localhost:8080/api/conversations \
+  -H "$auth" \
   -H 'Content-Type: application/json' \
   -d '{"modelRef": "<model-id-or-slug>", "userSystemPrompt": "You are a helpful assistant."}'
 
 # Send a message (starts a run; stream events over the WebSocket data plane)
-curl -X POST http://localhost:8080/conversations/<id>/messages \
+curl -X POST http://localhost:8080/api/conversations/<id>/messages \
+  -H "$auth" \
   -H 'Content-Type: application/json' \
   -d '{"message": "Hello!", "imageNames": []}'
 ```

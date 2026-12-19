@@ -23,16 +23,16 @@ enum APIDeviceAuthentication {
         return try await service.authenticate(token: token)
     }
 
-    /// What a device without a token can call: presenting a pairing code, and signing in with its key.
+    /// What a device without a token can call: presenting a code, and signing in with its key.
     static func isOpenToAnyone(method: HTTPMethod, path: String) -> Bool {
         guard method == .POST else { return false }
-        return ["/api/devices/pairings/claim", "/api/devices/sign-in", "/api/devices/sign-in/challenge"].contains(path)
+        return ["/api/devices/enroll", "/api/devices/pairings/claim", "/api/devices/sign-in", "/api/devices/sign-in/challenge"].contains(path)
     }
 
     /// Who opens a WebSocket, or the response that refuses it.
     static func webSocketCaller(
         _ req: Request,
-        requiresCredential: Bool,
+        localCallers: LocalCallerGate,
         validator: (any APIAccessTokenValidating)?,
         devices: @Sendable () async -> DeviceService?
     ) async -> Result<DeviceSessionIdentity?, RefusedUpgrade> {
@@ -42,7 +42,9 @@ enum APIDeviceAuthentication {
             return .failure(RefusedUpgrade(response: APILayerDevicesModule.response(for: error as? DeviceError ?? .unavailable)))
         }
         let account = APISessionAuthenticatedOwnerResolver.resolve(from: req.headers, validator: validator)
-        if requiresCredential, account == nil { return .failure(RefusedUpgrade(response: missingCredential())) }
+        if account == nil, !req.isInProcess, localCallers.standing(headers: req.headers, path: req.url.path) == nil {
+            return .failure(RefusedUpgrade(response: missingCredential()))
+        }
         return .success(nil)
     }
 
@@ -61,6 +63,7 @@ enum APIDeviceAuthentication {
 
 /// The owner's devices: pairing a new one, signing in, and revoking.
 ///
+/// - `POST /devices/enroll` enrolls the first device with the code the Gateway showed on its own machine, from there.
 /// - `POST /devices/pairings` starts a pairing from a trusted device and returns its code.
 /// - `POST /devices/pairings/claim` presents the code from the new device, with proof of its key.
 /// - `GET /devices/pairings/{id}` shows the device that claimed it; `POST …/confirm` enrolls it; `DELETE` drops it.
@@ -192,6 +195,20 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
     }
 
     private func registerPairing(on devicesPath: RoutesBuilder, dependencies: APILayerRouteDependencies) {
+        devicesPath.post("enroll") { req async -> Response in
+            await Self.respond(dependencies) { devices in
+                guard req.comesFromThisMachine else { throw DeviceError.notPermitted }
+                let body: ClaimBody = try Self.body(of: req)
+                return Self.json(try await devices.service.enroll(
+                    code: body.code,
+                    name: body.name,
+                    deviceClass: body.class,
+                    publicKey: body.publicKey,
+                    signature: try Self.signature(body.signature)
+                ), status: .created)
+            }
+        }
+
         devicesPath.post("pairings") { req async -> Response in
             await Self.respond(dependencies) { devices in
                 let pairing = try await devices.service.startPairing(by: try Self.authority(of: req))
@@ -271,7 +288,7 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
     private static func principal(of req: Request) throws -> String {
         if let device = APISessionContext.device { return device.principal }
         if let account = APISessionContext.authenticatedOwnerAccountID { return "account:\(account.uuidString.lowercased())" }
-        guard req.isInProcess else { throw DeviceError.notPermitted }
+        guard req.isGatewayHost else { throw DeviceError.notPermitted }
         return InputSubmitter.localPrincipal
     }
 
@@ -281,11 +298,11 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
         return try principal(of: req)
     }
 
-    /// Who may enroll or change a device: a trusted device, or the Gateway's own process. Never an account token
-    /// alone, or a leaked one could leave a permanent device behind.
+    /// Who may enroll or change a device: a trusted device, or the owner at the Gateway's machine. Never an account
+    /// token alone, or a leaked one could leave a permanent device behind.
     private static func authority(of req: Request) throws -> DeviceService.Authority {
         if let device = APISessionContext.device { return .device(device) }
-        guard req.isInProcess else { throw DeviceError.notPermitted }
+        guard req.isGatewayHost else { throw DeviceError.notPermitted }
         return .host(principal: try principal(of: req))
     }
 
@@ -333,7 +350,7 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
         case .unknownDevice, .unknownSession, .pairingNotFound: .notFound
         case .pairingNotClaimed, .alreadyEnrolled: .conflict
         case .tooManyAttempts: .tooManyRequests
-        case .grantsTooBroad, .notPermitted, .verificationRequired, .mayNotHost: .forbidden
+        case .grantsTooBroad, .notPermitted, .enrollmentClosed, .verificationRequired, .mayNotHost: .forbidden
         case .unavailable: .serviceUnavailable
         }
         var nonce: String?

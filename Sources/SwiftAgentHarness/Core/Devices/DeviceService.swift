@@ -17,14 +17,16 @@ protocol DeviceStoring: DeviceCallRecording {
 
 /// The owner's devices: how they enroll, sign in, and are cut off.
 ///
-/// The process that runs the Gateway may enroll a device directly, because before the first device there is nothing
-/// else to trust. Every other enrollment is started and confirmed on a device that is already trusted.
+/// The first device is enrolled by the process that runs the Gateway, or with a code that only someone at its machine
+/// can read, because before it there is nothing else to trust. That way in closes behind it. Every other enrollment is
+/// started and confirmed on a device that is already trusted, or on the Gateway's own surface.
 public actor DeviceService {
     public struct Configuration: Sendable {
         public var tokenLifetime: TimeInterval = 15 * 60
         public var pairingLifetime: TimeInterval = 5 * 60
+        public var enrollmentCodeLifetime: TimeInterval = 10 * 60
         public var challengeLifetime: TimeInterval = 60
-        /// Wrong pairing codes accepted per minute, from all callers together.
+        /// Wrong codes accepted per minute, from all callers together.
         public var pairingAttemptsPerMinute = 10
         public init() {}
     }
@@ -44,6 +46,12 @@ public actor DeviceService {
 
     public struct Pairing: Sendable, Equatable {
         public var pairingId: String
+        public var code: String
+        public var expiresAt: Date
+    }
+
+    /// Enrolls the first device, for whoever can read it on the Gateway's machine.
+    public struct EnrollmentCode: Sendable, Equatable {
         public var code: String
         public var expiresAt: Date
     }
@@ -118,6 +126,8 @@ public actor DeviceService {
     private var pairings: [String: PendingPairing] = [:]
     private var challenges: [String: (deviceID: String, expiresAt: Date)] = [:]
     private var failedClaims: [Date] = []
+    private var enrollmentCode: EnrollmentCode?
+    private var isEnrollmentReopened = false
     /// What a device signs to show that the person verified themselves for one answer. Gone once used.
     private var approvalNonces: [ApprovalNonceKey: (nonce: String, issuedAt: Date)] = [:]
     private let revocationObservers = Mutex<[@Sendable (Revocation) async -> Void]>([])
@@ -156,7 +166,50 @@ public actor DeviceService {
 
     // MARK: - Enrollment
 
-    /// Enrolls a device from the Gateway's own process, such as the desktop the Gateway runs on.
+    /// Whether a device can be enrolled without one that is trusted already: until the first one is, and once more
+    /// after each ``reopenEnrollment()``.
+    public func isEnrollmentOpen() async throws -> Bool {
+        try await load()
+        return isEnrollmentReopened || devicesByID.isEmpty
+    }
+
+    /// Lets one more device in the way the first one came. For an owner who lost every device: call it only on an
+    /// action taken at the Gateway's own machine.
+    public func reopenEnrollment() {
+        logger?.warning("[Devices] enrollment without a trusted device was reopened")
+        isEnrollmentReopened = true
+    }
+
+    /// Makes a code that enrolls the first device, in place of any earlier one. Show it only on the Gateway's machine.
+    public func startEnrollment() async throws -> EnrollmentCode {
+        guard try await isEnrollmentOpen() else { throw DeviceError.enrollmentClosed }
+        let code = EnrollmentCode(code: Self.mintCode(), expiresAt: now().addingTimeInterval(configuration.enrollmentCodeLifetime))
+        enrollmentCode = code
+        return code
+    }
+
+    /// Enrolls the device that presents the code from ``startEnrollment()`` and proves it holds its key.
+    func enroll(
+        code: String,
+        name: String,
+        deviceClass: DeviceClass,
+        publicKey: DevicePublicKey,
+        signature: Data,
+        principal: String = InputSubmitter.localPrincipal
+    ) async throws -> DeviceRecord {
+        guard try await isEnrollmentOpen() else { throw DeviceError.enrollmentClosed }
+        try checkClaimRate()
+        let code = Self.normalizedCode(code)
+        guard let current = enrollmentCode, current.code == code, current.expiresAt > now() else {
+            failedClaims.append(now())
+            throw DeviceError.pairingNotFound
+        }
+        guard publicKey.verifies(signature, of: .pairing(code: code, publicKey: publicKey)) else { throw DeviceError.proofRejected }
+        enrollmentCode = nil
+        return try await enroll(name: name, deviceClass: deviceClass, publicKey: publicKey, principal: principal)
+    }
+
+    /// Enrolls the first device from the Gateway's own process, such as the desktop the Gateway runs on.
     public func enroll(
         name: String,
         deviceClass: DeviceClass,
@@ -164,8 +217,8 @@ public actor DeviceService {
         grants: DeviceGrants? = nil,
         principal: String = InputSubmitter.localPrincipal
     ) async throws -> DeviceRecord {
-        try await load()
         let name = try Self.checkedName(name)
+        guard try await isEnrollmentOpen() else { throw DeviceError.enrollmentClosed }
         guard !devicesByID.values.contains(where: { $0.publicKey == publicKey }) else { throw DeviceError.alreadyEnrolled }
         return try await add(
             id: Self.mintDeviceID(),
@@ -201,9 +254,7 @@ public actor DeviceService {
     ) async throws -> PairingClaim {
         try await load()
         purgeExpired()
-        let cutoff = now().addingTimeInterval(-60)
-        failedClaims.removeAll { $0 < cutoff }
-        guard failedClaims.count < configuration.pairingAttemptsPerMinute else { throw DeviceError.tooManyAttempts }
+        try checkClaimRate()
         let code = Self.normalizedCode(code)
         // A claimed code is spent: a second device can't take the place of the one being confirmed.
         guard var pending = pairings.values.first(where: { $0.pairing.code == code && $0.claim == nil }) else {
@@ -557,11 +608,15 @@ public actor DeviceService {
             enrolledAt: now(),
             grants: grants
         )
+        let (wasReopened, openCode) = (isEnrollmentReopened, enrollmentCode)
         devicesByID[id] = device
+        (isEnrollmentReopened, enrollmentCode) = (false, nil)
         do {
             try await write { try await self.store.saveDevice(device) }
         } catch {
             devicesByID[id] = nil
+            if wasReopened { isEnrollmentReopened = true }
+            enrollmentCode = enrollmentCode ?? openCode
             throw error
         }
         await announceChange(principal: principal)
@@ -572,6 +627,12 @@ public actor DeviceService {
         purgeExpired()
         guard let pending = pairings[id], pending.startedBy.isSameParty(as: authority) else { throw DeviceError.pairingNotFound }
         return pending
+    }
+
+    private func checkClaimRate() throws {
+        let cutoff = now().addingTimeInterval(-60)
+        failedClaims.removeAll { $0 < cutoff }
+        guard failedClaims.count < configuration.pairingAttemptsPerMinute else { throw DeviceError.tooManyAttempts }
     }
 
     private func checkMayEnroll(_ authority: Authority) throws {

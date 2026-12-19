@@ -64,6 +64,7 @@ extension DeviceService {
         deviceClass: DeviceClass = .desktop,
         grants: DeviceGrants? = nil
     ) async throws -> (device: TestDevice, identity: DeviceSessionIdentity, token: String) {
+        reopenEnrollment()
         let record = try await enroll(name: name, deviceClass: deviceClass, publicKey: device.publicKey, grants: grants)
         let (signIn, identity) = try await signedIn(device, id: record.deviceId)
         return (device, identity, signIn.token)

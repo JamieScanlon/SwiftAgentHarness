@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import NIOCore
 import NIOWebSocket
 import Synchronization
@@ -20,8 +21,11 @@ struct APILayerDevicesRouteTests {
         connections = DeviceConnections(devices: service, now: { clock.now })
     }
 
+    private static let logger = Logger(label: "devices-routes-test")
+
     private func withRoutes(
         requiresCredential: Bool = false,
+        localCallers: LocalCallerGate? = nil,
         runtime: any APILayerChatRuntimeManaging = ProtocolOnlyRuntimeGatewayStub(),
         onResolveToolApproval: @escaping @Sendable (String?, ApprovalDeciderIdentity?) throws -> Void = { _, _ in },
         _ body: @escaping @Sendable (Application) async throws -> Void
@@ -33,15 +37,13 @@ struct APILayerDevicesRouteTests {
             onResolveToolApproval: onResolveToolApproval
         )
         let api = APILayer(port: 0)
-        await api.setTenancyPolicySettings(TenancyPolicySettings(
-            requireAuthenticatedOwnerOnMutations: false, requireCredentialOnEveryRequest: requiresCredential
-        ))
         try await withApp { app async throws in
             await api.configureRoutesForTesting(
                 app: app,
                 conversation: stub,
                 runtime: runtime,
-                modelProvider: APILayerRESTStubModelProvider(models: [APILayerRESTRouteTestSupport.makeTestModel()])
+                modelProvider: APILayerRESTStubModelProvider(models: [APILayerRESTRouteTestSupport.makeTestModel()]),
+                localCallers: localCallers ?? (requiresCredential ? .refusingAll(logger: Self.logger) : nil)
             )
             try await body(app)
         }
@@ -146,6 +148,69 @@ struct APILayerDevicesRouteTests {
                 app: app, method: .GET, path: "/api/conversations", headers: HTTPHeaders(), body: ByteBuffer()
             )
             #expect(own.status == .ok)
+        }
+    }
+
+    @Test("The local token makes its caller the owner at the Gateway; a wrong one, or none, is turned away")
+    func localToken() async throws {
+        let token = LocalCallerGate.mintToken()
+        try await withRoutes(localCallers: .requiring(token: token, logger: Self.logger)) { app async throws in
+            for wrong in [nil, "sahl_made-up", "other"] {
+                #expect(try await call(app, .GET, "/api/devices", token: wrong).status == .unauthorized)
+            }
+            #expect(try await call(app, .GET, "/api/devices", token: token).status == .ok)
+            #expect(try await call(app, .POST, "/api/devices/pairings", token: token).status == .created)
+            #expect(try await call(app, .GET, "/api/conversations", token: token).status == .ok)
+        }
+    }
+
+    @Test("Where local callers need no credentials, they still own no devices, and a token that ended doesn't count as none")
+    func unauthenticatedLocalCallers() async throws {
+        let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
+        try await service.revokeDevice(phone.identity.deviceId, principal: InputSubmitter.localPrincipal)
+        try await withRoutes(localCallers: .admittingAll(logger: Self.logger)) { app async throws in
+            #expect(try await call(app, .GET, "/api/conversations").status == .ok)
+            #expect(try await call(app, .GET, "/api/devices").status == .forbidden)
+            for token in [phone.token, "sahl_old"] {
+                #expect(try await call(app, .GET, "/api/conversations", token: token).status == .unauthorized)
+            }
+        }
+    }
+
+    @Test("The first device enrolls from the Gateway's own machine only")
+    func firstDevice() async throws {
+        let code = try await service.startEnrollment().code
+        let mac = TestDevice()
+        let body = try JSONSerialization.data(withJSONObject: [
+            "code": code, "name": "Mac", "class": "desktop", "publicKey": mac.publicKey.text,
+            "signature": mac.sign(.pairing(code: code, publicKey: mac.publicKey)).base64URLEncodedString(),
+        ])
+        try await withRoutes(requiresCredential: true) { app async throws in
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try #require(app.http.server.shared.localAddress?.port)
+            func enroll(forwardedFor client: String? = nil) async throws -> Int? {
+                var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/devices/enroll")!)
+                (request.httpMethod, request.httpBody) = ("POST", body)
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if let client { request.setValue(client, forHTTPHeaderField: "X-Forwarded-For") }
+                return (try await URLSession.shared.data(for: request).1 as? HTTPURLResponse)?.statusCode
+            }
+            do {
+                // Neither a caller with no address nor one that a proxy speaks for.
+                let unknown = try await app.testing().sendRequest(
+                    .POST, "/api/devices/enroll", headers: ["Content-Type": "application/json"], body: ByteBuffer(data: body)
+                )
+                #expect(unknown.status == .forbidden)
+                #expect(try await enroll(forwardedFor: "203.0.113.9") == 403)
+                #expect(try await service.devices().isEmpty)
+                #expect(try await enroll() == 201)
+                #expect(try await service.devices().map(\.publicKey) == [mac.publicKey])
+                #expect(try await enroll() == 403, "closed behind it")
+            } catch {
+                await app.server.shutdown()
+                throw error
+            }
+            await app.server.shutdown()
         }
     }
 

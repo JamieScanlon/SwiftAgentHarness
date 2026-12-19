@@ -177,6 +177,8 @@ public enum DeviceError: Error, Sendable, Equatable {
     case pairingNotClaimed
     case tooManyAttempts
     case alreadyEnrolled
+    /// The Gateway has its first device, so others pair from one that is trusted.
+    case enrollmentClosed
     /// The grants go beyond those of the device handing them out.
     case grantsTooBroad
     case notPermitted
@@ -200,6 +202,7 @@ public enum DeviceError: Error, Sendable, Equatable {
         case .pairingNotClaimed: "PairingNotClaimed"
         case .tooManyAttempts: "TooManyPairingAttempts"
         case .alreadyEnrolled: "DeviceAlreadyEnrolled"
+        case .enrollmentClosed: "DeviceEnrollmentClosed"
         case .grantsTooBroad: "DeviceGrantsTooBroad"
         case .notPermitted: "DeviceNotPermitted"
         case .verificationRequired: "DeviceVerificationRequired"
@@ -216,9 +219,10 @@ public enum DeviceError: Error, Sendable, Equatable {
         case .revoked: "This device or session has been revoked"
         case .unknownDevice: "No such device"
         case .unknownSession: "No such device session"
-        case .pairingNotFound: "The pairing code is wrong or has expired"
+        case .pairingNotFound: "The code is wrong or has expired"
         case .pairingNotClaimed: "No device has presented this pairing code yet"
-        case .tooManyAttempts: "Too many wrong pairing codes; wait a minute and try again"
+        case .tooManyAttempts: "Too many wrong codes; wait a minute and try again"
+        case .enrollmentClosed: "The first device is enrolled already; pair this one from a trusted device"
         case .alreadyEnrolled: "This key was enrolled before; the device must create a new one"
         case .grantsTooBroad: "A device can only hand out grants it holds itself"
         case .notPermitted: "This needs a trusted device"

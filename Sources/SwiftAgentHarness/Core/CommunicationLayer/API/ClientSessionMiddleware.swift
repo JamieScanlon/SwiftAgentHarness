@@ -14,18 +14,18 @@ private let clientSessionHeaderName = "X-SAH-Client-Session"
 struct ClientSessionMiddleware: AsyncMiddleware {
     private let logger: Logger
     private let accessTokenValidator: (any APIAccessTokenValidating)?
-    private let requiresCredential: Bool
+    private let localCallers: LocalCallerGate
     private let devices: @Sendable () async -> DeviceService?
 
     init(
         logger: Logger,
         accessTokenValidator: (any APIAccessTokenValidating)? = nil,
-        requiresCredential: Bool = false,
+        localCallers: LocalCallerGate,
         devices: @escaping @Sendable () async -> DeviceService? = { nil }
     ) {
         self.logger = logger
         self.accessTokenValidator = accessTokenValidator
-        self.requiresCredential = requiresCredential
+        self.localCallers = localCallers
         self.devices = devices
     }
 
@@ -55,9 +55,13 @@ struct ClientSessionMiddleware: AsyncMiddleware {
             from: request.headers,
             validator: accessTokenValidator
         )
-        if requiresCredential, device == nil, ownerUUID == nil, !request.isInProcess,
+        if device == nil, ownerUUID == nil, !request.isInProcess,
            !APIDeviceAuthentication.isOpenToAnyone(method: request.method, path: request.url.path) {
-            return APIDeviceAuthentication.missingCredential()
+            switch localCallers.standing(headers: request.headers, path: request.url.path) {
+            case .gatewayHost: request.isGatewayHost = true
+            case .unauthenticated: break
+            case nil: return APIDeviceAuthentication.missingCredential()
+            }
         }
 
         let response = try await APISessionContext.$connectionNamespace.withValue(namespace) {

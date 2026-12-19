@@ -918,6 +918,17 @@ public actor APILayer {
         self.tenancyPolicySettings = settings
     }
 
+    /// Where the server listens, and what it asks of callers on this machine. See ``ServerConfig``.
+    public func setListener(
+        bindHost: String = "0.0.0.0",
+        localCallerAccess: LocalCallerAccess = .signInRequired,
+        firstDeviceEnrollment: FirstDeviceEnrollment = .console
+    ) {
+        self.bindHost = bindHost
+        self.localCallerAccess = localCallerAccess
+        self.firstDeviceEnrollment = firstDeviceEnrollment
+    }
+
     /// Configures HS256 JWT validation for ``Authorization: Bearer`` authenticated tenancy.
     public func setAPIAccessTokenAuthenticationSettings(_ settings: APIAccessTokenAuthenticationSettings?) {
         if let settings {
@@ -930,6 +941,9 @@ public actor APILayer {
     /// Wires tenancy, trace subscribe policy, and access-token auth from ``ServerConfig``.
     public func applyServerConfig(_ config: ServerConfig) {
         tenancyPolicySettings = config.tenancyPolicySettings()
+        bindHost = config.bindHost
+        localCallerAccess = config.localCallerAccess
+        firstDeviceEnrollment = config.firstDeviceEnrollment
         serverTraceSubscribePolicy = config.resolvedServerTraceSubscribePolicy()
         apiAccessTokenValidator = config.makeAPIAccessTokenValidator()
         engineArtifactMaxUploadBytes = config.engineArtifactMaxUploadBytes
@@ -1180,6 +1194,9 @@ public actor APILayer {
 
     public func start() async throws {
         try validateStartupPreconditions()
+        guard localCallerAccess == .signInRequired || APIListenAddress.isLoopback(bindHost) else {
+            throw APIError.localAccessOnNetworkListener(bindHost: bindHost)
+        }
         guard let chatGateway = chatGateway, let modelManager = modelManager else {
             throw APIError.componentsNotInitialized
         }
@@ -1190,11 +1207,51 @@ public actor APILayer {
         self.app = app
 
         app.http.server.configuration.port = port
-        app.http.server.configuration.hostname = "0.0.0.0"
+        app.http.server.configuration.hostname = bindHost
 
         try configureServingApplication(app: app, chatGateway: chatGateway, modelManager: modelManager)
 
         try await app.startup()
+        await offerFirstDeviceEnrollment(devices: await chatGateway.conversation.apiDevices()?.service)
+    }
+
+    private func makeLocalCallerGate() throws -> LocalCallerGate {
+        switch localCallerAccess {
+        case .signInRequired:
+            return .refusingAll(logger: logger)
+        case .unauthenticated:
+            logger.warning("[APILayer] any program on this machine can use this Gateway without credentials")
+            return .admittingAll(logger: logger)
+        case .tokenFile(let url):
+            let token = LocalCallerGate.mintToken()
+            try OwnerOnlyFile.write(token + "\n", to: url)
+            ownedFiles.insert(url)
+            return .requiring(token: token, logger: logger)
+        }
+    }
+
+    /// Shows the code for the first device where only someone at this machine can see it, as long as there is none.
+    private func offerFirstDeviceEnrollment(devices: DeviceService?) async {
+        guard firstDeviceEnrollment != .off, let devices, (try? await devices.isEnrollmentOpen()) == true else { return }
+        do {
+            let code = try await devices.startEnrollment()
+            let text = """
+            No device is enrolled on this Gateway yet. To enroll the first one from this machine, enter this code: \(code.code)
+            It works once, until \(code.expiresAt.formatted(.iso8601)). Restart the Gateway for a new one.
+
+            """
+            switch firstDeviceEnrollment {
+            case .off: break
+            case .console: try FileHandle.standardError.write(contentsOf: Data(text.utf8))
+            case .file(let url):
+                try OwnerOnlyFile.write(text, to: url)
+                ownedFiles.insert(url)
+                devices.observeChanges { _ in OwnerOnlyFile.remove(url) }
+                logger.info("[APILayer] no device is enrolled yet; the code for the first one is in \(url.path)")
+            }
+        } catch {
+            logger.error("[APILayer] could not offer enrollment for the first device: \(error)")
+        }
     }
 
     /// Registers REST + WebSocket routes on a Vapor application without binding a listen socket.
@@ -1236,8 +1293,9 @@ public actor APILayer {
             }
         }
         Task { [weak self] in await self?.startWatchingPendingApprovals() }
-        configureRESTRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager)
-        configureWebSocketRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager)
+        let localCallers = try makeLocalCallerGate()
+        configureRESTRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager, localCallers: localCallers)
+        configureWebSocketRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager, localCallers: localCallers)
     }
 
     /// Bound listen port after ``start()``; when initialized with `0`, returns the OS-assigned ephemeral port.
@@ -1263,6 +1321,8 @@ public actor APILayer {
             _ = try? await running.onStop.get()
         }
         app = nil
+        ownedFiles.forEach(OwnerOnlyFile.remove)
+        ownedFiles = []
         logger.info("API server shutdown complete")
     }
     
@@ -1293,6 +1353,11 @@ public actor APILayer {
     private var contextCompactionPreviewSettings: ContextCompactionPreviewAPISettings = .disabled
     private var httpPreconditionPolicySettings: HTTPPreconditionPolicySettings = .disabled
     private var tenancyPolicySettings: TenancyPolicySettings = .disabled
+    private var bindHost = "0.0.0.0"
+    private var localCallerAccess: LocalCallerAccess = .signInRequired
+    private var firstDeviceEnrollment: FirstDeviceEnrollment = .console
+    /// Files with a secret in them, removed when the server stops.
+    private var ownedFiles: Set<URL> = []
     private var engineArtifactMaxUploadBytes: Int = 16_777_216
 
     /// When set, enables `kind: subscribe` / `unsubscribe` for `model/{id}/state` on `/ws`.
@@ -1353,7 +1418,9 @@ public actor APILayer {
      *   - app: The Vapor application.
      *   - chatGateway: Conversation + runtime services (typically split wrappers over one ``HarnessRuntimeSession``).
      */
-    private func configureRESTRoutes(app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging) {
+    private func configureRESTRoutes(
+        app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging, localCallers: LocalCallerGate
+    ) {
         
         app.get { req async in
             "It works!"
@@ -1367,7 +1434,7 @@ public actor APILayer {
         let api = app.grouped("api").grouped(ClientSessionMiddleware(
             logger: logger,
             accessTokenValidator: apiAccessTokenValidator,
-            requiresCredential: tenancyPolicySettings.requireCredentialOnEveryRequest,
+            localCallers: localCallers,
             devices: { await chatGateway.conversation.apiDevices()?.service }
         ))
         let dependencies = APILayerRouteDependencies(
@@ -1415,7 +1482,9 @@ public actor APILayer {
      *   - chatGateway: Conversation + runtime services for WS handlers.
      *   - modelManager:The model manager.
      */
-    private func configureWebSocketRoutes(app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging) {
+    private func configureWebSocketRoutes(
+        app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging, localCallers: LocalCallerGate
+    ) {
         // Snapshot for @Sendable WebSocket handlers (config is finalized before `start()` registers routes).
         let wireLogger = logger
         let wireModelStateHub = modelStateTopicHub
@@ -1440,6 +1509,7 @@ public actor APILayer {
         let wireBudgetReporting: any BudgetReporting = budgetReporting
         let wirePendingApprovals = makePendingApprovalsProvider()
         let wireTenancyPolicy = tenancyPolicySettings
+        let wireLocalCallers = localCallers
         
         // WebSocket route for chat
         app.get("ws") { req async -> Response in
@@ -1447,7 +1517,7 @@ public actor APILayer {
             let wsDevice: DeviceSessionIdentity?
             switch await APIDeviceAuthentication.webSocketCaller(
                 req,
-                requiresCredential: wireTenancyPolicy.requireCredentialOnEveryRequest,
+                localCallers: wireLocalCallers,
                 validator: wireAccessTokenValidator,
                 devices: { wireDevices?.service }
             ) {
@@ -1753,11 +1823,13 @@ public actor APILayer {
         app: Application,
         conversation: APILayerConversationManaging,
         runtime: APILayerChatRuntimeManaging,
-        modelProvider: APILayerModelManaging
+        modelProvider: APILayerModelManaging,
+        localCallers: LocalCallerGate? = nil
     ) {
         let gateway = APILayerChatGatewayServices(conversation: conversation, runtime: runtime)
-        configureRESTRoutes(app: app, chatGateway: gateway, modelManager: modelProvider)
-        configureWebSocketRoutes(app: app, chatGateway: gateway, modelManager: modelProvider)
+        let localCallers = localCallers ?? .admittingAll(logger: logger)
+        configureRESTRoutes(app: app, chatGateway: gateway, modelManager: modelProvider, localCallers: localCallers)
+        configureWebSocketRoutes(app: app, chatGateway: gateway, modelManager: modelProvider, localCallers: localCallers)
     }
 }
 
@@ -1902,6 +1974,9 @@ public enum APIError: Error, Equatable {
 
     /// Thrown when the configured HS256 access-token secret is shorter than `minimumBytes` UTF-8 bytes
     case accessTokenSecretTooShort(minimumBytes: Int)
+
+    /// Thrown when callers on this machine may come in without signing in, but other machines could reach the listener
+    case localAccessOnNetworkListener(bindHost: String)
     
     /// Thrown when there's an error during server configuration
     case serverConfigurationError(String)
@@ -1912,6 +1987,8 @@ public enum APIError: Error, Equatable {
              (.authenticationNotConfigured, .authenticationNotConfigured):
             return true
         case (.accessTokenSecretTooShort(let a), .accessTokenSecretTooShort(let b)):
+            return a == b
+        case (.localAccessOnNetworkListener(let a), .localAccessOnNetworkListener(let b)):
             return a == b
         case (.serverConfigurationError(let a), .serverConfigurationError(let b)):
             return a == b

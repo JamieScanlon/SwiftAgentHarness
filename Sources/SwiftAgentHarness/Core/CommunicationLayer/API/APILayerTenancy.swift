@@ -6,14 +6,9 @@ import Vapor
 /// and conversation rows must carry the same ``ModelConversation/ownerAccountID``.
 public struct TenancyPolicySettings: Sendable {
     public var requireAuthenticatedOwnerOnMutations: Bool
-    /// Every request from outside this process must carry a credential: a device session, or an account token. Turn it
-    /// on wherever the API can be reached from another machine; otherwise a revoked device could simply call without
-    /// its token.
-    public var requireCredentialOnEveryRequest: Bool
 
-    public init(requireAuthenticatedOwnerOnMutations: Bool, requireCredentialOnEveryRequest: Bool = false) {
+    public init(requireAuthenticatedOwnerOnMutations: Bool) {
         self.requireAuthenticatedOwnerOnMutations = requireAuthenticatedOwnerOnMutations
-        self.requireCredentialOnEveryRequest = requireCredentialOnEveryRequest
     }
 
     public static let disabled = TenancyPolicySettings(requireAuthenticatedOwnerOnMutations: false)

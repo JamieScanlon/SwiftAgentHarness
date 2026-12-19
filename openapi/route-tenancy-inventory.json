@@ -597,6 +597,13 @@
     },
     {
       "method": "POST",
+      "path": "/api/devices/enroll",
+      "tenancy_guard": "none",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
+      "handler_anchor": "devicesPath.post(\"enroll\")"
+    },
+    {
+      "method": "POST",
       "path": "/api/devices/pairings/claim",
       "tenancy_guard": "none",
       "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerDevicesModule.swift",
