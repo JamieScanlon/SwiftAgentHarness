@@ -114,7 +114,7 @@ At the reference vendor, the `box` kind and any image asset need a model version
 | Response wrapped in a platform envelope `{success, errors, result:{...}}` | an edge-platform REST route (its in-worker binding returns the bare payload) | `unwrap: "result"` |
 | `model` must be the server's own name; vendor aliases rejected | edge platform | `endpointModelId` from the binding, never the alias |
 | `model` optional; only selects a model when the server hosts several | llama.cpp server | Send the binding's id when routing, otherwise omit |
-| Images as a top-level `images` array (data URLs) instead of `assets` | llama.cpp, vLLM, Ollama, edge platform | `imagesEncoding: "images-array"`; reference by index in `state` |
+| Images as a top-level `images` array (data URLs) instead of `assets` | llama.cpp, vLLM, Ollama, edge platform | `imagesEncoding: "images-array"`; reference by index in `state`: assets are ordered by sorted asset key, and a state string exactly equal to an asset key is replaced by its index |
 | Image feature behind an opt-in header | reference vendor (`…-Danger-Zone-Images: true`), also a long-context opt-in header | `headers` from feature params; set only when the request uses the feature |
 | Max questions per request | 64 on the edge platform, Ollama and vLLM; no stated limit at the reference vendor | `limits.maxItemsPerCall`; the codec splits and merges, since answers are independent |
 | Context limits per request and per question | 64k / 32k tokens at the reference vendor | `limits.contextTokens`; a `max_tokens_exceeded` 400 → `context-overflow` |
@@ -191,11 +191,11 @@ The Pool's hard filter (step 2 of the [selection pipeline](../../core/model-pool
 - **Error classification** (provider → Pool):
   - 401/403 → `auth-error`.
   - 400 with a token-limit code → `context-overflow`. The codec may split the questions across requests, or trim the state, and retry once.
-  - 413 (body over the size cap, almost always image assets) → `permanent`, unless the codec can re-encode or drop assets and retry once.
+  - 413 (body over the size cap, almost always image assets) → `permanent`, unless the codec can re-encode the assets smaller and retry once. Never drop an asset to fit: a gating question asked without its evidence is a different question. Don't re-encode below the descriptor's minimum useful image size.
   - 415/422 → `permanent`. This is a codec bug; log it with the field named in the body.
   - 429 → `rate-limited`.
   - 408/529/5xx/timeout → `transient`.
-- **Billing.** Settle on input tokens. Most deciders price output at zero. Where a vendor reports output tokens as a billing artifact, record them as informational usage only.
+- **Billing.** Settle on input tokens. Most deciders price output at zero. Where a vendor reports output tokens as a billing artifact, record them as informational usage only. Emulated calls are `generate` calls and settle as one, at the chat model's own price vector (input, output and any reasoning tokens, each at its own price). A missing price makes the cost unknown, never zero.
 
 ### Confidence is computed, not trusted
 
@@ -240,6 +240,8 @@ type Bands =
 type DecisionPolicy = {
   question: string                            // question id
   on?: "p" | "margin"                         // which signal the ranges test (default "p")
+  winner?: string | string[]                  // choice only: the bands apply only when one of these options wins
+  otherwise?: "confirm" | "refuse"            // with `winner`: what any other winner resolves to (default "confirm")
   bands: Record<string, Bands>                // keyed by modelVersion: primary, escalation target, AND every fallback
   acceptsUncalibrated?: boolean               // only meaningful with bands tuned for that exact emulating version
   onUnavailable: "confirm" | "refuse"         // NEVER "act"; also used for untuned versions and range gaps
@@ -253,10 +255,12 @@ type DeferralCondition =
   | { marginBelow: number; question?: string }
   | { pBetween: [number, number]; question?: string }              // ambiguous band for yes-no
   | { spreadAbove: number; question?: string }                     // score
-  | { refused: true } | { unavailable: true }
+  | { refused: true } | { unavailable: true }                       // unavailable: whatever signals() reports as unavailable,
+                                                                   // including every uncalibrated answer without tuned bands
   | { any: DeferralCondition[] } | { all: DeferralCondition[] }
 ```
 
+- **Bands test the winner, so name it.** For a `choice` question the ranges test the winning option's probability, whichever option that is. A policy that means "act when `clear` wins" must say `winner: "clear"`. Without it, a confident concern lands in the act band too. Any other winner resolves to `otherwise`, which is never `act`.
 - **Three bands, scaled to risk.** *Act* automatically, *confirm* (ask a human, gather more context, or escalate), or *refuse*. Destructive or irreversible actions get a narrow act band, and a reasonable default is to never act on them from a decision alone.
 - **Evaluation order is conservative.** Test *refuse*, then *confirm*, then *act*. Validate at load time that the ranges are disjoint. A value that falls in no range, a gap, gets `onUnavailable`. A misconfigured policy can therefore over-ask but never over-act.
 - **Escalation is one stage, declared once.** The consuming policy declares `escalate`. For `decide` roles the Pool executes it as the role's cascade, and `RoleBinding.cascade` is derived from the policy rather than set separately. The whole request reruns on the escalation target. Answers are not merged, and the stage-2 answer is final. A missing or non-finite signal counts as a match for escalation, the conservative reading. Both stages are billed and their latencies add, so record that in the receipt.
@@ -285,7 +289,7 @@ Common rules across these: background priority unless the user is blocked on the
 - **Injection-sensitive.** In published tests a single injected instruction in the state changed 12–22% of answers. Keep untrusted content (tool outputs, web pages, screen text) out of the state for *gating* questions. When it must be in the state, as in the injection probe, the answer can only *add* caution, never remove it.
 - **Literal and shallow.** These models are weak at counting, arithmetic, date math, and indirection, and accuracy drops with large irrelevant state. Do numbers and policy in code, and ask the model only about facts.
 - **Position effects.** Option order matters, but sources disagree on the direction. The reference vendor reports a bias toward the first option. One black-box study found end-of-list placement most accurate, and found that adding an irrelevant option shifts the probabilities of the others. Freeze option order per policy, and shuffle only when calibrating.
-- **Language skew.** Accuracy is lower outside the primary training language. Declare `languages` on the binding and let the Pool route other languages to a different decider or to emulation.
+- **Language skew.** Accuracy is lower outside the primary training language. Declare `languages` on the binding and let the Pool route other languages to a different decider or to emulation. It is a ranking preference, not a hard filter: candidates strong in the request's language rank first, unlisted ones next, weak ones last. Emulation is used only where the role lists an emulating fallback; a weak-language decider is never silently swapped for a chat model.
 - **No explanations.** If a human needs a reason, the reason is the question, the band, and the probability, not prose from the model.
 
 ---

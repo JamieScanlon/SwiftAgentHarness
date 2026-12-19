@@ -93,6 +93,19 @@ Escalation is the controlled inverse of the deny rules, and every path is *scope
 
 Every ask carries a **timeout and a timeout behavior** (deny is the right default; a queue that waits forever is a hung turn). **An open ask is a park, not a blocked dispatch.** The gate parks the call on an approval signal whose deadline is the ask's timeout ([runs § Parked runs](../conversation-manager/runs.md#parked-runs-durable-waits)). The pending approval then survives a process restart: the prompt is re-published at startup instead of the run being orphaned. Only principals with approval authority over the call may signal the decision, and the approval binding below is checked again when the call wakes, because the world may have changed while it waited. **Approval ids must be durable.** A card already delivered to a channel or a phone carries the approval's id in its buttons or callback, and that id has to resolve to the park's signal key after a restart. An id that lived only in an in-memory registry turns every outstanding card into a dead button. Separately, an **unreachable-UI fallback** decides what happens when nobody can be asked at all — headless runs, dead surface: *deny*, *allowlist-only*, or *allow*, defaulting to deny. Ask frequency is its own knob (*off* / *on-miss* — prompt only when no allowlist rule matched / *always*), and a durable allow-always grant does not suppress prompts when the effective mode is *always*. Convenience trust — e.g. auto-allowlisting the binaries shipped by installed skills — is fine as an explicit opt-in inside one trust boundary, never as a silent default.
 
+### Approval authority: who may decide an ask
+
+Several rules say "a principal with approval authority over the call". That set is:
+
+- **The owner**, meaning a sender whose verdict is `true` when the answer arrives, on a device whose grants cover the call's [risk class](#risk-class-who-may-answer-an-ask).
+- **On a host with no owner mapping**, where every verdict is `null` (an embedded host, say): the principal whose input opened the run, through the host's own approval surface. There is nobody else to ask.
+- **For a sub-agent's call**, whoever has approval authority over the root run its approval is routed to. Delegation never adds approvers, and a child's requester (its parent run) is not a person who can answer.
+- **Nobody else, by default.** The run's requester, collaborators and channel senders don't approve unless the operator lists them in `approvals.approvers`, by principal, with a risk-class ceiling. A non-owner who asked for the work approving its riskiest steps is exactly the escalation the [sender rule](#sender-identity-whose-turn-is-it) exists to stop.
+
+The same set may answer the approval, supersede it with a steer ([runs § Tool batches](../conversation-manager/runs.md#tool-batches-a-committed-plan-with-a-skippable-tail)), and overrule a reviewer denial ([automated-approvals](./automated-approvals.md)).
+
+**A decision covers what its maker decided.** A denial the harness made itself answers only the call it was made for: the approval was superseded, its run was cancelled, it reached its deadline, or nobody could be asked. A later identical call in the same run is asked about again, because no one decided against it. A person's *deny* answers identical calls (the same approval binding) for the rest of the run, so retrying can't wear a person down. A person's *allow once* covers that call only, and *allow always* writes a rule (above).
+
 ### Risk class: who may answer an ask
 
 The band (allow / ask / deny) says *whether* a call needs a person. The **risk class** says *how much* is at stake when it does, so the harness can decide who may answer:

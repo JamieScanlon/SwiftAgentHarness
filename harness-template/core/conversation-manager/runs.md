@@ -205,6 +205,17 @@ Under the simpler dispatch policies in [parallel-execution § Alternatives](../t
 
 This is the one exception to rule 1. If the parked call is in the first group, superseding it means a first-group call never runs. That is deliberate: rule 1 exists so that steers can't starve a run, and a supersede can only come from someone who could have approved the call and chose to redirect instead. A denied call gets its denied result like any other, so every `tool_use` still has its result.
 
+**Synthetic result outcomes.** Every result the harness writes in place of a tool's own carries `metadata.outcome` from one vocabulary, so the model and surfaces can tell what happened to the call:
+
+| `outcome` | The call | Written when |
+|---|---|---|
+| `skipped` | never started | a steer skipped the rest of the batch (above) |
+| `superseded` | never started | its approval was abandoned for a newer message; this is also a denial |
+| `cancelled` | never started, or was a parked call whose `cancel` hook ran | the run was cancelled, or a wake was refused; `metadata.reason` says which |
+| `interrupted` | started, with unknown effects | the process ended while it ran, or it was cut off before its park was stored |
+
+Choose by what is known about the call's effects, not by which path wrote the result. A call the process lost while it ran is `interrupted`, even if a cancel was being finished at startup. A call parked on approval never started, so a refused wake gives it `cancelled`, never `interrupted`.
+
 #### Closing admission atomically
 
 The race that loses input: a steer is accepted just as the runtime decides to stop, nobody drains it, and the run ends with it still queued as a steer for a run that no longer exists. The fix is one atomic operation. At the boundary where the runtime is about to stop, it calls `drainSteering(runId, closeIfEmpty: true)`. Under the conversation lock, the Manager either returns the pending steers, so the run continues and delivers them, or, if none are pending, marks the run's admission closed and returns nothing. A steer that arrives after that is ineligible by rule 1 and gets the fallback at admission. When the run is stopping for any other reason (iteration cap, halt, stop requested), the runtime calls `closeSteering(runId)`, which closes admission unconditionally and hands any pending steers to the [end-of-run disposition](#disposition-when-a-run-ends) in the same locked step. A steer is never accepted into a run that can no longer deliver it.
@@ -215,10 +226,12 @@ Queued input lives with the Manager, **durably in the catalog, not in `rawEvents
 
 **Everything about the content is settled at admission. Only the append waits.** When an input is accepted:
 - its attachments are written to the attachment store, and the queue entry references them by id
-- inbound screening and guardrails run, so input that would be blocked is refused at admission rather than queued
+- inbound screening and guardrails run, so input that would be blocked is refused at admission with `422 InputBlocked` rather than queued. Input that would start a run at once is screened at the same point, before anything is appended, and refused the same way. A blocked input is never written to `rawEvents`, whichever path it would have taken.
 - the content check in steer condition 5 runs
 
 At delivery the Manager appends the `InputMessage` with those references, and the [attachment pipeline](../context-engine/attachment-inlining.md) treats it like any other input. Nothing gets uploaded or screened twice, and a blocked input never sits in the queue looking accepted.
+
+**Content verdicts aren't repeated at delivery.** Screening, guardrails and attachment upload judge the content, and the content doesn't change while it waits. Running a classifier again at delivery could block an input its submitter was told was accepted, for no reason they could act on. An operator who tightens a guardrail and wants queued input judged again holds or withdraws the queue; the harness doesn't screen again by itself. What is checked again at delivery is *state*: the run being delivered into (steer condition 5 depends on that run's model, so a steer moved to another run is checked again against it) and the gates in the followup drain below.
 
 ```ts
 type PendingInput = {
@@ -255,7 +268,7 @@ The queue's size is conversation state, not an event stream. `conversation/{id}/
 
 **Capacity.** `inputQueuePolicy.maxPending` (default 20) bounds the queue per conversation. Past it, admission rejects with `409 InputQueueFull`. The queue never accepts input and then drops it. A channel surface that wants to summarize an overflowing burst does that before admission, so the summary is what gets admitted.
 
-**Followup drain.** When a run ends with a disposition that starts followups, the Manager starts the next run from the head of the queue. **Starting a followup goes through every gate a fresh `appendInput` would**: conversation lifecycle state, budgets and cost ceilings, lane admission, and the submitter's current authority (its captured `requester` is checked again, as at [restart](#requester-authority-captured-at-open-checked-at-resume)). Being accepted earlier doesn't carry approval forward, because the conditions may have changed while the input waited. If a gate refuses, the followup is not started and not dropped: the queue is held with that gate's reason (`input.held`) and released like any held queue. A followup whose submitter has definitely lost authority (revoked, removed) is the exception: it can never pass that gate, so holding it would block everyone queued behind it. It is withdrawn with `reason: "authority_revoked"`, its content goes back to the submitter, and the queue moves on. A check that couldn't complete because the authority service is unreachable is not a revocation. The queue is held with `authority_unavailable` and retried for the same `authorityRetryWindow` as at [restart](#requester-authority-captured-at-open-checked-at-resume). If the window runs out, that followup is withdrawn with `reason: "authority_unavailable"`, its content goes back to its submitter, and the queue moves on.
+**Followup drain.** When a run ends with a disposition that starts followups, the Manager starts the next run from the head of the queue. **Starting a followup goes through every state gate a fresh `appendInput` would**: conversation lifecycle state, budgets and cost ceilings, lane admission, and the submitter's current authority (its captured `requester` is checked again, as at [restart](#requester-authority-captured-at-open-checked-at-resume)). Being accepted earlier doesn't carry approval forward, because the conditions may have changed while the input waited. Content gates (screening and guardrails) are not on this list: they were settled at admission, as above. If a gate refuses, the followup is not started and not dropped: the queue is held with that gate's reason (`input.held`) and released like any held queue. A followup whose submitter has definitely lost authority (revoked, removed) is the exception: it can never pass that gate, so holding it would block everyone queued behind it. It is withdrawn with `reason: "authority_revoked"`, its content goes back to the submitter, and the queue moves on. A check that couldn't complete because the authority service is unreachable is not a revocation. The queue is held with `authority_unavailable` and retried for the same `authorityRetryWindow` as at [restart](#requester-authority-captured-at-open-checked-at-resume). If the window runs out, that followup is withdrawn with `reason: "authority_unavailable"`, its content goes back to its submitter, and the queue moves on.
 
 **Starting a followup is atomic with respect to recovery.** Removing the entry from the queue, appending its `InputMessage`, and recording the new run as in flight (see [§ Durable acceptance](#durable-acceptance-nothing-acknowledged-before-it-is-committed)) must look like one step to a restart. Where the queue, the in-flight record and the transcript share one store, use one transaction. Where the transcript is a separate log, write in this order: mark the run in flight with the entry's `inputId` (catalog), append the `InputMessage` carrying that `inputId` (transcript), then remove the entry (catalog). Recovery that finds an in-flight record whose `inputId` already appears in `rawEvents` treats the input as delivered and the entry as removed. If the `inputId` is not in `rawEvents`, the run never opened: recovery clears the in-flight record and the entry stays queued. A crash at any point leaves the input either queued or in a run that restart recovery continues, never neither and never both.
 
@@ -312,9 +325,13 @@ The runtime is then invoked against the current head, which is the ordinary stat
 
 **Held inputs.** Held steers are delivered at the continued run's first boundary, because they were meant for this work. Each one is first checked again against steer conditions 2–6 for the continued run, since the person sending `continue` may not be whoever sent it, and against its submitter's current authority, as for any [delayed delivery](#steering-boundaries). A steer that fails the check becomes a followup. Held followups queue after the continued run.
 
-**Authority.** The continued run inherits the trust class, principal and [captured requester](#requester-authority-captured-at-open-checked-at-resume) of the original opener of the chain. A continue makes the agent act again with that authority, so the test is **identity, not rank**. Only the chain's opener principal, or an owner (a sender whose verdict re-resolves to `true` now), may send it. Anyone else gets `403`, including collaborators who may steer the run. Steering adds instructions to someone else's run. Continuing revives their authority. An owner who sends a continue does not substitute their own authority: the continued run still acts as the chain's opener, and the opener's captured authority is checked again exactly as at restart. If it no longer holds, the continue is refused with `403 RequesterNotAuthorized`, and the owner can send new input of their own instead. Restart recovery's continue is sent by the harness and passes the same check. Run options are inherited from the run being continued. The caller may override the model (switching models after a provider failure is the commonest reason to continue) and may narrow the tool whitelist, never widen it.
+**Authority.** The continued run inherits the trust class, principal and [captured requester](#requester-authority-captured-at-open-checked-at-resume) of the original opener of the chain. A continue makes the agent act again with that authority, so the test is **identity, not rank**. Only the chain's opener principal, or an owner (a sender whose verdict re-resolves to `true` now), may send it. Anyone else gets `403`, including collaborators who may steer the run. Steering adds instructions to someone else's run. Continuing revives their authority. An owner who sends a continue does not substitute their own authority: the continued run still acts as the chain's opener, and the opener's captured authority is checked again exactly as at restart. If it no longer holds, the continue is refused with `403 RequesterNotAuthorized`, and the owner can send new input of their own instead. Restart recovery's continue is sent by the harness and passes the same check. Run options are inherited from the run being continued. The caller may override the model (switching models after a provider failure is the commonest reason to continue) and may narrow the tool whitelist, never widen it: a `toolWhitelist` is intersected with the inherited one, as for any run. The caller may also send `maxIterations`, which sizes the fresh budget a requested continue gets (see **Budget** below), within the operator's maximum like any run's cap. The harness never silently drops a run option a caller sent.
 
-**Budget.** A continue with cause `request` is a new attempt that a person chose, so it gets a fresh iteration budget. A continue with cause `restart` **inherits what is left of the chain's budget**: iterations are counted across every restart-caused link since the chain was last opened by input or by a requested continue. Graceful restarts aren't counted toward the crash-loop limit, so a fresh budget at every deploy would let a runaway run live forever. Cost ceilings and conversation budgets apply as to any run.
+**Later continues check the opener, not the sender.** Every link in a chain acts as the chain's opener. So every authority test on a continued run uses the opener: who may continue it again, who may cancel or pause it, and the opener principal in steer condition 3. That is the `actingAs` of its `run_continued` marker, also carried on its in-flight record and then on `state.lastRun`. `requestedBy` records who asked, for audit and display, and grants nothing. If an owner continues someone else's run, the next continue still belongs to the original opener, or to an owner.
+
+**An unknown opener refuses.** The opener of the latest run comes from `state.lastRun` (see [§ Durable acceptance](#durable-acceptance-nothing-acknowledged-before-it-is-committed)), which a conforming harness always has. If it's missing (a run from before this record existed, or a store migrated without it), there is no capture to check. A continue is then refused with `403 RequesterNotAuthorized` and `reason: "no_requester_capture"`, as restart recovery refuses a run with no capture. The harness never assumes the opener was the local caller or the owner. Held inputs stay held, and the next new input releases them. Anyone who still wants the work done sends new input under their own authority. Keep the latest run's capture durably, not in a bounded cache: a cache that forgets turns a routine Retry into this refusal.
+
+**Budget.** A continue with cause `request` is a new attempt that a person chose, so it gets a fresh iteration budget: the caller's `maxIterations` if it sent one, otherwise the cap the continued run had. A continue with cause `restart` **inherits what is left of the chain's budget**: iterations are counted across every restart-caused link since the chain was last opened by input or by a requested continue. Graceful restarts aren't counted toward the crash-loop limit, so a fresh budget at every deploy would let a runaway run live forever. Cost ceilings and conversation budgets apply as to any run.
 
 **Who sends it.** A surface's Retry control, a person, or [restart recovery](#restart-recovery) (which covers sub-agent conversations too, per [sub-agent-pool § Orphan recovery](../sub-agent-pool/README.md#orphan-recovery-after-gateway-restart)). Never the runtime itself: the runtime does no implicit retry ([agent-runtime § Resumption](../agent-runtime/README.md#resumption-stateless-replay-from-rawevents)), and `continue` keeps it that way by making the retry an explicit, attributable input.
 
@@ -406,7 +423,7 @@ state.inFlight?: {
 }
 ```
 
-This is private harness state. It never goes into `rawEvents` or the assembled view, and it reaches the public run resource only through the derived fields in [§ Run record shape](#run-record-shape-derived). It is cleared when the run reaches a terminal entry.
+This is private harness state. It never goes into `rawEvents` or the assembled view, and it reaches the public run resource only through the derived fields in [§ Run record shape](#run-record-shape-derived). It is cleared when the run reaches a terminal entry, except for its `requester`, which moves to `state.lastRun: {runId, requester}` and stays there until the next run opens. A [`continue`](#continue-resuming-a-failed-run-without-new-input) can only target the conversation's latest run, so this one capture is all a later continue needs. It names the chain's opener, because a continued run's in-flight record carries the opener's capture, never the sender's. `state.lastRun` is private in the same way as the in-flight record.
 
 **Process lifetimes.** Each process start writes a lifetime record (`processEpoch`, start time, version) to the catalog, and a clean shutdown closes it. If a predecessor's lifetime is still open at startup, that process ended unexpectedly. Recovery uses this to tell a **crash**, which counts toward the [crash-loop limit](#crash-loop-limit), from a **graceful restart**, which doesn't. It also stops an in-flight record that belongs to a sibling process still running against the same store from being taken for an orphan: only records whose `processEpoch` belongs to an ended lifetime are recovered. A host that runs several processes against one store needs this, and there an unclosed lifetime is not proof of death: the sibling may be alive on another machine. So each lifetime holds a **lease** that it renews by heartbeat. A lifetime counts as ended when it is closed, or when its lease has expired. A process that loses its lease stops admitting work and exits, so two processes never both think they own a run. Recovering a conversation re-stamps its in-flight record under the conversation lock, so if two survivors race to recover the same crashed sibling's runs, one wins and the other finds nothing to do. For a single-process host this costs one row.
 
@@ -549,8 +566,8 @@ The live path and resume treat `null` the same way: it is a definite "no owner c
 
 Some work kills its process every time: a tool that runs out of memory, a parser that crashes on one file, a model output that hits a runtime bug. Without a bound, every restart continues that work, it crashes again, and the queue behind it never moves.
 
-- **Only crashes count.** A crash interruption is one whose process lifetime ended unexpectedly. Graceful restarts don't count, so a nightly deploy doesn't end a long task on day five.
-- **The count is per run chain, and it is derived.** `crashRestarts` is the number of consecutive crash interruptions of the chain **with no progress** between them, including the crash being recovered now. Progress means one full iteration completed in a continued run: a model turn appended **and** its whole tool batch settled, or a natural stop. Recovery's own entries (`interrupted` results, `run_orphaned`, `run_continued`) are not progress. Neither is a model turn on its own: if the model reissues the call that crashed and the process dies inside it, that crash counts. Because the count is derived from `rawEvents`, it survives the crash it is counting, and nothing has to be persisted before the work starts.
+- **Only crashes count.** A crash interruption is one whose process lifetime ended unexpectedly. Graceful restarts don't count, so a nightly deploy doesn't end a long task on day five. They don't reset the count either: if they did, crash, deploy, crash would never reach the limit. Only progress, or a `continue` a person requested, resets it.
+- **The count is per run chain, and it is derived.** `crashRestarts` is the number of consecutive crash interruptions of the chain **with no progress** between them, including the crash being recovered now. Progress means one full iteration completed in a continued run: a model turn appended **and** its whole tool batch settled, or a natural stop. Recovery's own entries (`interrupted` results, `run_orphaned`, `run_continued`) are not progress. Neither is a model turn on its own: if the model reissues the call that crashed and the process dies inside it, that crash counts. Because the count is derived from `rawEvents`, it survives the crash it is counting, and nothing has to be persisted before the work starts. Progress resets the count for crashes *after* it, not for the crash that interrupted the run that made it: progress, crash, continue, crash counts 2.
 - **Every run that was in flight counts the crash.** The harness can't tell which run killed the process. A well-behaved run sharing the process with a crashing one makes progress between crashes, so its count resets.
 - **At the limit.** When `crashRestarts` reaches `restartRecovery.restartLimit` (default **5**), the run is not continued. It closes with `recovery.action: "restart-limit"`, the queue is held with `restart_limit`, and an alert goes to [observability](../../cross-cutting/observability/). The alert names the tool calls that were in flight at each crash, since those are the usual suspects. A limit of `1` turns off automatic continuation after any crash; graceful restarts are still continued. A person can always send a `continue`. One with cause `request` resets the count, because a person chose to try again.
 - **Sub-agents.** The limit applies per conversation, so a child conversation that crash-loops stops on its own, and its parent is woken with the failure.
@@ -605,7 +622,7 @@ type Park = {
 }
 ```
 
-A park needs at least one wake source, and every park has a deadline: its `until`, or `parkPolicy.maxParkDuration` (default 24 hours) when the tool doesn't give one. A park with no way to wake is a hung run that holds the conversation hostage.
+A park needs at least one wake source, and every park has a deadline: its `until`, or `parkPolicy.maxParkDuration` (default 24 hours) when the tool doesn't give one. A park with no way to wake is a hung run that holds the conversation hostage. A deadline taken from `maxParkDuration` follows the policy in force, not the one in force when the call parked: a re-armed park whose deadline came from the cap ends at `parkedAt + maxParkDuration` under the current policy, so shortening the cap applies to waits already open. An approval still pending at its deadline resolves by the ask's timeout behavior.
 
 Three things park through this one mechanism:
 
@@ -620,6 +637,20 @@ Nothing in memory. The batch settles everywhere else first: other calls in the p
 1. The runtime appends a `custom` `run_parked` entry `{runId, toolCallIds, wake, parkedAt}`.
 2. The Manager writes a **park record** to the catalog (the call's arguments, the wake sources, the deadline, the checkpoint, and the signal authorization *rules*) and sets `state.runStatus = "parked"`.
 3. The runtime invocation returns.
+
+**The park summary.** `run.parked` and the conversation state describe a park the same way:
+
+```ts
+type ParkSummary = {
+  kind: "tool" | "approval" | "pause" | "children" | "device"
+  toolCallIds: string[]        // the calls parked at this point; empty for a pause
+  signals: SignalKey[]         // keys that can wake it, approval keys included, for display
+  until?: number               // a timed wake (Unix ms)
+  deadline: number             // when the park ends if nothing wakes it
+}
+```
+
+The state topic carries `parks: ParkSummary[]`, since a parallel group can park several calls, each with its own wake. `run.parked` carries the summary of the park just written. Several calls that park at the same settle point may be written as one `run_parked` entry listing them all or as one entry each; readers take the union.
 
 The run is still the conversation's one run in flight. It holds no runtime, no model call and no lane slot, so other conversations' runs get the capacity. The `run_parked` entry is not projected to the model. The `tool_use` stays without a result until the call wakes, and that's safe because no model call happens in the meantime. Compaction treats the unpaired call like any pair and never cuts inside it.
 
@@ -650,6 +681,9 @@ A signal is a typed value delivered to a parked call from outside: a webhook's r
 
 - **Delivery.** `POST /conversations/{id}/runs/{runId}/signals/{key}`, or the in-process equivalent. Webhook ingest routes to it. Results: `delivered`, `duplicate` (the key already has a value, as on a webhook retry), `invalid` (fails the key's schema), `closed` (the call ended, was cancelled, or passed its deadline), and `not_found`. Senders treat `duplicate` and `closed` as final.
 - **Authorization is per key, and resolved when the signal arrives.** A park declares who may signal each key as a **rule**, not a list frozen at park time. Examples: "principals with approval authority over call X", "the principals allowed to cancel this run" (for `resume`), "webhook route R" (authenticated by that route's own verification at arrival), or "this run's children". When a signal arrives, the Manager evaluates the rule against current state, with the sender verdict re-resolved. If someone loses approval authority during a 24-hour park, their approval is refused. A park that names specific principals still has each one re-checked, as for any requester. Anyone the rule doesn't admit is refused. The signal endpoint must not become an unauthenticated way to inject a tool result.
+- **A key with no declared rule** may be signalled by those who may [cancel](#cancellation-contract) the run, resolved when the signal arrives. A tool that wants anyone else to signal (a webhook route, its children) declares a rule.
+- **Approval keys take the approval path.** An approval decision carries things a signal doesn't: the answering device's grant check, a step-up proof, the [decision vocabulary](../../surfaces/interface/approval-ux.md#one-decision-vocabulary). So decisions arrive through the approval path ([approval UX § Core owns the lifecycle](../../surfaces/interface/approval-ux.md#core-owns-the-lifecycle-the-surface-owns-presentation--transport)), which delivers them to the park. The signal endpoint refuses an approval key with `403`.
+- **Request ids.** A signal's request id is kept with the key's value for as long as the run is in flight. A retry of the request that delivered the value answers `delivered` again, and any other request for that key answers `duplicate`. Once the run has ended, its signal state is dropped, and every signal for it, a retry included, answers `409 SignalClosed`. Senders treat that as final either way.
 - **Durable, and early is fine.** A delivered value is committed before the response. A value that arrives before the call parks on its key is kept, and the park wakes at once. Each key wakes one wait, so a second wait for the same kind of signal uses a new key.
 - **Trust.** The tool decides how to turn a signal into a result. That result carries its source's trust class, like any tool result: a webhook's payload is external content.
 
@@ -669,13 +703,16 @@ A wait that lasts hours would leave the user unanswered that long, so a parked c
 
 Once parks exist, a user-driven pause costs little. Offer it where a surface asks for it.
 
-`pauseRun(conversationId, runId)` asks the run to park itself at its **next steering boundary**: never mid-stream, never between a `tool_use` and its result, never inside a parallel group. Calls already running finish first. The request sets `state.pauseRequested`, which the runtime checks at each boundary, the same way it checks for pending steers. At the boundary the runtime appends `run_parked` with `wake: {signals: ["resume"], until?}`, and the run is parked like any other. `resumeRun` delivers the `resume` signal. The run carries on from that boundary: steers that arrived during the pause are delivered first, then the next model call is made. A resume that arrives before the boundary is reached just clears the request. So does the run ending before it reaches a boundary (a natural stop, a cancel): the pause request lapses with the run.
+`pauseRun(conversationId, runId)` asks the run to park itself at its **next steering boundary**: never mid-stream, never between a `tool_use` and its result, never inside a parallel group. Calls already running finish first. The request sets `state.pauseRequested`, which the runtime checks at each boundary, the same way it checks for pending steers. At the boundary the runtime appends `run_parked` with `wake: {signals: ["resume"], until?}`, and the run is parked like any other. The park's deadline is `maxParkDuration`, so the pause's `until` and its deadline are two different wake reasons. `resumeRun` delivers the `resume` signal. The run carries on from that boundary: steers that arrived during the pause are delivered first, then the next model call is made. A resume that arrives before the boundary is reached just clears the request. So does the run ending before it reaches a boundary (a natural stop, a cancel): the pause request lapses with the run.
 
 - **Who.** Anyone who may [cancel](#cancellation-contract) the run may pause and resume it: the chain's opener, an owner, or a sub-agent's parent. The `resume` signal's authorization rule is that same set, evaluated when the signal arrives.
-- **Expiry.** A pause ends at its `until`, or at `maxParkDuration`. The behavior on expiry is `parkPolicy.onPauseExpiry`, either `"resume"` or `"cancel"`, and it defaults to `cancel`. A forgotten pause then frees the conversation instead of starting work again with nobody watching.
+- **A timed pause resumes.** `until` is when the caller wants work to carry on. When the park wakes at its `until` time, the run resumes exactly as if `resume` had arrived then, admitted like any wake. The caller chose that time, so this is a plan, not a forgotten pause, and `onPauseExpiry` doesn't apply. `until` is a Unix timestamp in milliseconds, like every timestamp in this API. It must be in the future and no later than `maxParkDuration` from the request, so a timed pause never runs into the cap. Anything else is refused with `400`.
+- **Expiry.** A pause without `until` ends at its deadline, `maxParkDuration` after it parked. What happens then is `parkPolicy.onPauseExpiry`, either `"resume"` or `"cancel"`, and it defaults to `cancel`. A forgotten pause then frees the conversation instead of starting work again with nobody watching. Someone who wants a pause to end in a cancel at a set time cancels at that time instead.
 - **Not suspend.** `state.lifecycle = "suspended"` blocks the whole conversation. A pause holds one run at a boundary, with its queue, iteration budget and cost rollup intact.
 - **Restarts.** A paused run survives a restart, like any park.
-- **Already parked.** Pausing a run that is already parked returns `409 RunParked`. It isn't using anything to pause.
+- **During startup.** Pause and resume are answered from the durable records, not refused because startup hasn't reached the conversation yet. A run with an in-flight record is in flight. A pause of a run still being recovered is stored on its in-flight record. If a continuation is admitted, the request carries over to it, and the continuation parks at its first boundary (run start). If not, the request lapses with the run. A resume of a paused run that hasn't been re-armed yet commits the `resume` signal, and re-arming finds it and wakes the park at once, as for any [early signal](#signals). Only while the Manager can't read the conversation's records at all does it answer `503` with `Retry-After`, as during shutdown. `409 RunNotInFlight` always means that no in-flight record names the run.
+- **Already parked.** Pausing a run that is parked on something else returns `409 RunParked`. It isn't using anything to pause.
+- **Already paused.** Pausing a run that is already paused or pause-requested answers `202` again and changes nothing, `until` included. The response carries the `until` in force. To change when a timed pause resumes, resume it and pause again.
 
 Pause covers what cancel-then-continue can't: the user keeps the same run (its id, budgets, rollups and queued steers) while reviewing something mid-task, or stops a long run spending overnight without losing its place.
 
@@ -713,9 +750,12 @@ Appends input to a conversation. If no run is in progress it starts one. If a ru
     model?: ModelQuery           // per-run model override; falls back to conversation routing
     maxIterations?: number       // per-run iteration cap; falls back to global config
     toolWhitelist?: string[]     // per-run tool restriction; intersected with conversation whitelist
-  }                              // makes a steer ineligible; on "continue", may override model and narrow tools only
+  }                              // makes a steer ineligible; on "continue": may override model, narrow tools,
+                                 // and set the fresh iteration budget (see § Continue, Authority and Budget)
 }
 ```
+
+**A caller may lower its own trust, never raise it.** A caller relaying someone else's words may send a `trust` *lower* than its own (`user-deferred`, `known-party`, `unknown-party`), and the lower level is stored and ranked. A claim of more trust than the caller's own is ignored, and the caller's own level is stored. This mirrors the [sender verdict](../tool-system/permissions.md#sender-identity-whose-turn-is-it), which a client can lower but never raise. An unrecognized value ranks lowest, as in [§ Trust rank](#trust-rank-and-the-owner-verdict).
 
 **Response — 201 Created** (the input started a run now):
 
@@ -740,18 +780,20 @@ There is no `messageId` yet, because nothing has been appended. It arrives with 
 
 **Idempotency:** clients should send a request id (`Idempotency-Key` header or `requestId` field), and surfaces that retry on network failure or across a restart must. A repeat with the same id and the same body returns the original response (`201` or `202`, with the same `inputId`) and changes nothing, whether the input started a run, is still queued, or was delivered long ago. The full contract (scope, durability in the catalog, derived ids for channel, webhook and scheduled sources) is in [§ Request ids](#request-ids-deduplicate-submissions-across-restarts). Without an id, a request retried after a lost response queues the same input twice. `continue` takes one too, so a double-clicked Retry opens one run, not two.
 
-**Preconditions:** in strict mode one of two forms is required. Absent → 428. Present and mismatched → 412 with the current value in the body.
+**Preconditions:** in strict mode one of these forms is required. Absent → 428. Present and mismatched → 412 with the current value in the body.
 - `If-Match: "msg-<lastMessageId>"` asserts the log tail. Use it when no run is in flight, including for `continue`. Mid-run the tail moves with every tool result, so this form will usually fail there.
 - `If-Match: "run-<runId>"` asserts which run is in flight, the same synthetic identity token cancel uses. Use it to steer or queue against a specific run. It holds iff `state.currentRunId` equals `runId`. Whether the input then steers is still decided by eligibility.
+- `If-Match: *` asserts nothing about the tail. Strict mode accepts it only together with a request id. It is for input composed without a live view of the conversation, such as a device's offline outbox ([placement § Surfaces through brief outages](../placement-and-devices.md#surfaces-through-brief-outages)). The input is appended after whatever was said meanwhile, and the request id keeps a retry from posting twice.
 
 **Error responses:**
 - `409` — conversation is `archived`, `suspended`, or `deleted` (state incompatible with starting a run; not a precondition failure)
 - `409 RunInProgress` — a run is in flight and the applied mode is `reject`, or a `continue` was sent mid-run. Body includes `activeRunId`.
 - `409 RunNotInFlight` — `delivery: "steer"` with `steerFallback: "reject"` and no run in flight
 - `409 InputQueueFull` — the pending queue is at `maxPending`
+- `422 InputBlocked` — inbound screening or a guardrail refused the input at admission (see [§ The pending-input queue](#the-pending-input-queue)). Nothing was queued or appended, whether the input would have queued or started a run. Body: `{ message: string; guardrailIds?: string[] }`. `message` is safe to show the sender. `guardrailIds` is returned only to an owner (verdict `true`): telling anyone else which check fired helps them word their way around it.
 - `409 NothingToContinue` — `continue` with no continuable run and no held inputs (see [§ Continue](#continue-resuming-a-failed-run-without-new-input))
 - `403` — `continue` from a principal that may not resume the run chain
-- `403 RequesterNotAuthorized` — `continue` whose chain opener's captured authority no longer holds (see [§ Requester authority](#requester-authority-captured-at-open-checked-at-resume)); the caller can send new input under their own authority instead
+- `403 RequesterNotAuthorized` — `continue` whose chain opener's captured authority no longer holds (see [§ Requester authority](#requester-authority-captured-at-open-checked-at-resume)), or whose opener isn't known (`reason: "no_requester_capture"`, see [§ Continue](#continue-resuming-a-failed-run-without-new-input)); the caller can send new input under their own authority instead
 - `400 RequestIdMismatch` — `Idempotency-Key` header and `requestId` field both sent and different
 - `422 IdempotencyKeyReused` — request id repeated with a different body
 - `503 ShuttingDown` — the process is draining for a restart (see [§ Graceful shutdown](#graceful-shutdown)); retry with the same request id after `Retry-After`
@@ -816,24 +858,26 @@ Delivers a signal value to a parked call waiting on `key` (see [§ Signals](#sig
 **Response — 200 OK:** `{ result: "delivered" | "duplicate" }`. `duplicate` means the key already holds a value, and that answer is final, so a webhook retry gets the same result.
 
 **Error responses:**
-- `403` — the caller is not authorized to signal this key
+- `403` — the caller is not authorized to signal this key, or the key is an approval key (decisions use the approval path)
 - `404` — no such run, or the run has no call that parked on or declared this key (`not_found`)
-- `409 SignalClosed` — the call already ended, was cancelled, or passed its deadline (`closed`; final)
+- `409 SignalClosed` — the call already ended, was cancelled, or passed its deadline, or the run has ended (`closed`; final)
 - `422 SignalInvalid` — the value fails the key's schema
 
 ### `POST /conversations/{id}/pause` and `POST /conversations/{id}/resume` — pauseRun / resumeRun
 
-Body: `{ runId: string; until?: number }` (`until` applies to pause only). Both take a request id, and `If-Match: "run-<runId>"` is recommended, as for cancel. See [§ Deliberate pause](#deliberate-pause).
+Body: `{ runId: string; until?: number }`. `until` applies to pause only. It is a Unix timestamp in milliseconds, and the run resumes then (see [§ Deliberate pause](#deliberate-pause)). Both take a request id, and `If-Match: "run-<runId>"` is recommended, as for cancel. See [§ Deliberate pause](#deliberate-pause).
 
 **Responses:**
 - pause, `202 Accepted`: `{ runId, state: "pause-requested" }`. The run parks at its next steering boundary, and `run.parked` arrives on the data plane when it does.
-- resume, `200 OK`: `{ runId, state: "running" }`. If the run had not yet reached its boundary, this clears the pause request.
+- resume, `200 OK`: `{ runId, state: "running" }`. If the run had not yet reached its boundary, this clears the pause request. `200` means the `resume` signal is committed. The wake is still admitted like any wake, so a requester whose authority was revoked during the pause ends the run `wake_refused` after this answer.
 
 **Error responses:**
 - `409 RunNotInFlight`: no run with that id is in flight
 - `409 RunParked`: pause of a run that is already parked on something else
 - `409 RunNotPaused`: resume of a run that is neither paused nor pause-requested
+- `400`: `until` is not in the future, or is later than `maxParkDuration` from now
 - `403`: the caller may not cancel this run, and so may not pause or resume it
+- `503` with `Retry-After`: the process is shutting down, or is starting and can't read this conversation's records yet; retry with the same request id
 
 ---
 

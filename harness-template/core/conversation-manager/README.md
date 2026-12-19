@@ -47,6 +47,7 @@ type Conversation = {
     currentRunId?: string                       // if a run is in flight (running, awaiting approval, or parked)
     pauseRequested?: boolean                    // pauseRun accepted; the run parks at its next steering boundary
     inFlight?: InFlightRun                      // private: the open run's requester capture, process epoch, resume scope. See runs.md § Durable acceptance
+    lastRun?: { runId: string; requester: RequesterCapture }  // private: the latest finished run's capture, which names its chain's opener for a later continue. See runs.md § Continue
   }
 
   prompt: {

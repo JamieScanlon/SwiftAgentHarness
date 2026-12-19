@@ -109,6 +109,8 @@ The OSS-harness corpus is early on this — none of the six surveyed harnesses u
 
 The server makes no state modification on a 412; the client can safely fetch fresh state and retry without further coordination.
 
+**`If-Match: *`** asserts nothing about the resource's version. Strict mode accepts it only where an endpoint says so, and only together with a request id. Today that is `appendInput` from a client that composed the input without a live view, such as a device's offline outbox ([runs § appendInput](../conversation-manager/runs.md#post-conversationsidmessages--appendinput)).
+
 **ETag scheme — strong validators tied to the underlying anchor.** No weak (`W/"..."`) prefix; concurrent-edit safety needs byte-exact match, not coarse equivalence:
 
 | Resource | ETag value | Bumped on |
@@ -144,7 +146,7 @@ Three scopes. Subscribe per resource; subscribe once for server-wide; opt in to 
 | Topic | Carries |
 |---|---|
 | `conversation/{id}/events` | combined feed: persisted Message envelopes (from `rawEvents`), persisted Checkpoint envelopes (from `derivedEvents`), and transient runtime progress; see "Conversation events: persisted arrays vs transient progress" below |
-| `conversation/{id}/state` | active model id, mode id, workspace, attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with a park summary: what it waits on and its deadline, and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
+| `conversation/{id}/state` | active model id, mode id, workspace, attached resources, system-prompt overrides, context-budget remaining, current loop phase, run status (including `parked`, with `parks: ParkSummary[]`, one per parked call or pause, saying what it waits on and its deadline ([runs § What a parked run holds](../conversation-manager/runs.md#what-a-parked-run-holds)), and `recovering`), restart recovery state while it is deferred (`recovery: {status, reason, nextAttemptAt}`), pending-input counts (`pendingInputs: { steer, followup, held }` — see [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue)) |
 | `model/{id}/state` | derived state (idle / thinking / generating / queued), in-flight count, rate-limit window, latency window |
 | `subagent/{conversationId}/{path}/events` | nested-agent activity addressable by parent conversation + path within fan-out tree |
 
@@ -199,7 +201,7 @@ The single highest-volume, lowest-latency-tolerant data path in the system, and 
 | `input.queued` | Mid-run input accepted into the pending queue: `inputId`, applied `delivery` (`steer` \| `followup`), `targetRunId`, queue position |
 | `input.received` | Input appended to `rawEvents` (run start, delivered steer, or started followup); trust class set; carries `inputId` and `admission` (`start` \| `steer` \| `followup`) |
 | `run.recovered` | Restart recovery closed an interrupted run: `runId`, `action` (`continued` \| `refused` \| `manual` \| `trigger-policy` \| `scope-changed` \| `restart-limit`), `reason`, `continuedRunId`. See [runs § Restart recovery](../conversation-manager/runs.md#restart-recovery) |
-| `run.parked` / `run.woken` | The run parked (tool wait, approval, pause: `toolCallIds`, wake summary, deadline) or woke (`reason`: signal, timer, children, deadline, `source_lost`). Mirrors the `run_parked` / `run_woken` log entries |
+| `run.parked` / `run.woken` | The run parked (a `ParkSummary`: kind, `toolCallIds`, signals, `until`, deadline) or woke (`reason`: signal, timer, children, deadline, `source_lost`). Mirrors the `run_parked` / `run_woken` log entries |
 | `input.withdrawn` / `input.converted` / `input.held` | Queue transitions: withdrawn by the client or returned on cancel (with content), steer converted to followup, queue held after a failed run. See [runs § The pending-input queue](../conversation-manager/runs.md#the-pending-input-queue) |
 | `turn.started` | Turn id, selected model id, projected cost ceiling |
 | `loop.iterationStarted` | Iteration counter, current message count |

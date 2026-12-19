@@ -77,16 +77,16 @@ tool_search({ query: string | string[], limit?: number })  →  loads the matche
 ```
 
 - **Search** deferred, not-yet-loaded tools in `offered`'s candidate pool (policy-filtered, `callers` includes `"model"`). Rank with BM25 or similar over the name, the description, parameter names and descriptions (following local `$ref`s), and the `searchHint`. Accept several queries at once, ranked independently, so the model can find a GitHub and a Slack tool in one step. Stem queries ("issues" finds `create_issue`).
-- **Load** the top matches (default ~5–8, capped) in one write to the loaded set, and return each loaded tool's name and first description line. On no match, return the configured sources that might cover the query (server names and what they do) so a lexical miss isn't read as "no such capability."
+- **Load** the top matches (default ~5–8, capped) in one write to the loaded set, and return each loaded tool's name and first description line. On no match, return the configured sources that might cover the query (server names, what they do, and how many of their tools are still unloaded) so a lexical miss isn't read as "no such capability."
 - **A fixed description.** The search tool's own description must not change as deferred tools are registered or MCP servers connect; a description that lists the catalog changes the tool block every time the catalog does.
 - **`callers: ["model"]`.** Programs have their own discovery functions; a program that changes the model's tool list from inside a tool call is a surprising side effect.
 - **Errors carry schemas.** When a loaded tool is then called with bad arguments, the validation error names the field and includes the tool's schema if it is small (a few KB), so the model retries in one step.
 
-**A direct call to an unloaded tool.** Models sometimes call a tool they saw in the directory without searching. If the name is unique, passes policy, and `callers` includes `"model"`, accept the call: validate against the tool's full schema, dispatch it normally, and add it to the loaded set. Otherwise return an error that points at the search tool. Rejecting a correct call on a technicality only costs a round trip.
+**A direct call to an unloaded tool.** Models sometimes call a tool they saw in the directory without searching. If the name is unique, passes policy, and `callers` includes `"model"`, accept the call: validate against the tool's full schema, dispatch it normally, and add it to the loaded set. Otherwise return an error that points at the search tool. Rejecting a correct call on a technicality only costs a round trip. An accepted direct call **counts as a load** in every respect: the tool joins the loaded set, the next request's tool list changes exactly as it would after a search, and the event is logged as a load (`via: "direct-call"`) and as a [cache-breaking event](../context-engine/cache-aware-operations.md). Accounting that skips it under-reports cache breaks for the models that most often skip the search.
 
 ### The directory
 
-Without a directory, the model doesn't know what is worth searching for. Put a bounded listing of the deferred catalog in the **cache-stable part of the system prompt** ([cache-aware-operations](../context-engine/cache-aware-operations.md)), built only from the policy-filtered catalog and configuration, never from user messages or per-turn guesses. Tier it by budget (a few percent of the context window, capped at a few thousand tokens):
+Without a directory, the model doesn't know what is worth searching for. Put a bounded listing of the deferred catalog in the **cache-stable part of the system prompt** ([cache-aware-operations](../context-engine/cache-aware-operations.md)), built only from the policy-filtered catalog and configuration, never from user messages or per-turn guesses. Tier it by budget. The default budget is 2% of the context window, at least 1,000 and at most 4,000 tokens (estimate about four characters per token where no tokenizer is at hand); operators may set it:
 
 | Tier | When | What the model sees |
 |---|---|---|
@@ -100,6 +100,7 @@ Rules:
 - **Byte-stable.** Sorted by source then name; rebuilt only when the policy-filtered catalog changes, not when a server reconnects with the same tools. Prefer building MCP entries from configuration (server name, configured description, sign-in hint) so the bytes don't depend on connection state.
 - **Untrusted metadata stays out or gets sanitized.** MCP and client tool descriptions are third-party text in the system prompt. Truncate to a short sanitized line, or list names only, and never let them carry instructions into the cached prefix.
 - **Omit what is already offered.** Eager and loaded tools are in the tool list; repeating them in the directory wastes tokens.
+- **Counts are of what is left to find.** Every count the model sees, whether on a tier-2 source line, in a `+N more` or in a no-match reply, counts that source's tools that are deferred and not yet loaded. Pinned (`eager`) and loaded tools are already in the tool list, and counting them would send the model searching for tools it already has. A count of zero means the source has nothing left to load; drop the source from the listing.
 
 ### Mapping to the provider
 
@@ -115,7 +116,7 @@ When [code mode](./code-mode.md) is active, deferral governs the **declaration s
 
 ### Observability
 
-Emit load events (conversation, query, tools loaded, tier), searches with no match, direct calls to unloaded tools, and pinned tools that didn't fit their budget ([observability](../../cross-cutting/observability/README.md)). Misses are the signal that a `searchHint` or a description needs work; a tool that is loaded in most conversations should be eager.
+Emit load events (conversation, query, tools loaded, tier, `via: "search" | "direct-call"`), searches with no match, direct calls to unloaded tools, and pinned tools that didn't fit their budget ([observability](../../cross-cutting/observability/README.md)). Misses are the signal that a `searchHint` or a description needs work; a tool that is loaded in most conversations should be eager.
 
 ---
 

@@ -32,7 +32,7 @@ The eight inner-ring layers, the surfaces (triggers / channels), and the auxilia
 | Cron run history (per job) | adjacent JSONL | Triggers / scheduling | `cron/runs/<jobId>.jsonl` |
 | Inbound idempotency dedupe | TTL cache | Comm Layer + channel surfaces | `cache/dedupe.sqlite` (or in-memory in embedded mode) |
 | Pending-input queue + admission request ids | catalog | Conversation Manager | rows in `pending_inputs` and `input_requests`, committed with the input's effect |
-| In-flight run record (requester capture, process epoch, resume scope) | catalog | Conversation Manager | columns on `conversations` (`in_flight` JSON) |
+| In-flight run record (requester capture, process epoch, resume scope), and the latest finished run's requester capture | catalog | Conversation Manager | columns on `conversations` (`in_flight`, `last_run` JSON) |
 | Process lifetimes | catalog | Conversation Manager (restart recovery) | rows in `process_lifetimes` |
 | Background task rows (id, conversation, run, command) | catalog | Execution Environments | rows in `background_tasks`; startup reports dead ones as `lost` |
 | Park records + delivered signals | catalog | Conversation Manager (Tool System and permission gate park through it) | rows in `parks` and `park_signals` |
@@ -439,7 +439,8 @@ for conv in backend.list_conversations(in_flight_epoch_in=ended):
             backend.append_entry(conv.id, run_continued_entry(rec, cause="restart"))
             backend.set_in_flight(conv.id, rec.for_continuation(current_epoch))   # same locked step
         else:
-            backend.update_conversation(conv.id, run_status="idle", current_run_id=None, in_flight=None)
+            backend.update_conversation(conv.id, run_status="idle", current_run_id=None, in_flight=None,
+                                        last_run={"run_id": rec.run_id, "requester": rec.requester})
             apply_queue_disposition(conv, action)
 ```
 
