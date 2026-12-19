@@ -116,7 +116,7 @@ info:
     **v1.45.0:** Approvals say where a call runs, and devices answer them within their grants. `POST /approvals/{id}`
     takes tool approvals too, by the id on the card, and `tool-approvals` takes `approvalId`. Answers report
     `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
-    not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` when `verification` would do).
+    not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` with a `nonce` when `verification` would do).
 
     **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took.
 
@@ -4420,15 +4420,23 @@ components:
       pattern: "^(ed25519|p256):[A-Za-z0-9_-]+$"
     DeviceGrants:
       type: object
-      required: [hostCapabilities, approvalCeiling]
+      required: [hostCapabilities]
+      description: |
+        Who confirms a pairing may choose these, up to their own. Otherwise the class decides: a desktop or laptop hosts
+        and approves up to `elevated`, with verification above `execute`; a phone or tablet hosts and approves up to
+        `execute`, with verification above `write`; a watch only shows; a server only hosts.
       properties:
         hostCapabilities:
           type: boolean
           description: May offer tools, models and displays.
         approvalCeiling:
-          $ref: "#/components/schemas/RiskClass"
+          description: The highest class the device may approve. Absent, it answers no approvals at all.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
         stepUpAbove:
-          $ref: "#/components/schemas/RiskClass"
+          description: Approving anything above this takes a `verification`.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
         surfaceOnly:
           type: boolean
           description: Shows and notifies; never approves or hosts.
@@ -6206,15 +6214,18 @@ components:
 
     DeviceVerification:
       type: object
-      required: [signature, signedAt]
+      required: [signature, nonce, signedAt]
       description: |
         Proof that the person verified themselves on the signed-in device for this one answer. The device signs, with
-        its key, the lines `sah-device-approval-v1`, the approval's id, `approve` or `deny`, and `signedAt`, joined by
-        newlines. Good for five minutes.
+        its key, the lines `sah-device-approval-v1`, the approval's id, `approve` or `deny`, `nonce` and `signedAt`,
+        joined by newlines. It works once, within five minutes of `signedAt`.
       properties:
         signature:
           type: string
           description: Base64url.
+        nonce:
+          type: string
+          description: From the approval on the device's `approvals` frame, or from the body of a `DeviceVerificationRequired` refusal.
         signedAt:
           type: integer
           description: Seconds since 1970.

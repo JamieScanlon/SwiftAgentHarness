@@ -336,16 +336,20 @@ struct APILayerDevicesModule: APILayerRESTEndpointModule {
         case .grantsTooBroad, .notPermitted, .verificationRequired, .mayNotHost: .forbidden
         case .unavailable: .serviceUnavailable
         }
-        return errorResponse(status: status, code: error.code, message: error.message)
+        var nonce: String?
+        if case .verificationRequired(let fresh) = error { nonce = fresh }
+        return errorResponse(status: status, code: error.code, message: error.message, nonce: nonce)
     }
 
-    static func errorResponse(status: HTTPStatus, code: String, message: String) -> Response {
+    static func errorResponse(status: HTTPStatus, code: String, message: String, nonce: String? = nil) -> Response {
         struct Body: Encodable {
             var type = "error"
             var code: String
             var message: String
+            /// For an approval that needs the person to verify themselves: what the device signs with its answer.
+            var nonce: String?
         }
-        return json(Body(code: code, message: message), status: status)
+        return json(Body(code: code, message: message, nonce: nonce), status: status)
     }
 
     private static func json(_ value: some Encodable, status: HTTPStatus = .ok) -> Response {

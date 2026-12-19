@@ -80,16 +80,16 @@ public struct DevicePublicKey: Codable, Sendable, Equatable, Hashable {
 public enum DeviceSignedMessage: Sendable, Equatable {
     case pairing(code: String, publicKey: DevicePublicKey)
     case signIn(deviceID: String, challenge: String)
-    /// The person verified themselves on the device, with a passcode or biometrics, for this answer. `signedAt` is in
-    /// seconds since 1970, and the signature is good for five minutes.
-    case approval(approvalID: String, approved: Bool, signedAt: Int)
+    /// The person verified themselves on the device, with a passcode or biometrics, for this answer. The nonce came
+    /// with the approval and works once. `signedAt` is in seconds since 1970, and the signature is good for five minutes.
+    case approval(approvalID: String, approved: Bool, nonce: String, signedAt: Int)
 
     public var bytes: Data {
         let lines = switch self {
         case .pairing(let code, let publicKey): ["sah-device-pairing-v1", code, publicKey.text]
         case .signIn(let deviceID, let challenge): ["sah-device-sign-in-v1", deviceID, challenge]
-        case .approval(let id, let approved, let signedAt):
-            ["sah-device-approval-v1", id, approved ? "approve" : "deny", String(signedAt)]
+        case .approval(let id, let approved, let nonce, let signedAt):
+            ["sah-device-approval-v1", id, approved ? "approve" : "deny", nonce, String(signedAt)]
         }
         return Data(lines.joined(separator: "\n").utf8)
     }

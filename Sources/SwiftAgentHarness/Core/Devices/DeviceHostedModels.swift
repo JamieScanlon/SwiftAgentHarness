@@ -1,4 +1,3 @@
-import CryptoKit
 import EasyJSON
 import Foundation
 import Logging
@@ -227,10 +226,7 @@ struct DeviceHostedModel: Sendable {
 
     /// The same in every process, so a conversation finds its model again.
     private static func stableID(_ address: DeviceModelAddress) -> UUID {
-        var bytes = Array(SHA256.hash(data: Data(address.url.absoluteString.utf8)).prefix(16))
-        bytes[6] = bytes[6] & 0x0F | 0x50
-        bytes[8] = bytes[8] & 0x3F | 0x80
-        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+        UUID(digesting: address.url.absoluteString)
     }
 }
 

@@ -226,18 +226,44 @@ struct DeviceToolRunTests {
         await rig.work.release()
     }
 
-    @Test("Grace that runs out says whether the device had taken the call", arguments: [true, false])
-    func graceRunsOut(taken: Bool) async throws {
+    @Test("Grace that runs out leaves the outcome unknown, whether or not a receipt came", arguments: [true, false])
+    func graceRunsOut(receipt: Bool) async throws {
         let rig = try await Self.rig(Self.offering(grace: 0.3))
-        let link = await rig.connect(rig.app(), losing: taken ? [] : ["device_received"])
+        let link = await rig.connect(rig.app(), losing: receipt ? [] : ["device_received"])
         _ = try await Self.start(rig)
         await waitUntil { await rig.work.started.count == 1 }
-        if taken { try await Task.sleep(for: .milliseconds(50)) }
         await link.cut()
         let result = try await Self.result(rig)
-        #expect(result.contains("\"outcomeUnknown\":true") == taken, "\(result)")
-        #expect(result.contains("\"dispatched\":false") == !taken, "\(result)")
+        #expect(result.contains("\"outcomeUnknown\":true") && !result.contains("dispatched"), "\(result)")
         await rig.work.release()
+    }
+
+    @Test("What the device says after the turn went on reaches the conversation, and the result given then stays")
+    func lateReport() async throws {
+        let rig = try await Self.rig(Self.offering(grace: 0.3))
+        let app = rig.app()
+        let link = await rig.connect(app)
+        let id = try await Self.start(rig)
+        await waitUntil { await rig.work.started.count == 1 }
+        await link.cut()
+        #expect(try await Self.result(rig).contains("outcomeUnknown"))
+        await rig.gateway.awaitIdle(id)
+        await rig.work.release()
+        await waitUntil { await rig.journal.stored.values.first?.result != nil }
+        let again = await rig.connect(app)
+        func messages() async -> [Message] { await rig.gateway.host.persistenceDomain.modelConversation(id: id)?.messages ?? [] }
+        await waitUntil { await messages().contains { $0.content.hasPrefix(DeviceLateOutcomeNote.prefix) } }
+        let all = await messages()
+        let note = try #require(all.first { $0.content.hasPrefix(DeviceLateOutcomeNote.prefix) })
+        #expect(note.role == .system && note.content.contains("did complete") && note.content.contains("ran build"))
+        #expect(all.first { $0.role == .tool }?.content.contains("outcomeUnknown") == true)
+        await waitUntil { await rig.journal.stored.isEmpty }
+        #expect(await rig.journal.stored.isEmpty)
+
+        try await rig.gateway.append("and now?", conversationID: id, from: Self.requester)
+        await waitUntil { await rig.model.sawSystemText(DeviceLateOutcomeNote.prefix) }
+        #expect(await rig.model.sawSystemText(DeviceLateOutcomeNote.prefix), "the model hears about it on its next turn")
+        withExtendedLifetime(again) {}
     }
 
     @Test("A call the device never got is sent again only when that is declared safe", arguments: [true, false])
@@ -353,7 +379,7 @@ struct DeviceToolRunTests {
         let park = try #require(ToolPark(result: try await provider.executeTool(call)))
         #expect(park.until == nil)
         let checkpoint = try #require(DeviceCalls.Checkpoint(in: park.checkpoint))
-        #expect(checkpoint.received && checkpoint.origin.toolCallID == "t1")
+        #expect(checkpoint.name == "build" && checkpoint.origin.toolCallID == "t1")
 
         let (answers, sink) = AsyncStream.makeStream(of: DeviceCalls.Settlement.self)
         await calls.parked(checkpoint) { _, key, settlement in

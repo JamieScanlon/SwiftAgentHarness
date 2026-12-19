@@ -181,7 +181,7 @@ struct DeviceCallRunner: Sendable {
         if let value = wake.signal?.value, let settlement = try? value.decoded(as: DeviceCalls.Settlement.self) {
             return settlement
         }
-        let settlement = await calls.conclude(checkpoint.callId, received: checkpoint.received)
+        let settlement = await calls.conclude(checkpoint.callId)
         await calls.giveUp(checkpoint.callId)
         return settlement
     }
@@ -223,7 +223,7 @@ struct DeviceCallRunner: Sendable {
             )
         case .outcomeUnknown:
             return Self.failure(
-                "\(device.name) took this call and then went away before answering. It may have run, in part or in full: "
+                "\(device.name) was sent this call and never answered. It may have run, in part or in full: "
                     + "check what it did before you call it again.",
                 [
                     "kind": .string(Self.interruptedKind),

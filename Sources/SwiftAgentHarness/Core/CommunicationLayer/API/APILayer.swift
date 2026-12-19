@@ -1594,7 +1594,10 @@ public actor APILayer {
                 // A phone that loses its network doesn't say so; an unanswered ping closes its connection.
                 ws.pingInterval = .seconds(30)
                 let transport = DeviceTransport(
-                    send: { [weak ws] json in try await ws?.send(json) },
+                    send: { [weak ws] json in
+                        guard let ws else { throw CancellationError() }
+                        try await ws.send(json)
+                    },
                     close: { [weak ws] reason in
                         try? await ws?.close(code: .init(codeNumber: Int(reason.webSocketCode)))
                     }

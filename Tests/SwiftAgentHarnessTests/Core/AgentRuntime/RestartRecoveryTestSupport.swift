@@ -223,6 +223,9 @@ actor ApprovalScriptedLLM: LLMProtocol {
     private(set) var toolResults: [String] = []
     private(set) var followerResults: [String] = []
     private(set) var reissueResults: [String] = []
+    private var systemTexts: [String] = []
+
+    func sawSystemText(_ text: String) -> Bool { systemTexts.contains { $0.contains(text) } }
 
     init(
         toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))",
@@ -245,6 +248,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
         _ = config
+        systemTexts = messages.filter { $0.role == .system }.map(\.content)
         guard let last = messages.last(where: { $0.role != .system }) else {
             return MessageOutputTestSupport.emptyTurnStopLLMResponse()
         }

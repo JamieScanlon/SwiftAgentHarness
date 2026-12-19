@@ -51,9 +51,9 @@ public struct DeviceCallResult: Codable, Sendable {
 /// How a call to a device ended.
 public enum DeviceInvokeResult: Sendable {
     case result(callId: String, DeviceCallResult)
-    /// The call never reached the device, so nothing ran.
+    /// The call was never sent, or the device has no trace of it. Nothing ran.
     case hostUnavailable(callId: String, lastSeenAt: Date?)
-    /// The device took the call and then went away. It may have run.
+    /// The call was sent and no answer came. It may have run.
     case interrupted(callId: String)
 }
 

@@ -249,14 +249,14 @@ struct APILayerDevicesRouteTests {
             seen.withLock { $0.append((approvalID, decidedBy)) }
             if let error = failure.withLock({ $0 }) { throw error }
         }) { app async throws in
-            let body: [String: Any] = ["decision": "allowOnce", "verification": ["signature": "c2ln", "signedAt": 1_800_000_000]]
+            let body: [String: Any] = ["decision": "allowOnce", "verification": ["signature": "c2ln", "nonce": "n1", "signedAt": 1_800_000_000]]
             let delivered = try await call(app, .POST, path, token: phone.token, body: body)
             #expect(delivered.status == .ok)
             #expect(delivered.json["result"] as? String == "delivered" && delivered.json["status"] as? String == "approved")
             let (approvalID, decider) = try #require(seen.withLock { $0.first })
             #expect(approvalID == id)
             #expect(decider?.device == ApprovingDevice(
-                deviceId: phone.identity.deviceId, verification: .init(signature: "c2ln", signedAt: 1_800_000_000)
+                deviceId: phone.identity.deviceId, verification: .init(signature: "c2ln", nonce: "n1", signedAt: 1_800_000_000)
             ))
 
             failure.withLock { $0 = ToolApprovalResolutionError.alreadyAnswered(.denied) }
@@ -267,7 +267,7 @@ struct APILayerDevicesRouteTests {
             let refusals: [(any Error, HTTPStatus, String)] = [
                 (ToolApprovalResolutionError.closed(toolName: "bash"), .conflict, "ApprovalClosed"),
                 (DeviceError.notPermitted, .forbidden, "DeviceNotPermitted"),
-                (DeviceError.verificationRequired, .forbidden, "DeviceVerificationRequired"),
+                (DeviceError.verificationRequired(nonce: "n2"), .forbidden, "DeviceVerificationRequired"),
                 (DeviceError.revoked, .unauthorized, "DeviceRevoked"),
             ]
             for (error, status, code) in refusals {
@@ -279,6 +279,7 @@ struct APILayerDevicesRouteTests {
                     let refused = try await call(app, .POST, path, token: phone.token, body: body)
                     #expect(refused.status == status, "\(path)")
                     #expect(refused.json["code"] as? String == code)
+                    #expect(refused.json["nonce"] as? String == (code == "DeviceVerificationRequired" ? "n2" : nil))
                 }
             }
         }

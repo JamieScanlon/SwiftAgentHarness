@@ -45,22 +45,56 @@ struct DeviceApprovalAuthorityTests {
         let (key, phone, _) = try await service.enrolled(
             name: "Phone", deviceClass: .phone, grants: DeviceGrants(hostCapabilities: false, approvalCeiling: .elevated, stepUpAbove: .write)
         )
-        func proof(_ id: String = "a1", approved: Bool = true, age: Int = 10, by signer: TestDevice? = nil) -> ApprovingDevice {
+        func nonce(_ id: String = "a1") async -> String { await service.approvalNonce(id, deviceID: phone.deviceId) }
+        func proof(
+            _ id: String = "a1", approved: Bool = true, nonce given: String? = nil, age: Int = 10, by signer: TestDevice? = nil
+        ) async -> ApprovingDevice {
             let signedAt = Int(now.timeIntervalSince1970) - age
-            let signature = (signer ?? key).sign(.approval(approvalID: id, approved: approved, signedAt: signedAt))
+            let nonce = if let given { given } else { await nonce(id) }
+            let signature = (signer ?? key).sign(.approval(approvalID: id, approved: approved, nonce: nonce, signedAt: signedAt))
             return ApprovingDevice(
-                deviceId: phone.deviceId, verification: .init(signature: signature.base64URLEncodedString(), signedAt: signedAt)
+                deviceId: phone.deviceId,
+                verification: .init(signature: signature.base64URLEncodedString(), nonce: nonce, signedAt: signedAt)
             )
         }
-        #expect(await error(ApprovingDevice(deviceId: phone.deviceId), .execute) == .verificationRequired)
-        #expect(await error(proof(), .execute) == nil)
-        #expect(await error(proof(), .elevated) == nil)
-        for bad in [proof("a2"), proof(approved: false), proof(age: 301), proof(age: -120), proof(by: TestDevice())] {
+        #expect(await error(ApprovingDevice(deviceId: phone.deviceId), .execute) == .verificationRequired(nonce: nonce()))
+        for bad in [await proof("a2"), await proof(approved: false), await proof(by: TestDevice())] {
             #expect(await error(bad, .execute) == .proofRejected)
         }
-        var moved = proof()
+        var moved = await proof()
         moved.verification?.signedAt += 1
         #expect(await error(moved, .execute) == .proofRejected)
+
+        let used = await proof()
+        #expect(await error(used, .execute) == nil)
+        // Neither a second time nor for the next approval, however soon.
+        for (device, id) in [(used, "a1"), (await proof("a2", nonce: used.verification?.nonce), "a2")] {
+            #expect(await error(device, .execute, id: id) == .verificationRequired(nonce: nonce(id)))
+        }
+        #expect(await error(proof(), .elevated) == nil)
+        for age in [301, -120] {
+            let stale = await proof(age: age)
+            #expect(await error(stale, .execute) == .verificationRequired(nonce: nonce()))
+            #expect(await nonce() != stale.verification?.nonce)
+        }
+    }
+
+    @Test("A nonce belongs to one device and is gone once the approval is settled")
+    func nonceScope() async {
+        let first = await service.approvalNonce("a", deviceID: "one")
+        #expect(await service.approvalNonce("a", deviceID: "one") == first)
+        #expect(await service.approvalNonce("a", deviceID: "two") != first)
+        #expect(await !service.spendApprovalNonce(first, approvalID: "a", deviceID: "two"))
+        await service.forgetApprovalNonces("a")
+        #expect(await !service.spendApprovalNonce(first, approvalID: "a", deviceID: "one"))
+    }
+
+    @Test("A device without an approval ceiling answers nothing, not even with no")
+    func noCeiling() async throws {
+        let server = try await service.enrolled(name: "Rack", deviceClass: .server).identity
+        for approved in [true, false] {
+            #expect(await error(ApprovingDevice(deviceId: server.deviceId), .read, approved: approved) == .notPermitted)
+        }
     }
 
     @Test("Risk comes from the call first, then what the tool says, then the cautious guess")
@@ -138,10 +172,15 @@ struct DeviceApprovalDeliveryTests {
         let phone = try await service.enrolled(name: "Phone", grants: DeviceGrants(hostCapabilities: false, approvalCeiling: .elevated, stepUpAbove: .write)).identity
         let (_, watchScreen) = try await connect(watch, inUse: true)
         await approvals.asked(card(), principal: watch.principal)
-        #expect(shown(watchScreen)?.first?.authority == .denied)
+        #expect(shown(watchScreen)?.first?.authority == .denied && shown(watchScreen)?.first?.nonce == nil)
+        // It couldn't answer, so the others weren't kept waiting.
         let (_, phoneScreen) = try await connect(phone, inUse: true)
+        #expect(shown(phoneScreen)?.map(\.approvalId) == ["a1"])
         await approvals.asked(card("a2"), principal: phone.principal)
-        #expect(shown(phoneScreen)?.map(\.authority) == [.needsVerification])
+        let cards = shown(phoneScreen) ?? []
+        #expect(cards.map(\.authority) == [.needsVerification, .needsVerification])
+        #expect(Set(cards.compactMap(\.nonce)).count == 2)
+        #expect(await service.approvalNonce("a2", deviceID: phone.deviceId) == cards.first { $0.approvalId == "a2" }?.nonce)
     }
 
     @Test("With nobody at any device, all that may decide are asked at once, including one that connects later")

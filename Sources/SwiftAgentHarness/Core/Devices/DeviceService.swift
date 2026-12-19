@@ -4,7 +4,7 @@ import Logging
 import Synchronization
 
 /// Where device records live.
-protocol DeviceStoring: Sendable {
+protocol DeviceStoring: DeviceCallRecording {
     func devices() async throws -> [DeviceRecord]
     func saveDevice(_ device: DeviceRecord) async throws
     func deviceSessions() async throws -> [DeviceSessionRecord]
@@ -92,6 +92,11 @@ public actor DeviceService {
         var claim: (claim: PairingClaim, publicKey: DevicePublicKey)?
     }
 
+    private struct ApprovalNonceKey: Hashable {
+        var approvalID: String
+        var deviceID: String
+    }
+
     private struct IssuedToken {
         var sessionID: String
         var expiresAt: Date
@@ -113,6 +118,8 @@ public actor DeviceService {
     private var pairings: [String: PendingPairing] = [:]
     private var challenges: [String: (deviceID: String, expiresAt: Date)] = [:]
     private var failedClaims: [Date] = []
+    /// What a device signs to show that the person verified themselves for one answer. Gone once used.
+    private var approvalNonces: [ApprovalNonceKey: (nonce: String, issuedAt: Date)] = [:]
     private let revocationObservers = Mutex<[@Sendable (Revocation) async -> Void]>([])
     private let changeObservers = Mutex<[@Sendable (_ principal: String) async -> Void]>([])
 
@@ -304,6 +311,30 @@ public actor DeviceService {
         let expiresAt = now().addingTimeInterval(configuration.tokenLifetime)
         tokens[Self.hash(token)] = IssuedToken(sessionID: session.sessionId, expiresAt: expiresAt)
         return SignIn(sessionId: session.sessionId, token: token, expiresAt: expiresAt, device: device)
+    }
+
+    /// What the device has to sign along with its answer to this approval. The same until it is used.
+    func approvalNonce(_ approvalID: String, deviceID: String) -> String {
+        let key = ApprovalNonceKey(approvalID: approvalID, deviceID: deviceID)
+        if let known = approvalNonces[key] { return known.nonce }
+        if approvalNonces.count >= 1000, let oldest = approvalNonces.min(by: { $0.value.issuedAt < $1.value.issuedAt }) {
+            approvalNonces[oldest.key] = nil
+        }
+        let nonce = Self.randomText(bytes: 16)
+        approvalNonces[key] = (nonce, now())
+        return nonce
+    }
+
+    /// Uses up a nonce. `false` when it isn't the one this device was given for this approval.
+    func spendApprovalNonce(_ nonce: String, approvalID: String, deviceID: String) -> Bool {
+        let key = ApprovalNonceKey(approvalID: approvalID, deviceID: deviceID)
+        guard approvalNonces[key]?.nonce == nonce else { return false }
+        approvalNonces[key] = nil
+        return true
+    }
+
+    func forgetApprovalNonces(_ approvalID: String) {
+        approvalNonces = approvalNonces.filter { $0.key.approvalID != approvalID }
     }
 
     /// The device behind a bearer token.

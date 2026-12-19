@@ -12,7 +12,7 @@ public struct DeviceHealth: Codable, Sendable, Equatable {
         public var failed = 0
         /// The call never reached the device.
         public var unavailable = 0
-        /// The device took the call and never said what came of it.
+        /// The call was sent, and the device never said what came of it.
         public var interrupted = 0
         /// From sending a call to its answer, over the latest answered ones. Absent when there are none.
         public var latencyMsP50: Double?

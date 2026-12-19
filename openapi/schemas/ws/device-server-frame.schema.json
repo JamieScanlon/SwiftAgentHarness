@@ -233,6 +233,10 @@
                   "denied"
                 ],
                 "description": "What this device may do about it. `needsVerification`: approving takes a `verification` with the answer. `denied`: it can't approve."
+              },
+              "nonce": {
+                "type": "string",
+                "description": "With `needsVerification`: what the device signs along with the answer. It works once, for this approval on this device."
               }
             },
             "additionalProperties": false

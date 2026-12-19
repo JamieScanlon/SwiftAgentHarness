@@ -19,9 +19,10 @@ public actor DeviceCalls {
     /// How a call ended, as far as anyone can know.
     enum Settlement: Codable, Sendable {
         case result(DeviceCallResult)
-        /// The call never reached the device.
+        /// The call never left the Gateway.
         case notDispatched
-        /// The device took it, and what came of it is unknown.
+        /// The call was sent, and what came of it is unknown. The device may not even have got it: a missing receipt
+        /// proves nothing, because receipts are lost with the connection too.
         case outcomeUnknown
         /// The device came back and has no trace of the call, so it can be made again if that is harmless.
         case notReceived
@@ -39,7 +40,8 @@ public actor DeviceCalls {
         var callId: String
         var deviceId: String
         var origin: Origin
-        var received: Bool
+        /// What was called, in the device's own words.
+        var name: String
         var grace: TimeInterval
     }
 
@@ -67,13 +69,32 @@ public actor DeviceCalls {
             get { droppedAt == nil }
             set { droppedAt = newValue ? nil : droppedAt ?? Date() }
         }
-        var received = false
         var settlement: Settlement?
+        /// What to remember when the call ends as unknown. Absent for a call no conversation would hear about.
+        var record: DeviceCallRecord?
+        /// The call was given up as unknown while the device was away, so the device still has something to say.
+        var awaitsReport = false
+        var lateOutcome: DeviceLateOutcome?
         var waiter: CheckedContinuation<Void, Never>?
         var isParked = false
         var deliver: Deliver?
         var timer: Task<Void, Never>?
     }
+
+    /// A call that a conversation was told is unknown, until the device has said what came of it.
+    private struct Late {
+        var record: DeviceCallRecord
+        var outcome: DeviceLateOutcome?
+        var isDelivering = false
+        var tryAgain = false
+    }
+
+    /// Tells the conversation. `false` when this isn't the time for it.
+    /// - Parameter runID: The run that is between two model calls right now; `nil` when no run may be in flight.
+    typealias DeliverLate = @Sendable (DeviceCallRecord, DeviceLateOutcome, _ runID: UUID?) async -> Bool
+
+    /// How long the Gateway remembers a call for a device that doesn't return.
+    private static let lateRetention: TimeInterval = 30 * 24 * 60 * 60
 
     /// How long a call waits for a device that is connected but still reporting on earlier calls.
     private static let handshakePatience: TimeInterval = 10
@@ -86,6 +107,12 @@ public actor DeviceCalls {
     private let awaitStartup: @Sendable () async -> Void
     private let now: @Sendable () -> Date
     private let logger: Logger?
+    private let store: (any DeviceCallRecording)?
+    /// Tells this process's records from those an earlier one left.
+    private let process = UUID()
+    nonisolated let onLateOutcome = LateBound<DeliverLate>()
+    private var late: [String: Late] = [:]
+    private var loading: Task<Bool, Never>?
     private var hosts: [String: Host] = [:]
     private var calls: [String: Call] = [:]
     private var health: [String: DeviceHealthTrack] = [:]
@@ -97,11 +124,14 @@ public actor DeviceCalls {
     /// - Parameter awaitStartup: Returns once the calls an earlier process left parked are known here. Until then the
     ///   Gateway can't say which calls it waits for, and a device would forget the rest.
     /// - Parameter now: The clock for ``health(of:)``. Waiting always goes by the real one.
+    /// - Parameter store: Where calls are remembered whose end the Gateway may never learn.
     init(
+        store: (any DeviceCallRecording)? = nil,
         logger: Logger? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         awaitStartup: @escaping @Sendable () async -> Void = {}
     ) {
+        self.store = store
         self.now = now
         self.logger = logger
         self.awaitStartup = awaitStartup
@@ -127,14 +157,17 @@ public actor DeviceCalls {
 
     /// Sends a call and waits for its end, however long that takes: through drops of up to `grace`, until shortly after
     /// the call's deadline. Cancelling the task stops the call on the device.
+    /// - Parameter conversationID: Who hears about it when the device can say only later what came of the call.
     /// - Parameter isWanted: Asked once the call is on its way, for a caller that may have changed its mind meanwhile.
     func complete(
         _ call: DeviceInvoke,
         on deviceId: String,
         grace: TimeInterval,
+        conversationID: UUID? = nil,
         isWanted: @Sendable () async -> Bool = { true }
     ) async -> Settlement {
         guard await start(call, on: deviceId, origin: nil, grace: grace) else { return .notDispatched }
+        if let conversationID { calls[call.callId]?.record = record(of: call, on: deviceId, conversationID: conversationID) }
         if await !isWanted() {
             await giveUp(call.callId)
             return .outcomeUnknown
@@ -158,7 +191,7 @@ public actor DeviceCalls {
 
     func isReachable(_ deviceId: String) -> Bool { hosts[deviceId] != nil }
 
-    /// Sends a call. `false` when the device isn't there to take it; nothing was sent.
+    /// Sends a call. `false` when the device isn't there to take it or the write failed; nothing left the Gateway.
     func start(_ call: DeviceInvoke, on deviceId: String, origin: Origin?, grace: TimeInterval) async -> Bool {
         if let origin {
             if placements.count >= Self.maxPlacements { placements.removeFirst() }
@@ -168,15 +201,28 @@ public actor DeviceCalls {
             health[deviceId, default: .init()].ended(call.kind, as: .notDispatched, after: 0, at: now())
             return false
         }
-        calls[call.callId] = Call(deviceId: deviceId, kind: call.kind, sentAt: now(), origin: origin, grace: grace)
+        var state = Call(deviceId: deviceId, kind: call.kind, sentAt: now(), origin: origin, grace: grace)
+        state.record = origin.map { record(of: call, on: deviceId, conversationID: $0.conversationID, toolCallID: $0.toolCallID) }
+        calls[call.callId] = state
+        // Before the call leaves, so a Gateway that dies meanwhile still asks the device about it.
+        if let record = state.record { await save(record) }
         do {
             try await host.transport.send(DeviceServerFrame.invoke(call).json)
         } catch {
-            // The connection is going; its end settles or parks the call like any other.
             logger?.debug("[Devices] sending a call failed: \(error)")
-            calls[call.callId]?.connected = false
+            _ = remove(call.callId)
+            if state.record != nil { await forget(call.callId) }
+            health[deviceId, default: .init()].ended(call.kind, as: .notDispatched, after: 0, at: now())
+            return false
         }
         return true
+    }
+
+    private func record(of call: DeviceInvoke, on deviceId: String, conversationID: UUID, toolCallID: String? = nil) -> DeviceCallRecord {
+        DeviceCallRecord(
+            callId: call.callId, deviceId: deviceId, conversationID: conversationID, toolCallID: toolCallID,
+            name: call.name, sentAt: now(), process: process
+        )
     }
 
     /// Waits for the answer. Ends early when the connection drops, since the caller may have better things to do than
@@ -205,20 +251,27 @@ public actor DeviceCalls {
     }
 
     /// What to say about a call nobody will wait for any longer. The caller gives it up next.
-    func conclude(_ callId: String, received: Bool = false) -> Settlement {
-        let conclusion = conclusion(of: callId, received: received)
-        if let call = calls[callId], call.settlement == nil { count(call, as: conclusion) }
-        return conclusion
+    func conclude(_ callId: String) -> Settlement {
+        guard let call = calls[callId] else { return .outcomeUnknown }
+        if let settlement = call.settlement { return settlement }
+        count(call, as: .outcomeUnknown)
+        calls[callId]?.awaitsReport = !call.connected
+        return .outcomeUnknown
     }
 
-    private func conclusion(of callId: String, received: Bool = false) -> Settlement {
-        guard let call = calls[callId] else { return received ? .outcomeUnknown : .notDispatched }
-        return call.settlement ?? (call.received || received ? .outcomeUnknown : .notDispatched)
-    }
-
-    /// Stops a call nobody waits for. A device that is away drops it when it comes back and doesn't find it listed.
+    /// Ends a call nobody waits for. The device stops it, now or when it comes back and doesn't find it listed. Only
+    /// what was given up as unknown is still asked about.
     func giveUp(_ callId: String) async {
         guard let call = remove(callId) else { return }
+        if call.awaitsReport, var record = call.record {
+            record.wasReportedUnknown = true
+            late[callId] = Late(record: record, outcome: call.lateOutcome)
+            await save(record)
+            await deliverLate(callId, runID: nil)
+            return
+        }
+        // Forgotten here before the device may forget it, or it would later seem never to have arrived.
+        if call.record != nil { await forget(callId) }
         await send(call.settlement == nil ? .cancel(callId: callId) : .settled(callIds: [callId]), to: call.deviceId)
     }
 
@@ -249,7 +302,7 @@ public actor DeviceCalls {
             guard await calls.isWaitingForPark(callId) else { return }
             await calls.giveUp(callId)
         }
-        return Checkpoint(callId: callId, deviceId: call.deviceId, origin: origin, received: call.received, grace: call.grace)
+        return Checkpoint(callId: callId, deviceId: call.deviceId, origin: origin, name: call.record?.name ?? "", grace: call.grace)
     }
 
     private func isWaitingForPark(_ callId: String) -> Bool { calls[callId]?.isParked == false }
@@ -260,9 +313,13 @@ public actor DeviceCalls {
         var call = calls[id] ?? {
             var call = Call(deviceId: checkpoint.deviceId, origin: checkpoint.origin, grace: checkpoint.grace)
             call.connected = false
-            call.received = checkpoint.received
+            call.record = DeviceCallRecord(
+                callId: id, deviceId: checkpoint.deviceId, conversationID: checkpoint.origin.conversationID,
+                toolCallID: checkpoint.origin.toolCallID, name: checkpoint.name, sentAt: now(), process: process
+            )
             return call
         }()
+        late[id] = nil
         call.timer?.cancel()
         call.timer = nil
         call.isParked = true
@@ -282,7 +339,8 @@ public actor DeviceCalls {
 
     private func graceEnded(_ callId: String) async {
         guard let call = calls[callId], !call.connected, call.settlement == nil else { return }
-        await settle(callId, as: conclusion(of: callId))
+        calls[callId]?.awaitsReport = true
+        await settle(callId, as: .outcomeUnknown)
     }
 
     private func startTimer(_ callId: String, after delay: TimeInterval, _ body: @escaping @Sendable (DeviceCalls) async -> Void) {
@@ -311,9 +369,10 @@ public actor DeviceCalls {
         hosts[deviceId] = Host(connection: connection, transport: transport)
         health[deviceId, default: .init()].joined(at: now())
         await awaitStartup()
+        await loadRecords()
         guard hosts[deviceId]?.connection == connection else { return }
-        let open = calls.filter { $0.value.deviceId == deviceId }.map(\.key).sorted()
-        await send(.reconcile(callIds: open), to: deviceId)
+        let open = calls.filter { $0.value.deviceId == deviceId }.map(\.key) + late.filter { $0.value.record.deviceId == deviceId }.map(\.key)
+        await send(.reconcile(callIds: open.sorted()), to: deviceId)
     }
 
     func hostLeft(_ deviceId: String, connection: UUID) {
@@ -325,7 +384,12 @@ public actor DeviceCalls {
     func hostRemoved(_ deviceId: String) async {
         dropHost(deviceId)
         for (id, call) in calls where call.deviceId == deviceId && call.settlement == nil {
-            await settle(id, as: conclusion(of: id))
+            await settle(id, as: .outcomeUnknown)
+        }
+        for (id, call) in calls where call.deviceId == deviceId { calls[id]?.awaitsReport = false }
+        for (id, entry) in late where entry.record.deviceId == deviceId {
+            late[id] = nil
+            await forget(id)
         }
     }
 
@@ -341,18 +405,20 @@ public actor DeviceCalls {
 
     func reconciled(_ reports: [DeviceCallReport], from deviceId: String, connection: UUID) async {
         guard hosts[deviceId]?.connection == connection else { return }
-        for report in reports where calls[report.callId]?.deviceId == deviceId {
+        for report in reports {
             let id = report.callId
+            guard let call = calls[id], !call.awaitsReport else {
+                noteLate(report, from: deviceId)
+                continue
+            }
+            guard call.deviceId == deviceId else { continue }
             switch report.state {
             case .completed:
-                calls[id]?.received = true
                 await settle(id, as: report.result.map(Settlement.result) ?? .outcomeUnknown)
             case .running:
-                calls[id]?.received = true
                 calls[id]?.connected = true
                 calls[id]?.timer?.cancel()
             case .interrupted:
-                calls[id]?.received = true
                 await settle(id, as: .outcomeUnknown)
             case .unknown:
                 await settle(id, as: .notReceived)
@@ -361,20 +427,105 @@ public actor DeviceCalls {
         guard hosts[deviceId]?.connection == connection else { return }
         hosts[deviceId]?.ready = true
         releaseReadyWaiters(deviceId)
-    }
-
-    func received(_ callId: String, from deviceId: String) {
-        guard calls[callId]?.deviceId == deviceId else { return }
-        calls[callId]?.received = true
+        for report in reports where late[report.callId]?.record.deviceId == deviceId { await deliverLate(report.callId, runID: nil) }
     }
 
     func finished(_ callId: String, _ result: DeviceCallResult, from deviceId: String) async {
-        guard calls[callId]?.deviceId == deviceId else {
+        if let call = calls[callId], call.deviceId == deviceId, !call.awaitsReport {
+            await settle(callId, as: .result(result))
+        } else if calls[callId]?.deviceId == deviceId || late[callId]?.record.deviceId == deviceId {
+            noteLate(DeviceCallReport(callId: callId, state: .completed, result: result), from: deviceId)
+            await deliverLate(callId, runID: nil)
+        } else {
             await send(.settled(callIds: [callId]), to: deviceId)
+        }
+    }
+
+    // MARK: - Reports that come late
+
+    /// Has a conversation told what came of calls it was told are unknown.
+    /// - Parameter runID: The run that is between two model calls right now; `nil` once no run is in flight.
+    func deliverLateOutcomes(conversationID: UUID, runID: UUID?) async {
+        for (id, entry) in late where entry.record.conversationID == conversationID { await deliverLate(id, runID: runID) }
+    }
+
+    private func noteLate(_ report: DeviceCallReport, from deviceId: String) {
+        let id = report.callId
+        let outcome: DeviceLateOutcome? = switch report.state {
+        case .completed: report.result.map(DeviceLateOutcome.completed) ?? .stillUnknown
+        case .unknown: .neverArrived
+        case .interrupted: .stillUnknown
+        // It says so when it is done.
+        case .running: nil
+        }
+        guard let outcome else { return }
+        if calls[id]?.deviceId == deviceId {
+            calls[id]?.lateOutcome = outcome
+        } else if late[id]?.record.deviceId == deviceId {
+            late[id]?.outcome = outcome
+        }
+    }
+
+    private func deliverLate(_ callId: String, runID: UUID?) async {
+        guard late[callId]?.isDelivering == false else {
+            late[callId]?.tryAgain = true
             return
         }
-        calls[callId]?.received = true
-        await settle(callId, as: .result(result))
+        guard let entry = late[callId], let outcome = entry.outcome else { return }
+        if case .stillUnknown = outcome { return await dropLate(callId) }
+        guard let deliver = onLateOutcome.value else { return }
+        late[callId]?.isDelivering = true
+        var isTold = false
+        repeat {
+            late[callId]?.tryAgain = false
+            isTold = await deliver(entry.record, outcome, runID)
+        } while !isTold && late[callId]?.tryAgain == true
+        late[callId]?.isDelivering = false
+        if isTold { await dropLate(callId) }
+    }
+
+    private func dropLate(_ callId: String) async {
+        guard let entry = late.removeValue(forKey: callId) else { return }
+        await forget(callId)
+        await send(.settled(callIds: [callId]), to: entry.record.deviceId)
+    }
+
+    /// Takes over what an earlier process remembered. Calls it left parked are known by now, and need no reminder.
+    private func loadRecords() async {
+        guard let store else { return }
+        let task = loading ?? Task {
+            do {
+                self.adopt(try await store.deviceCallRecords())
+                return true
+            } catch {
+                self.logger?.warning("[Devices] calls from earlier could not be read: \(error)")
+                return false
+            }
+        }
+        loading = task
+        if await !task.value, loading == task { loading = nil }
+    }
+
+    private func adopt(_ records: [DeviceCallRecord]) {
+        for record in records where record.process != process && calls[record.callId] == nil && late[record.callId] == nil {
+            if now().timeIntervalSince(record.sentAt) > Self.lateRetention {
+                Task { await self.forget(record.callId) }
+            } else {
+                late[record.callId] = Late(record: record)
+            }
+        }
+    }
+
+    private func save(_ record: DeviceCallRecord) async {
+        do { try await store?.saveDeviceCallRecord(record) } catch {
+            logger?.warning("[Devices] a call could not be remembered: \(error)")
+        }
+    }
+
+    private func forget(_ callId: String) async {
+        do { try await store?.deleteDeviceCallRecord(callId) } catch {
+            logger?.warning("[Devices] a call could not be forgotten: \(error)")
+        }
     }
 
     // MARK: - Private
@@ -446,6 +597,7 @@ public actor DeviceCalls {
 
     #if DEBUG
     var openCallIDs: [String] { calls.keys.sorted() }
+    var lateCallIDs: [String] { late.keys.sorted() }
     #endif
 }
 

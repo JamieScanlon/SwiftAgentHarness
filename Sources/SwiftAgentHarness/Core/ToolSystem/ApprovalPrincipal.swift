@@ -43,14 +43,17 @@ public struct ApprovalPrincipal: Sendable, Codable, Hashable {
 /// The device an answer was given on.
 public struct ApprovingDevice: Sendable, Codable, Hashable {
     /// Proof that the person verified themselves there for this answer: the device's signature over
-    /// ``DeviceSignedMessage/approval(approvalID:approved:signedAt:)``.
+    /// ``DeviceSignedMessage/approval(approvalID:approved:nonce:signedAt:)``.
     public struct Verification: Sendable, Codable, Hashable {
         /// Base64url.
         public var signature: String
+        /// The one that came with the approval.
+        public var nonce: String
         public var signedAt: Int
 
-        public init(signature: String, signedAt: Int) {
+        public init(signature: String, nonce: String, signedAt: Int) {
             self.signature = signature
+            self.nonce = nonce
             self.signedAt = signedAt
         }
     }

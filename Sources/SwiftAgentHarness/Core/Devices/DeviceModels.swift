@@ -6,11 +6,11 @@ public enum DeviceClass: String, Codable, Sendable, CaseIterable {
 
 /// How much a tool call can change, from least to most.
 public enum RiskClass: String, Codable, Sendable, CaseIterable, Comparable {
-    /// Looks at things and changes nothing.
+    /// Looks at things and changes nothing outside the harness's own state.
     case read
-    /// Changes files or state the tool names.
+    /// Changes files or state that the call itself names, so the effect can be listed before it runs.
     case write
-    /// Runs code or commands, whose effects the harness can't list beforehand.
+    /// Runs code or commands, or hands work to an agent that can act. The effect can't be listed beforehand.
     case execute
     /// Runs outside the sandbox.
     case elevated
@@ -24,8 +24,8 @@ public enum RiskClass: String, Codable, Sendable, CaseIterable, Comparable {
 public struct DeviceGrants: Codable, Sendable, Equatable {
     /// Whether the device may offer tools, models and displays.
     public var hostCapabilities: Bool
-    /// The highest risk class the device may approve.
-    public var approvalCeiling: RiskClass
+    /// The highest risk class the device may approve. Without one it doesn't answer approvals at all.
+    public var approvalCeiling: RiskClass?
     /// Above this, an approval also needs the person to verify themselves on the device.
     public var stepUpAbove: RiskClass?
     /// Renders and notifies, and never approves or hosts.
@@ -33,7 +33,7 @@ public struct DeviceGrants: Codable, Sendable, Equatable {
 
     public init(
         hostCapabilities: Bool,
-        approvalCeiling: RiskClass,
+        approvalCeiling: RiskClass? = nil,
         stepUpAbove: RiskClass? = nil,
         surfaceOnly: Bool = false
     ) {
@@ -46,24 +46,28 @@ public struct DeviceGrants: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         hostCapabilities = try c.decode(Bool.self, forKey: .hostCapabilities)
-        approvalCeiling = try c.decode(RiskClass.self, forKey: .approvalCeiling)
+        approvalCeiling = try c.decodeIfPresent(RiskClass.self, forKey: .approvalCeiling)
         stepUpAbove = try c.decodeIfPresent(RiskClass.self, forKey: .stepUpAbove)
         surfaceOnly = try c.decodeIfPresent(Bool.self, forKey: .surfaceOnly) ?? false
     }
 
     public static let unrestricted = DeviceGrants(hostCapabilities: true, approvalCeiling: .elevated)
 
-    /// What a device of this class gets when the person confirming it doesn't say.
+    /// What a device of this class gets when the person confirming it doesn't say. The owner may choose otherwise.
     public static func standard(for deviceClass: DeviceClass) -> DeviceGrants {
         switch deviceClass {
-        case .watch: DeviceGrants(hostCapabilities: false, approvalCeiling: .read, surfaceOnly: true)
+        // A tap on a wrist is too easily made by accident.
+        case .watch: DeviceGrants(hostCapabilities: false, surfaceOnly: true)
+        // Easy to answer on, and easy to lose.
         case .phone, .tablet: DeviceGrants(hostCapabilities: true, approvalCeiling: .execute, stepUpAbove: .write)
-        case .desktop, .laptop: DeviceGrants(hostCapabilities: true, approvalCeiling: .execute)
-        case .server: DeviceGrants(hostCapabilities: true, approvalCeiling: .read)
+        case .desktop, .laptop: DeviceGrants(hostCapabilities: true, approvalCeiling: .elevated, stepUpAbove: .execute)
+        // Nobody sits at it.
+        case .server: DeviceGrants(hostCapabilities: true)
         }
     }
 
     public var mayHost: Bool { hostCapabilities && !surfaceOnly }
+    public var mayAnswerApprovals: Bool { approvalCeiling != nil && !surfaceOnly }
 
     public enum ApprovalAuthority: Sendable, Equatable {
         case allowed
@@ -72,7 +76,7 @@ public struct DeviceGrants: Codable, Sendable, Equatable {
     }
 
     public func approvalAuthority(over risk: RiskClass) -> ApprovalAuthority {
-        if surfaceOnly || risk > approvalCeiling { return .denied }
+        guard !surfaceOnly, let approvalCeiling, risk <= approvalCeiling else { return .denied }
         if let stepUpAbove, risk > stepUpAbove { return .needsVerification }
         return .allowed
     }
@@ -92,7 +96,7 @@ public struct DeviceGrants: Codable, Sendable, Equatable {
     public func limited(to other: DeviceGrants) -> DeviceGrants {
         DeviceGrants(
             hostCapabilities: hostCapabilities && other.mayHost,
-            approvalCeiling: min(approvalCeiling, other.approvalCeiling),
+            approvalCeiling: approvalCeiling.flatMap { own in other.approvalCeiling.map { min(own, $0) } },
             stepUpAbove: [stepUpAbove, other.stepUpAbove].compactMap(\.self).min(),
             surfaceOnly: surfaceOnly || other.surfaceOnly
         )
@@ -176,8 +180,9 @@ public enum DeviceError: Error, Sendable, Equatable {
     /// The grants go beyond those of the device handing them out.
     case grantsTooBroad
     case notPermitted
-    /// The grants allow this only after the person has verified themselves on the device.
-    case verificationRequired
+    /// The grants allow this only after the person has verified themselves on the device, for this very answer. The
+    /// nonce goes into what the device then signs.
+    case verificationRequired(nonce: String)
     /// The device's grants don't let it offer anything.
     case mayNotHost
     /// Device records couldn't be read or written, so nothing can be said about the device.

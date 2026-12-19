@@ -119,7 +119,7 @@ struct DeviceWireSchemaTests {
             .approvals([DeviceApprovalCard(
                 approvalId: "a|b", conversationId: UUID(), runId: UUID(), toolCallId: "t", title: "Run it", presentation: .standard(title: "Run it"),
                 placement: ToolCallPlacement(risk: .write, deviceId: "dev_1", deviceName: "Mac"),
-                requestedAt: Date(timeIntervalSince1970: 1_000), expiresAt: Date(timeIntervalSince1970: 2_000), authority: .needsVerification
+                requestedAt: Date(timeIntervalSince1970: 1_000), expiresAt: Date(timeIntervalSince1970: 2_000), authority: .needsVerification, nonce: "n"
             )]),
         ]
         for frame in frames {

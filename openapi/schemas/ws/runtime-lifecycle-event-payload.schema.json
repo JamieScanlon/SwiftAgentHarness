@@ -336,8 +336,8 @@
             "verification": {
               "type": "object",
               "description": "Proof that the person verified themselves there.",
-              "required": ["signature", "signedAt"],
-              "properties": { "signature": { "type": "string" }, "signedAt": { "type": "number" } },
+              "required": ["signature", "nonce", "signedAt"],
+              "properties": { "signature": { "type": "string" }, "nonce": { "type": "string" }, "signedAt": { "type": "number" } },
               "additionalProperties": false
             }
           },

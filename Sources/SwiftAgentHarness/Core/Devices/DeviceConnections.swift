@@ -134,8 +134,9 @@ public actor DeviceConnections {
             await host(capabilities, for: id, connection)
         case .reconcile(let reports):
             await calls.reconciled(reports, from: connection.identity.deviceId, connection: id)
-        case .received(let callId):
-            await calls.received(callId, from: connection.identity.deviceId)
+        case .received:
+            // Good to know in a log, and no more: without it a call may have run all the same.
+            logger?.debug("[Devices] a device took a call")
         case .result(let callId, let result):
             await calls.finished(callId, result, from: connection.identity.deviceId)
         case .channelData(let id, let data):

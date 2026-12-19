@@ -116,7 +116,7 @@ struct DeviceServiceTests {
             }
         }
         let desktop = try await service.confirmPairing(pairing.pairingId, by: .device(phone.identity))
-        #expect(desktop.grants == DeviceGrants(hostCapabilities: false, approvalCeiling: .write))
+        #expect(desktop.grants == DeviceGrants(hostCapabilities: false, approvalCeiling: .write, stepUpAbove: .execute))
 
         await #expect(throws: DeviceError.grantsTooBroad) {
             try await service.updateDevice(phone.identity.deviceId, grants: .unrestricted, by: .device(phone.identity))
@@ -142,6 +142,27 @@ struct DeviceServiceTests {
         #expect(!DeviceGrants.unrestricted.fits(within: phone))
         #expect(!DeviceGrants(hostCapabilities: true, approvalCeiling: .execute).fits(within: phone), "dropping the step-up is more")
         #expect(DeviceGrants.unrestricted.limited(to: phone) == phone)
+    }
+
+    @Test("Each class of device starts with the grants that fit it")
+    func standardGrants() throws {
+        let expected: [DeviceClass: DeviceGrants] = [
+            .desktop: DeviceGrants(hostCapabilities: true, approvalCeiling: .elevated, stepUpAbove: .execute),
+            .laptop: DeviceGrants(hostCapabilities: true, approvalCeiling: .elevated, stepUpAbove: .execute),
+            .phone: DeviceGrants(hostCapabilities: true, approvalCeiling: .execute, stepUpAbove: .write),
+            .tablet: DeviceGrants(hostCapabilities: true, approvalCeiling: .execute, stepUpAbove: .write),
+            .watch: DeviceGrants(hostCapabilities: false, surfaceOnly: true),
+            .server: DeviceGrants(hostCapabilities: true),
+        ]
+        for deviceClass in DeviceClass.allCases { #expect(DeviceGrants.standard(for: deviceClass) == expected[deviceClass]) }
+
+        let server = DeviceGrants.standard(for: .server)
+        let wire = String(decoding: try JSONEncoder().encode(server), as: UTF8.self)
+        #expect(!wire.contains("approvalCeiling"))
+        #expect(try JSONDecoder().decode(DeviceGrants.self, from: Data(wire.utf8)) == server)
+        #expect(server.mayHost && RiskClass.allCases.allSatisfy { server.approvalAuthority(over: $0) == .denied })
+        #expect(DeviceGrants.unrestricted.limited(to: server) == server)
+        #expect(server.fits(within: .standard(for: .desktop)) && !DeviceGrants.standard(for: .desktop).fits(within: server))
     }
 
     @Test("A challenge can be answered once, by the device it was made for, in time")

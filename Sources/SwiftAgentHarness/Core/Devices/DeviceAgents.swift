@@ -102,7 +102,9 @@ struct DeviceDelegates: Sendable {
             arguments: (try? JSON(encoding: task)) ?? .object([:]),
             deadline: agent.offering.timeoutSeconds.map { Date().addingTimeInterval($0) }
         )
-        let settlement = await calls.complete(call, on: agent.device.deviceId, grace: agent.offering.hostGrace, isWanted: isWanted)
+        let settlement = await calls.complete(
+            call, on: agent.device.deviceId, grace: agent.offering.hostGrace, conversationID: conversationID, isWanted: isWanted
+        )
         return await DeviceCallRunner(devices: devices, calls: calls, parkAfter: 0, runContext: { nil })
             .result(settlement, from: agent.device, toolCallID: nil)
     }

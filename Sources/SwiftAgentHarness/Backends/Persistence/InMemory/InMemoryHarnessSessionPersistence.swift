@@ -31,6 +31,7 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
     private var deviceRecords: [String: DeviceRecord] = [:]
     private var deviceSessionRecords: [String: DeviceSessionRecord] = [:]
     private var deviceCapabilitiesRecords: [String: DeviceCapabilitiesRecord] = [:]
+    private var storedDeviceCallRecords: [String: DeviceCallRecord] = [:]
     private var deviceInstructionRecords: [String: DeviceInstructionRecord] = [:]
     private struct ScheduledDefinition: Sendable {
         var agentId: String?
@@ -1019,6 +1020,18 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
 
     func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
         sync { deviceCapabilitiesRecords[capabilities.deviceId] = capabilities }
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        sync { Array(storedDeviceCallRecords.values) }
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        sync { storedDeviceCallRecords[record.callId] = record }
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        sync { storedDeviceCallRecords[callId] = nil }
     }
 
     func projectLocations() throws -> [ProjectLocationRecord] {

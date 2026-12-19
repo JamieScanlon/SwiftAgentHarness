@@ -2222,6 +2222,7 @@ final class SQLiteSessionCatalog {
         case sessions = "device_sessions"
         case capabilities = "device_capabilities"
         case instructions = "device_instructions"
+        case calls = "device_calls"
     }
 
     func upsertDeviceTable(_ table: DeviceTable, id: String, record: some Encodable) throws {
@@ -2238,6 +2239,19 @@ final class SQLiteSessionCatalog {
         }
         bindOptionalText(stmt, 1, id)
         bindOptionalText(stmt, 2, json)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
+    func deleteFromDeviceTable(_ table: DeviceTable, id: String) throws {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "DELETE FROM \(table.rawValue) WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, id)
         guard try stepOnce(stmt) == SQLITE_DONE else {
             throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
         }

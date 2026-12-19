@@ -320,7 +320,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             runID: runID,
             disposition: disposition,
             followupDrain: policy.followupDrain
-        ) else { return }
+        ) else { return await deps.deviceCalls.deliverLateOutcomes(conversationID: conversationID, runID: nil) }
         // Detached so the next run is not a child of (or cancelled with) the generation task that just ended.
         Task.detached { [weak self] in
             await self?.startFollowupRun(conversationID: conversationID, start: next)

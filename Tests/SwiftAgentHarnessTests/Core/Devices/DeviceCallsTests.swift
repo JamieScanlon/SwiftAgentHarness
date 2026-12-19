@@ -56,27 +56,37 @@ struct DeviceCallsTests {
         #expect(await calls.openCallIDs.isEmpty)
     }
 
-    @Test("A drop after the device took the call means it may have run; a drop before that means it didn't")
-    func dropBeforeAndAfterReceipt() async throws {
+    @Test("A call that was sent may have run, also when the receipt was lost with the connection", arguments: [true, false])
+    func dropAfterSending(receipt: Bool) async throws {
         let mac = try await mac()
         let work = DeviceWork(held: true)
-        let host = DeviceHost(offering: [Self.build], work: work)
-        let first = DeviceLink(host, as: mac, to: connections)
+        let link = DeviceLink(
+            DeviceHost(offering: [Self.build], work: work), as: mac, to: connections, losing: receipt ? [] : ["device_received"]
+        )
         await reachable(mac)
-        async let taken = invoke(mac)
+        async let call = invoke(mac)
         await waitUntil { await work.started.count == 1 }
-        // The receipt goes out before the work starts, so let it arrive.
-        try await Task.sleep(for: .milliseconds(50))
-        await first.cut()
-        #expect(isInterrupted(try await taken))
-
-        let second = DeviceLink(host, as: mac, to: connections, losing: ["device_received", "device_result"])
-        await reachable(mac)
-        async let lost = invoke(mac)
-        await waitUntil { await work.started.count == 2 }
-        await second.cut()
-        #expect(isUnavailable(try await lost))
+        await link.cut()
+        #expect(isInterrupted(try await call))
         await work.release()
+    }
+
+    @Test("A call that couldn't be written to the connection never left, and leaves nothing behind")
+    func failedWrite() async throws {
+        let store = TestDeviceStore()
+        let calls = DeviceCalls(store: store)
+        let connection = UUID()
+        await calls.hostJoined("d", connection: connection, transport: DeviceTransport(
+            send: { text in if case .invoke? = DeviceServerFrame.decode(text) { throw CancellationError() } }, close: { _ in }
+        ))
+        await calls.reconciled([], from: "d", connection: connection)
+        let call = DeviceInvoke(callId: "c", kind: .tool, name: "build", arguments: .object([:]))
+        let origin = DeviceCalls.Origin(conversationID: UUID(), runID: UUID(), toolCallID: "t")
+        #expect(await !calls.start(call, on: "d", origin: origin, grace: 60))
+        #expect(await calls.openCallIDs.isEmpty)
+        #expect(await calls.lateCallIDs.isEmpty)
+        #expect(try await store.deviceCallRecords().isEmpty)
+        #expect(await calls.health(of: "d").calls.first?.unavailable == 1)
     }
 
     @Test("A call whose deadline passes is stopped on the device")

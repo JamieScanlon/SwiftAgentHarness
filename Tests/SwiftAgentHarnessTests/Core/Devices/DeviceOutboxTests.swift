@@ -166,7 +166,7 @@ struct DeviceOutboxTests {
         let items = [
             DeviceOutboxItem(id: "1", content: message("hi"), queuedAt: Date(timeIntervalSince1970: 1), state: .queued),
             DeviceOutboxItem(
-                id: "2", content: .answer(.init(approvalId: "a", decision: .allowAlways, verification: .init(signature: "s", signedAt: 4))),
+                id: "2", content: .answer(.init(approvalId: "a", decision: .allowAlways, verification: .init(signature: "s", nonce: "n", signedAt: 4))),
                 queuedAt: Date(timeIntervalSince1970: 2), state: .settled(.duplicate(approved: false))
             ),
         ]

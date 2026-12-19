@@ -596,6 +596,18 @@ extension ConversationPersistenceDomain {
         try stack.conversationManager.harnessSessionPersistence.saveDeviceCapabilities(capabilities)
     }
 
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCallRecords()
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCallRecord(record)
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        try stack.conversationManager.harnessSessionPersistence.deleteDeviceCallRecord(callId)
+    }
+
     func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
         try stack.conversationManager.harnessSessionPersistence.deviceInstructions(key: key)
     }

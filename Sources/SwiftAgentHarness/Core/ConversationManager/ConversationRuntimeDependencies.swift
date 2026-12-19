@@ -117,7 +117,7 @@ struct ConversationRuntimeDependencies {
         self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         let devices = DeviceService(store: persistenceDomain, logger: logger)
         self.devices = devices
-        let deviceCalls = DeviceCalls(logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
+        let deviceCalls = DeviceCalls(store: persistenceDomain, logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
         self.deviceCalls = deviceCalls
         (self.llmFactory as? StandardModelLLMFactory)?.deviceModels.install(DeviceModels(devices: devices, calls: deviceCalls))
         let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)

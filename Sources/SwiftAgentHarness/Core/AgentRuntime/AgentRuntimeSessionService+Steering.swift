@@ -63,6 +63,7 @@ extension AgentRuntimeSessionService {
     /// Takes the run's pending steers off the queue and appends each as an input message of the run, in acceptance
     /// order. A steer whose write fails goes back on the queue, with every steer after it, so none is lost.
     func deliverPendingSteers(conversationID: UUID, runID: UUID, closeIfEmpty: Bool) async throws -> Int {
+        if !closeIfEmpty { await deps.deviceCalls.deliverLateOutcomes(conversationID: conversationID, runID: runID) }
         let admission = deps.inputAdmission
         let policy = await currentInputQueuePolicy(conversationID: conversationID)
         let steers = await admission.drainSteering(

@@ -29,7 +29,7 @@ public struct ToolCallPlacement: Codable, Sendable, Equatable {
 public struct DeviceApprovalCard: Codable, Sendable, Equatable {
     public enum Authority: String, Codable, Sendable {
         case allowed
-        /// The person has to verify themselves on this device first; see ``DeviceSignedMessage/approval(approvalID:approved:signedAt:)``.
+        /// The person has to verify themselves on this device first; see ``DeviceSignedMessage/approval(approvalID:approved:nonce:signedAt:)``.
         case needsVerification
         /// Shown here because the person is here. Another device has to answer.
         case denied
@@ -47,6 +47,8 @@ public struct DeviceApprovalCard: Codable, Sendable, Equatable {
     public var expiresAt: Date?
     /// What this device may do about it.
     public var authority: Authority
+    /// With ``Authority/needsVerification``: what the device signs along with the answer. It works once.
+    public var nonce: String?
 }
 
 /// Puts open approvals on the owner's devices: the one in use first, then, when no answer comes, every device that may
@@ -81,8 +83,14 @@ actor DeviceApprovals {
         guard let attended = await connections.attendedDevice(principal: principal) else {
             return await showEverywhere(card.approvalId)
         }
+        let canDecide = await authority(of: attended.deviceId, over: card) != .denied
         guard pending[card.approvalId] != nil else { return }
         pending[card.approvalId]?.shownOn = [attended.deviceId]
+        guard canDecide else {
+            // The person is here, so this device says what waits. There is no point in giving it time to answer.
+            await refresh([attended.deviceId], principal: principal)
+            return await showEverywhere(card.approvalId)
+        }
         pending[card.approvalId]?.fanOut = Task { [weak self, fanOutDelay] in
             try? await Task.sleep(for: fanOutDelay)
             guard !Task.isCancelled else { return }
@@ -95,6 +103,7 @@ actor DeviceApprovals {
     func settled(_ approvalID: String) async {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
         entry.fanOut?.cancel()
+        await devices.forgetApprovalNonces(approvalID)
         await refresh(entry.shownOn, principal: entry.principal)
     }
 
@@ -134,6 +143,8 @@ actor DeviceApprovals {
             for entry in pending.values where entry.principal == principal && entry.shownOn.contains(deviceID) {
                 var card = entry.card
                 card.authority = await authority(of: deviceID, over: card)
+                card.nonce = card.authority == .needsVerification
+                    ? await devices.approvalNonce(card.approvalId, deviceID: deviceID) : nil
                 cards.append(card)
             }
             // Something may have been settled while the grants were looked up.
@@ -144,7 +155,7 @@ actor DeviceApprovals {
 }
 
 extension DeviceService {
-    /// Refuses a decision the device's grants don't cover. Saying no needs no more than not being a mere display.
+    /// Refuses a decision the device's grants don't cover. Saying no needs no more than being allowed to answer at all.
     func authorizeDecision(
         by device: ApprovingDevice,
         over risk: RiskClass,
@@ -154,18 +165,25 @@ extension DeviceService {
     ) async throws {
         guard let record = try await self.device(device.deviceId) else { throw DeviceError.unknownDevice }
         guard !record.isRevoked else { throw DeviceError.revoked }
-        guard !record.grants.surfaceOnly else { throw DeviceError.notPermitted }
+        guard record.grants.mayAnswerApprovals else { throw DeviceError.notPermitted }
         guard approved else { return }
         switch record.grants.approvalAuthority(over: risk) {
         case .allowed: return
         case .denied: throw DeviceError.notPermitted
         case .needsVerification:
-            guard let verification = device.verification else { throw DeviceError.verificationRequired }
+            guard let verification = device.verification else {
+                throw DeviceError.verificationRequired(nonce: approvalNonce(approvalID, deviceID: device.deviceId))
+            }
+            let statement = DeviceSignedMessage.approval(
+                approvalID: approvalID, approved: approved, nonce: verification.nonce, signedAt: verification.signedAt
+            )
+            guard let signature = Data(base64URL: verification.signature), record.publicKey.verifies(signature, of: statement) else {
+                throw DeviceError.proofRejected
+            }
             let age = now.timeIntervalSince1970 - Double(verification.signedAt)
-            let statement = DeviceSignedMessage.approval(approvalID: approvalID, approved: approved, signedAt: verification.signedAt)
-            guard (-60...300).contains(age), let signature = Data(base64URL: verification.signature),
-                  record.publicKey.verifies(signature, of: statement)
-            else { throw DeviceError.proofRejected }
+            guard spendApprovalNonce(verification.nonce, approvalID: approvalID, deviceID: device.deviceId), (-60...300).contains(age) else {
+                throw DeviceError.verificationRequired(nonce: approvalNonce(approvalID, deviceID: device.deviceId))
+            }
         }
     }
 }
