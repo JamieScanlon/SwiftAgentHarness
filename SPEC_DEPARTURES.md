@@ -1,7 +1,7 @@
 # Where SwiftAgentHarness departs from the harness spec
 
 **Date Created:** 2026-12-17
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-18
 **Classification:** Permanent (kept current: an entry is removed once the code or the spec closes it)
 
 The spec is the locked `harness-template` folder. This is the one place that records where the implementation
@@ -635,8 +635,6 @@ Spec: `cross-cutting/extensibility/mcp-client.md`, with `README.md`, `core/tool-
   SwiftAgentKit runs the sign-in inside the reconnect. Such a host can pass `MCPOAuthHandler(allowsNewSignIn: false)`
   to never start one, or check `MCPServerConnections.isReconnectingOnItsOwn` in its own callback receiver. Without a
   handler, no browser opens.
-- **SwiftAgentKit is pinned to an untagged commit.** `Package.swift` requires `1d4d577`, which is on SwiftAgentKit's
-  `release/0.27.1` branch. Move to `from: "0.27.1"` once that release is tagged.
 - **A change during a reopening can be missed.** SwiftAgentKit reports a reopened subscription when it asks for it, not
   when the server confirms it. A change between the two shows up after `ttlMs`.
 - **Resources can't be read by the model.** No harness tool reads MCP resources, so a resource link in a result names
