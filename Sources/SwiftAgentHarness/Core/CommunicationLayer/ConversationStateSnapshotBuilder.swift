@@ -92,7 +92,8 @@ enum ConversationStateSnapshotBuilder {
             pendingApprovals: pendingApprovals.isEmpty ? nil : pendingApprovals,
             pendingInputs: pendingInputs,
             recovery: runControl.recovery,
-            parks: runControl.parks.isEmpty ? nil : runControl.parks
+            parks: runControl.parks.isEmpty ? nil : runControl.parks,
+            workspace: row.workspace
         )
     }
 

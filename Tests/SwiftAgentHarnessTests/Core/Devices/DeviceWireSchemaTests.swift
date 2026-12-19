@@ -137,4 +137,20 @@ struct DeviceWireSchemaTests {
         let attended = AttentionPayload.Attended(deviceId: "d", name: "Mac", deviceClass: deviceClass, since: Date(), quiet: true)
         #expect(try Checker("attention-payload").problems(DeviceFrameCoding.text(AttentionPayload(attended: attended))) == [])
     }
+
+    @Test("A conversation's state says which machine holds its files")
+    func conversationState() async throws {
+        let schema = try Checker("conversation-state-payload")
+        for workspace in [WorkspaceRef(deviceId: "dev_1", root: "/code", projectId: "example.test/app"), nil] {
+            var conversation = InputRouteSupport.conversation(id: UUID())
+            conversation.workspace = workspace
+            let payload = await ConversationStateSnapshotBuilder.build(
+                conversationID: conversation.id,
+                conversation: ProtocolOnlyConversationGatewayStub(conversationsByID: [conversation.id: conversation]),
+                runtime: nil
+            )
+            #expect(payload.workspace == workspace)
+            #expect(try schema.problems(DeviceFrameCoding.text(payload)) == [])
+        }
+    }
 }

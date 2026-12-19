@@ -29,7 +29,8 @@ info:
     `devices/registry` names them. `invoke` adds the kinds `agent` and `model`. A display is used over a channel on the
     same connection (`channel_…` frames from the Gateway, `device_channel_…` frames from the device). The
     `notification` device frame tells the device in use that work nobody was watching is over or carries on. Runtime
-    lifecycle events and trace spans add `deviceId`, the machine they happened on. All additive.
+    lifecycle events and trace spans add `deviceId`, the machine they happened on, and `ConversationStatePayload` adds
+    `workspace`. All additive.
     Outbound server frames are harness-shaped only:
     topic envelopes (`kind: snapshot|event|lagging`), control responses
     (`kind: error`, `kind: dedupe_result`) and device frames.

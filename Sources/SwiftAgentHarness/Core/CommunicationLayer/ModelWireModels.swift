@@ -1362,6 +1362,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
     public var recovery: ConversationRecoveryState?
     /// What the in-flight run is parked on, oldest first. Omitted when it holds no park.
     public var parks: [ParkSummary]?
+    /// Where the conversation's files live. Omitted when it has none.
+    public var workspace: WorkspaceRef?
 
     public init(
         schemaVersion: Int = ConversationStatePayload.schemaVersionV2,
@@ -1393,7 +1395,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         pendingApprovals: [PendingApprovalSummary]? = nil,
         pendingInputs: PendingInputCounts? = nil,
         recovery: ConversationRecoveryState? = nil,
-        parks: [ParkSummary]? = nil
+        parks: [ParkSummary]? = nil,
+        workspace: WorkspaceRef? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.conversationID = conversationID
@@ -1425,6 +1428,7 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         self.pendingInputs = pendingInputs
         self.recovery = recovery
         self.parks = parks
+        self.workspace = workspace
     }
 
     /// After ``ConversationStateTopicHub`` broadcasts a tombstone for a deleted conversation.

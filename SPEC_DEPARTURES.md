@@ -125,9 +125,9 @@ communication-layer and triggers sections it links to.
    property the spec asks the header for.
 2. **No lease.** The host is single-process, so startup recovery doesn't take a lease on the in-flight record. A
    record whose `processEpoch` is the current process's is never treated as an orphan.
-3. **The default authority checker holds.** Swift has no API-key or session revocation store yet. The default
-   `RequesterAuthorityChecking` re-resolves the owner verdict and checks conversation lifecycle and delegation
-   chains; hosts with a real directory install their own checker through
+3. **API keys and channel bindings have no revocation store.** Device sessions are checked against their records. For
+   the other credentials the default `RequesterAuthorityChecking` re-resolves the owner verdict and checks conversation
+   lifecycle and delegation chains; hosts with a real directory install their own checker through
    `HarnessRuntimeSession.setRequesterAuthorityChecker(_:)`.
 4. **Gates check lifecycle only.** Before `run.recovered{continued}` is published, recovery checks the
    conversation lifecycle. Budgets, cost ceilings and model availability are checked when the continuation opens;
