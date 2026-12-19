@@ -121,11 +121,11 @@ final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable {
         return elicitations
     }
 
-    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
         _ = (conversationID, requester)
         await recorder.recordRunControl("pause", runID, until, requestId)
         if let runControlError { throw runControlError }
-        return .pauseRequested
+        return RunControlResponse(runId: runID, state: .pauseRequested, until: until)
     }
 
     func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {

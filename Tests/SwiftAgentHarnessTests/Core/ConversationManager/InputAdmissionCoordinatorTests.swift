@@ -799,17 +799,17 @@ struct InputAdmissionParkSignalTests {
         #expect(await coordinator.beginPause(conversationID: conversationID, park: pause) == false)
 
         for _ in 0..<2 {
-            #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date())) == .requested)
+            #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture) == .accepted(until: nil))
             #expect(await coordinator.beginPause(conversationID: conversationID, park: pause))
-            #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date())) == .alreadyPaused)
+            #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture) == .accepted(until: nil))
             #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested == nil)
             let resumed = await coordinator.deliverSignal(conversationID: conversationID, runID: runID, key: ParkRecord.resumeSignalKey, valueJSON: "{}")
             #expect(resumed.result == .delivered)
             #expect(await coordinator.removeParks(conversationID: conversationID, runID: runID, kind: .pause).count == 1)
         }
-        #expect(await coordinator.requestPause(conversationID: conversationID, runID: UUID(), request: PauseRequest(at: Date())) == .notInFlight)
+        #expect(await coordinator.requestPause(conversationID: conversationID, runID: UUID(), request: PauseRequest(at: Date()), latestUntil: .distantFuture) == .notInFlight)
         await coordinator.addPark(conversationID: conversationID, park: Self.park(runID: runID, key: "job"))
-        #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date())) == .parked)
+        #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture) == .parked)
     }
 
     private static func pausePark(_ runID: UUID) -> ParkRecord {
@@ -835,13 +835,13 @@ struct InputAdmissionParkSignalTests {
         }
 
         #expect(await resume(nil, true) == .notPaused)
-        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()))
+        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
         #expect(await resume(nil, false) == .notPaused)
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested != nil)
         #expect(await resume(nil, true) == .cleared)
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested == nil)
 
-        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()))
+        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
         let park = Self.pausePark(runID)
         #expect(await coordinator.beginPause(conversationID: conversationID, park: park))
         #expect(await resume("r1", true) == .woke(park))
@@ -851,7 +851,7 @@ struct InputAdmissionParkSignalTests {
 
         // A later pause doesn't take a retry of the resume that ended the first one.
         await coordinator.removeParks(conversationID: conversationID, runID: runID, kind: .pause)
-        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()))
+        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
         #expect(await coordinator.beginPause(conversationID: conversationID, park: Self.pausePark(runID)))
         #expect(await resume("r1", true) == .replayed)
         #expect(await coordinator.parks(conversationID: conversationID).contains { $0.kind == .pause })
@@ -866,17 +866,17 @@ struct InputAdmissionParkSignalTests {
         let runID = UUID()
         await coordinator.replaceInFlight(conversationID: conversationID, with: Self.inFlight(runID))
         let pause = { (requestId: String?) in
-            await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "alice"), requestId: requestId)
+            await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "alice"), latestUntil: .distantFuture, requestId: requestId)
         }
 
-        #expect(await pause("p1") == .requested)
+        #expect(await pause("p1") == .accepted(until: nil))
         #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "r1", principal: "alice", clearingRequest: true) == .cleared)
-        #expect(await pause("p1") == .requested)
+        #expect(await pause("p1") == .accepted(until: nil))
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested == nil)
         #expect(await pause("r1") == .requestIdReused)
         #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "p1", principal: "alice", clearingRequest: true) == .requestIdReused)
         // Ids are scoped to their sender.
-        #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "bob"), requestId: "p1") == .requested)
+        #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "bob"), latestUntil: .distantFuture, requestId: "p1") == .accepted(until: nil))
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested?.by == "bob")
     }
 
@@ -887,7 +887,7 @@ struct InputAdmissionParkSignalTests {
         let runID = UUID()
         let snapshot = Self.inFlight(runID)
         await coordinator.replaceInFlight(conversationID: conversationID, with: snapshot)
-        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "alice"), requestId: "p1")
+        _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "alice"), latestUntil: .distantFuture, requestId: "p1")
 
         await coordinator.recordRunOpening(conversationID: conversationID, inFlight: snapshot, request: nil, response: nil)
         let reopened = await coordinator.inFlightRecord(conversationID: conversationID)

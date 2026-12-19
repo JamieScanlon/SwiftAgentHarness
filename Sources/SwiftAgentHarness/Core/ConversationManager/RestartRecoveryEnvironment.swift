@@ -134,6 +134,7 @@ final class RestartRecoveryEnvironment: Sendable {
     let startupFinished = StartupGate()
     let parkSealer = ParkSealer()
     private let fence = Mutex(false)
+    private let loadingRecords = Mutex(false)
     private let policy: Mutex<RestartRecoveryPolicy>
     private let parks = Mutex(ParkPolicy())
     private let cancelHooks = Mutex<[String: ToolParkCancelHook]>([:])
@@ -165,6 +166,13 @@ final class RestartRecoveryEnvironment: Sendable {
 
     /// Admission is fenced once a graceful shutdown starts: new input gets `503 ShuttingDown`.
     var isShuttingDown: Bool { fence.withLock { $0 } }
+
+    /// Startup has begun and the catalog's records aren't installed yet: nothing can be said about any run.
+    var isLoadingRecords: Bool { loadingRecords.withLock { $0 } }
+
+    func setLoadingRecords(_ loading: Bool) {
+        loadingRecords.withLock { $0 = loading }
+    }
 
     func beginShutdown() {
         fence.withLock { $0 = true }

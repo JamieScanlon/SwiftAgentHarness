@@ -771,7 +771,8 @@ actor ToolApprovalRuntimeService {
         route: ToolApprovalRoute,
         status: ToolApprovalResolutionStatus,
         source: String,
-        reason: String?
+        reason: String?,
+        kind: ToolApprovalResolutionKind
     ) async {
         guard await stateStore.resolution(conversationID: conversationID, runID: runID, binding: binding, route: route)?.status == .pending
         else { return }
@@ -783,7 +784,7 @@ actor ToolApprovalRuntimeService {
             status: status,
             source: source,
             reason: reason,
-            kind: .runtimeAuto,
+            kind: kind,
             decision: status == .approved ? .allowOnce : .deny,
             policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
             publicationSource: source

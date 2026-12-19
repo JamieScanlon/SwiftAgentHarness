@@ -32,14 +32,15 @@ extension HarnessRuntimeSession {
     }
 
     /// Asks the run to park at its next steering boundary: the in-process equivalent of
-    /// `POST /conversations/{id}/pause`. Throws ``RunControlError``.
+    /// `POST /conversations/{id}/pause`. With `until`, the run resumes by itself then. A second pause changes nothing;
+    /// the answer carries the `until` in force. Throws ``RunControlError``.
     public func pauseRun(
         conversationID: UUID,
         runID: UUID,
         until: Date? = nil,
         requester: InputSubmitter,
         requestId: String? = nil
-    ) async throws -> RunControlState {
+    ) async throws -> RunControlResponse {
         try await agentRuntimeSessionService.pauseRun(
             conversationID: conversationID,
             runID: runID,

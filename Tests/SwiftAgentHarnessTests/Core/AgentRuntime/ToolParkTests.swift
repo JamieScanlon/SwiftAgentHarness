@@ -244,6 +244,25 @@ struct ToolParkTests {
         #expect(await second.runs(conversationID).count == 1)
     }
 
+    @Test("a deadline that came from the longest park allowed follows the policy in force; one the call gave is kept")
+    func rearmedDeadlines() async throws {
+        let parkedAt = Date(timeIntervalSince1970: 1_000)
+        func park(_ kind: ParkKind, until: Date? = nil, deadline: TimeInterval, isCap: Bool?) -> ParkRecord {
+            ParkRecord(
+                runId: UUID(), toolCallIds: ["a"], kind: kind, wake: ParkWakeSources(signals: ["k"], until: until),
+                deadline: parkedAt.addingTimeInterval(deadline), deadlineIsCap: isCap, onInput: .wait, parkedAt: parkedAt
+            )
+        }
+        let hour = ParkPolicy(maxParkDuration: 3_600)
+        let day = ParkPolicy(maxParkDuration: 86_400)
+        #expect(park(.tool, deadline: 86_400, isCap: true).deadline(under: hour) == parkedAt.addingTimeInterval(3_600))
+        #expect(park(.pause, deadline: 3_600, isCap: true).deadline(under: day) == parkedAt.addingTimeInterval(86_400))
+        #expect(park(.approval, deadline: 7_200, isCap: false).deadline(under: hour) == parkedAt.addingTimeInterval(7_200))
+        // Stored before the record said where its deadline came from: the earlier of the two.
+        #expect(park(.approval, deadline: 7_200, isCap: nil).deadline(under: hour) == parkedAt.addingTimeInterval(3_600))
+        #expect(park(.approval, deadline: 600, isCap: nil).deadline(under: hour) == parkedAt.addingTimeInterval(600))
+    }
+
     @Test("cancelling a parked call runs its cancel hook and gives it a cancelled result")
     func cancelWhileParked() async throws {
         let store = try RestartRecoveryStore()
@@ -292,7 +311,8 @@ struct ToolParkTests {
         let result = try #require(try await Self.result(second, conversationID, model.toolCallID))
         #expect(result.content.contains("cancelled"), "\(result.content)")
         #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "user_cancelled"))
-        #expect(await Self.signal(second, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .notFound)
+        #expect(await Self.signal(second, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .closed)
+        #expect(await Self.signal(second, conversationID, UUID(), key: ParkingTool.key(model.toolCallID, 0)) == .notFound)
     }
 
     @Test("a cancel accepted before the process went away is finished at startup, with the parked call cancelled")

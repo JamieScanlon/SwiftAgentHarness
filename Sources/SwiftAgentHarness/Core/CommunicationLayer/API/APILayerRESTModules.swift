@@ -1752,7 +1752,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 return Response(status: .badRequest)
             }
             do {
-                let state = try await dependencies.runtime.apiPauseRun(
+                let accepted = try await dependencies.runtime.apiPauseRun(
                     conversationID: uuid,
                     runID: body.runId,
                     until: body.until,
@@ -1760,7 +1760,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                     requestId: requestID
                 )
                 await dependencies.notifyConversationStateChanged(uuid)
-                return APIRunControlHTTP.json(.accepted, RunControlResponse(runId: body.runId, state: state))
+                return APIRunControlHTTP.json(.accepted, accepted)
             } catch {
                 return APIRunControlHTTP.errorResponse(error, runID: body.runId, dependencies: dependencies)
             }
@@ -3360,10 +3360,8 @@ enum APIRunControlHTTP {
             return Response(status: .badRequest)
         case RunControlError.requestIdReused:
             return json(.unprocessableEntity, RunControlConflictBody(code: .idempotencyKeyReused, runId: runID))
-        case RunControlError.shuttingDown(let retryAfterSeconds):
-            var headers = HTTPHeaders()
-            headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
-            return Response(status: .serviceUnavailable, headers: headers)
+        case RunControlError.shuttingDown(let retryAfterSeconds), RunControlError.recordsUnavailable(let retryAfterSeconds):
+            return unavailable(retryAfterSeconds: retryAfterSeconds)
         case ConversationServiceError.conversationNotFound:
             return Response(status: .notFound)
         default:
@@ -3372,10 +3370,20 @@ enum APIRunControlHTTP {
         }
     }
 
+    private static func unavailable(retryAfterSeconds: Int) -> Response {
+        var headers = HTTPHeaders()
+        headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
+        return Response(status: .serviceUnavailable, headers: headers)
+    }
+
     /// The conversation, after tenancy and the `If-Match: "run-<runId>"` precondition; or the response refusing it.
     static func target(_ req: Request, path: String, dependencies: APILayerRouteDependencies) async -> Result<UUID, RunControlRouteRefusal> {
         guard let uuid = req.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
             return .failure(RunControlRouteRefusal(Response(status: .badRequest)))
+        }
+        // Before startup has read the records, an unknown conversation or run only means "not yet".
+        if let retryAfter = await dependencies.runtime.apiRunRecordsRetryAfterSeconds(conversationID: uuid) {
+            return .failure(RunControlRouteRefusal(unavailable(retryAfterSeconds: retryAfter)))
         }
         if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
             return .failure(RunControlRouteRefusal(forbidden))
@@ -3383,7 +3391,11 @@ enum APIRunControlHTTP {
         guard let conversation = await dependencies.conversation.apiGetConversation(id: uuid) else {
             return .failure(RunControlRouteRefusal(Response(status: .notFound)))
         }
-        let currentRunETag = APILayer.runETag(runID: conversation.currentRunID)
+        var currentRunID = conversation.currentRunID
+        if currentRunID == nil {
+            currentRunID = await dependencies.runtime.apiRunControlSnapshot(conversationID: uuid).runID
+        }
+        let currentRunETag = APILayer.runETag(runID: currentRunID)
         if let ifMatch = APILayer.ifMatchHeader(from: req.headers),
            !APILayer.ifMatchSatisfied(currentETag: currentRunETag, headerValue: ifMatch) {
             return .failure(RunControlRouteRefusal(APILayer.preconditionFailedResponse(

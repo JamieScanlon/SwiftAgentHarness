@@ -59,14 +59,14 @@ public struct PauseRunRequest: Codable, Sendable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         runId = try container.decode(UUID.self, forKey: .runId)
-        until = try container.decodeIfPresent(Double.self, forKey: .until).map { Date(timeIntervalSince1970: $0 / 1000) }
+        until = try container.decodeIfPresent(Double.self, forKey: .until).map(Date.init(unixMilliseconds:))
         requestId = try container.decodeIfPresent(String.self, forKey: .requestId)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(runId, forKey: .runId)
-        try container.encodeIfPresent(until.map { ($0.timeIntervalSince1970 * 1000).rounded() }, forKey: .until)
+        try container.encodeIfPresent(until?.unixMilliseconds, forKey: .until)
         try container.encodeIfPresent(requestId, forKey: .requestId)
     }
 }
@@ -92,10 +92,31 @@ public enum RunControlState: String, Codable, Sendable, Equatable {
 public struct RunControlResponse: Codable, Sendable, Equatable {
     public var runId: UUID
     public var state: RunControlState
+    /// When the pause in force resumes by itself, if it is timed. Unix milliseconds on the wire.
+    public var until: Date?
 
-    public init(runId: UUID, state: RunControlState) {
+    public init(runId: UUID, state: RunControlState, until: Date? = nil) {
         self.runId = runId
         self.state = state
+        self.until = until
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case runId, state, until
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        runId = try container.decode(UUID.self, forKey: .runId)
+        state = try container.decode(RunControlState.self, forKey: .state)
+        until = try container.decodeIfPresent(Double.self, forKey: .until).map(Date.init(unixMilliseconds:))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(runId, forKey: .runId)
+        try container.encode(state, forKey: .state)
+        try container.encodeIfPresent(until?.unixMilliseconds, forKey: .until)
     }
 }
 
@@ -110,7 +131,9 @@ public enum RunControlError: Error, Sendable, Equatable {
     /// The caller may not cancel this run, and so may not pause or resume it.
     case forbidden
     case shuttingDown(retryAfterSeconds: Int)
-    /// A pause `until` that is not in the future.
+    /// The process is starting, or its store is failing, and this conversation's records can't be read yet.
+    case recordsUnavailable(retryAfterSeconds: Int)
+    /// A pause `until` that is not in the future, or is further ahead than the longest park allowed.
     case invalidUntil
     /// The request id was already used for the other of pause and resume.
     case requestIdReused

@@ -9,7 +9,9 @@ enum ApprovalParkSource {
     static let deadline = "park.deadline"
     /// The source a waiter's own cancellation records.
     static let waitCancelled = "runtime.cancelled"
-    static let harnessDecided: Set<String> = [superseded, cancelled, deadline, waitCancelled]
+    /// The source of an ask that ran out of time while its run was live.
+    static let timeout = "runtime.approvalTimeout"
+    static let harnessDecided: Set<String> = [superseded, cancelled, deadline, waitCancelled, timeout]
 }
 
 /// A cancel that arrived while a parked run was being woken; applied once the wake settles.
@@ -46,15 +48,15 @@ extension AgentRuntimeSessionService {
         isElevated: Bool,
         isHumanOnly: Bool = false,
         placement: ToolCallPlacement? = nil,
-        timeoutMs: Int?
+        timeoutMs: Int?,
+        timeoutBehavior: ToolPolicyConfiguration.ApprovalTimeoutBehavior
     ) async {
         guard let toolCallID = call.id else { return }
         let parkedAt = deps.restartRecovery.now
         let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
-        let deadline = parkedAt.addingTimeInterval(
-            min(timeoutMs.map { TimeInterval($0) / 1000 } ?? maxDuration, maxDuration)
-        )
-        let wake = ParkWakeSources(signals: [ParkRecord.approvalSignalKey(toolCallID: toolCallID)], until: deadline)
+        let timeout = timeoutMs.map { parkedAt.addingTimeInterval(TimeInterval($0) / 1000) }
+        let deadline = timeout ?? parkedAt.addingTimeInterval(maxDuration)
+        let wake = ParkWakeSources(signals: [ParkRecord.approvalSignalKey(toolCallID: toolCallID)], until: timeout)
         do {
             try await routingPersistRunLifecycleTranscriptMarker(
                 conversationID: conversationID,
@@ -70,6 +72,7 @@ extension AgentRuntimeSessionService {
             kind: .approval,
             wake: wake,
             deadline: deadline,
+            deadlineIsCap: timeout == nil,
             onInput: .supersede,
             parkedAt: parkedAt,
             approval: ApprovalParkDetail(
@@ -83,18 +86,32 @@ extension AgentRuntimeSessionService {
             )
         )
         await deps.inputAdmission.addPark(conversationID: conversationID, park: park)
+        await releaseRecoveryLane(runID: runID)
         await setResourceRunStatus(.awaitingApproval, conversationID: conversationID)
         await publishParkEvent(.runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: nil, park: ParkSummary(park))
-        armParkDeadline(conversationID: conversationID, runID: runID, toolCallID: toolCallID, parkedAt: parkedAt, deadline: deadline, holdsRuntime: true)
+        armParkDeadline(
+            conversationID: conversationID, runID: runID, toolCallID: toolCallID, parkedAt: parkedAt, deadline: deadline,
+            timeoutBehavior: timeoutBehavior, holdsRuntime: true
+        )
     }
 
-    /// Every park ends by its deadline. An approval still pending then is denied; a run with no runtime is woken.
+    /// `park` with the deadline it has under the policy in force, which is stored so the run's state shows it.
+    func underCurrentPolicy(_ park: ParkRecord, conversationID: UUID) async -> ParkRecord {
+        var park = park
+        park.deadline = park.deadline(under: await parkPolicy(conversationID: conversationID))
+        await deps.inputAdmission.setDeadline(park.deadline, of: park, conversationID: conversationID)
+        return park
+    }
+
+    /// Every park ends by its deadline. An approval still pending then resolves by the ask's timeout behavior; a run
+    /// with no runtime is woken.
     private func armParkDeadline(
         conversationID: UUID,
         runID: UUID,
         toolCallID: String,
         parkedAt: Date,
         deadline: Date,
+        timeoutBehavior: ToolPolicyConfiguration.ApprovalTimeoutBehavior,
         holdsRuntime: Bool
     ) {
         let delay = max(0, deadline.timeIntervalSince(deps.restartRecovery.now))
@@ -104,7 +121,13 @@ extension AgentRuntimeSessionService {
             guard let park = await self.deps.inputAdmission.parks(conversationID: conversationID).first(where: {
                 $0.runId == runID && $0.toolCallIds.contains(toolCallID) && $0.parkedAt == parkedAt
             }) else { return }
-            await self.resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.deadline, reason: "park_deadline")
+            await self.resolveParkedApproval(
+                park,
+                status: timeoutBehavior == .autoApprove ? .approved : .denied,
+                source: ApprovalParkSource.deadline,
+                reason: "approval_timeout_\(timeoutBehavior.rawValue)",
+                kind: .timeoutDefault
+            )
             guard !holdsRuntime else { return }
             await self.deps.restartRecovery.startupFinished.wait()
             await self.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: .deadline)
@@ -268,14 +291,13 @@ extension AgentRuntimeSessionService {
         )
         let binding = ToolCallApprovalBinding.from(call: call)
         let runID = park.runId
-        // The policy in force now bounds a park stored under an older one.
-        let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
         armParkDeadline(
             conversationID: conversationID,
             runID: runID,
             toolCallID: toolCallID,
             parkedAt: park.parkedAt,
-            deadline: min(park.deadline, park.parkedAt.addingTimeInterval(maxDuration)),
+            deadline: await underCurrentPolicy(park, conversationID: conversationID).deadline,
+            timeoutBehavior: spec.timeoutBehavior,
             holdsRuntime: false
         )
         Task.detached { [weak self] in
@@ -554,7 +576,8 @@ extension AgentRuntimeSessionService {
         _ park: ParkRecord,
         status: ToolApprovalResolutionStatus,
         source: String,
-        reason: String
+        reason: String,
+        kind: ToolApprovalResolutionKind = .runtimeAuto
     ) async {
         guard let approval = park.approval else { return }
         await toolApproval.resolvePendingToolApproval(
@@ -564,7 +587,8 @@ extension AgentRuntimeSessionService {
             route: approval.route,
             status: status,
             source: source,
-            reason: reason
+            reason: reason,
+            kind: kind
         )
     }
 

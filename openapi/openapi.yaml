@@ -120,7 +120,7 @@ info:
 
     **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
 
-    **v1.47.0:** **`POST /conversations/{id}/messages`**: **422** `InputBlocked` now also answers input that would have started a run, and gives `guardrailIds` only to an owner; `RequesterNotAuthorized` carries **`reason`**; **503** `AuthorityUnavailable` for a `continue` whose original sender can't be checked right now; strict mode takes `If-Match: *` only with a request id.
+    **v1.47.0:** **`POST /conversations/{id}/messages`**: **422** `InputBlocked` now also answers input that would have started a run, and gives `guardrailIds` only to an owner; `RequesterNotAuthorized` carries **`reason`**; **503** `AuthorityUnavailable` for a `continue` whose original sender can't be checked right now; strict mode takes `If-Match: *` only with a request id. A timed pause resumes at `until` whatever `parkPolicy.onPauseExpiry` says; `until` may be at most the longest park allowed ahead; the **202** carries the `until` in force. Pause and resume work while the process starts, and answer **503** until it can read the conversation's records. A signal for a run that has ended is **409** `signal_closed`, and an approval key is **403**. WebSocket: a park's `until` and `deadline` are Unix milliseconds, and `kind` adds `children` and `device`; `tool.callCompleted` `outcome` adds `superseded`, `cancelled` and `interrupted`.
 
 servers:
   - url: "{origin}/api"
@@ -1205,8 +1205,9 @@ paths:
         by default, whoever may cancel the run. On a paused run, the `resume` key resumes it, for whoever may cancel it.
 
         Results are final: `duplicate` means the key already holds a value (a webhook retry gets the same answer),
-        and **409 SignalClosed** means the call already ended, was cancelled, or passed its deadline. A retry under
-        the request id that delivered the value is answered `delivered` again while the run is in flight.
+        and **409 SignalClosed** means the call already ended, was cancelled, or passed its deadline, or that the run
+        ended. A retry under the request id that delivered the value is answered `delivered` again while the run is
+        in flight.
       parameters:
         - $ref: "#/components/parameters/ConversationId"
         - $ref: "#/components/parameters/RunId"
@@ -1233,11 +1234,11 @@ paths:
         "400":
           description: Invalid ids or body, or `Idempotency-Key` and `requestId` differ.
         "403":
-          description: The caller is not authorized to signal this key.
+          description: The caller is not authorized to signal this key, or it is an approval key, which takes decisions through the approval endpoints only.
         "404":
           description: Unknown conversation, no such run, or no call that parked on or declared this key (`not_found`).
         "409":
-          description: "`signal_closed`: the call already ended, was cancelled, or passed its deadline (final)."
+          description: "`signal_closed`: the call already ended, was cancelled, or passed its deadline, or the run ended (final)."
           content:
             application/json:
               schema:
@@ -1275,12 +1276,13 @@ paths:
       description: |
         Asks the run to park itself at its next steering boundary: never mid-stream, never between a `tool_use` and
         its result, never inside a parallel group. Calls already running finish first. `run.parked` (`park.kind:
-        pause`) arrives on the data plane when it parks. The pause ends on `resume`, at `until`, or at the longest
-        park allowed; `parkPolicy.onPauseExpiry` (default `cancel`) decides what expiry does. A paused run survives a
-        restart. A pause the run never reaches a boundary for lapses when the run ends.
+        pause`) arrives on the data plane when it parks. The pause ends on `resume`, or by resuming at `until`. One
+        without `until` ends at the longest park allowed, where `parkPolicy.onPauseExpiry` (default `cancel`) decides
+        what happens. A paused run survives a restart, and a pause of a run that is being recovered carries over to
+        its continuation. A pause the run never reaches a boundary for lapses when the run ends.
 
         Anyone who may cancel the run may pause it. Pausing a run that is already paused or pause-requested answers
-        **202** again and keeps the first pause's `until`. A retry under the request id of an accepted pause changes
+        **202** again, changes nothing, and carries the `until` in force. A retry under the request id of an accepted pause changes
         nothing.
       parameters:
         - $ref: "#/components/parameters/ConversationId"
@@ -1300,7 +1302,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunControlResponse"
         "400":
-          description: Invalid id or body, `until` not in the future, or `Idempotency-Key` and `requestId` differ.
+          description: Invalid id or body, `until` not in the future or later than the longest park allowed, or `Idempotency-Key` and `requestId` differ.
         "403":
           description: The caller may not cancel this run, and so may not pause it.
         "404":
@@ -1324,7 +1326,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunControlConflictBody"
         "503":
-          description: The process is draining for a restart. Retry with the same request id after `Retry-After`.
+          description: The process is draining for a restart, or is starting and can't read this conversation's records yet. Retry with the same request id after `Retry-After`.
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
@@ -1384,7 +1386,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RunControlConflictBody"
         "503":
-          description: The process is draining for a restart. Retry with the same request id after `Retry-After`.
+          description: The process is draining for a restart, or is starting and can't read this conversation's records yet. Retry with the same request id after `Retry-After`.
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
@@ -5537,7 +5539,7 @@ components:
           format: uuid
         until:
           type: number
-          description: Unix time in milliseconds at which the pause expires. Must be in the future.
+          description: Unix time in milliseconds at which the run resumes. Must be in the future, and no later than the longest park allowed from now.
         requestId:
           type: string
           description: Body spelling of the `Idempotency-Key` header; must match it when both are sent.
@@ -5563,6 +5565,9 @@ components:
         state:
           type: string
           enum: [pause-requested, running]
+        until:
+          type: integer
+          description: When the pause in force resumes by itself, if it is timed. Unix milliseconds.
 
     RunControlConflictBody:
       type: object

@@ -488,8 +488,12 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
         await backend.apiPendingElicitations(conversationID: conversationID)
     }
 
-    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
         try await backend.apiPauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
+    }
+
+    func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        await backend.apiRunRecordsRetryAfterSeconds(conversationID: conversationID)
     }
 
     func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {

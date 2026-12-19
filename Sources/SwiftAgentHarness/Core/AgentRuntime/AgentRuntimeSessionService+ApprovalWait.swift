@@ -205,7 +205,8 @@ extension AgentRuntimeSessionService {
                 isElevated: request.isElevated,
                 isHumanOnly: request.isHumanOnly,
                 placement: placed.placement,
-                timeoutMs: spec.timeoutMs
+                timeoutMs: spec.timeoutMs,
+                timeoutBehavior: spec.timeoutBehavior
             )
             await supersedeParksForPendingSteers(conversationID: request.conversationID, runID: runID)
         }
@@ -321,8 +322,8 @@ extension AgentRuntimeSessionService {
         return lines
     }
 
-    /// A decision the harness made for a wait it abandoned answers only this call: the model is told it may make the
-    /// call again, and then a person decides.
+    /// A denial the harness made because nobody answered answers only this call: if the model makes it again, a
+    /// person is asked again.
     func forgetHarnessDecidedApproval(
         _ resolution: ToolApprovalResolution,
         call: ToolCallRequest,
@@ -330,7 +331,7 @@ extension AgentRuntimeSessionService {
         runID: UUID?,
         route: ToolApprovalRoute
     ) async {
-        guard ApprovalParkSource.harnessDecided.contains(resolution.source) else { return }
+        guard resolution.status != .approved, ApprovalParkSource.harnessDecided.contains(resolution.source) else { return }
         await toolApproval.forgetToolApprovalResolution(
             conversationID: approvalConversationID,
             runID: runID,

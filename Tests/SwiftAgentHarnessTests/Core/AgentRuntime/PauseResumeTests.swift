@@ -106,7 +106,7 @@ struct PauseResumeTests {
         let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
         let (conversationID, runID) = try await Self.start(host, gate: gate)
 
-        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .pauseRequested)
+        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester).state == .pauseRequested)
         #expect((await host.admissionRecord(conversationID))?.inFlight?.pauseRequested != nil)
         await gate.release()
         await Self.awaitPaused(host, conversationID)
@@ -193,7 +193,7 @@ struct PauseResumeTests {
         await gate.release()
         await Self.awaitPaused(host, conversationID)
         // Pausing a paused run asks for what it already has.
-        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .pauseRequested)
+        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester).state == .pauseRequested)
         #expect(try await host.host.resumeRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .running)
         await host.awaitIdle(conversationID)
         await #expect(throws: RunControlError.runNotInFlight) {
@@ -216,61 +216,205 @@ struct PauseResumeTests {
         }
     }
 
-    @Test("by default an expired pause cancels the run, so a forgotten pause frees the conversation")
-    func expiredPauseCancels() async throws {
+    @Test("a pause nobody resumes ends at the longest park allowed: cancelled by default, resumed when the policy says so")
+    func expiredPauseFollowsPolicy() async throws {
+        for behavior in [PauseExpiryBehavior.cancel, .resume] {
+            let store = try RestartRecoveryStore()
+            let model = Self.model()
+            let gate = PauseGate()
+            let host = try await Self.boot(
+                store, model: model, gate: gate, createConversation: true,
+                parkPolicy: ParkPolicy(maxParkDuration: 0.4, onPauseExpiry: behavior)
+            )
+            let (conversationID, runID) = try await Self.start(host, gate: gate)
+            _ = try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+            await gate.release()
+            await Self.awaitPaused(host, conversationID)
+            await host.awaitIdle(conversationID)
+
+            let markers = await host.transcriptMarkers(conversationID)
+            #expect(markers.contains { $0.customType == "run_parked" && $0.runId == runID })
+            #expect((await host.admissionRecord(conversationID))?.parks.isEmpty == true)
+            switch behavior {
+            case .cancel:
+                let cancelled = try #require(markers.first { $0.customType == "run_cancelled" })
+                #expect(cancelled.runId == runID)
+                #expect(cancelled.terminalReasonDetail == "pause_expired")
+                #expect(await model.toolResults.isEmpty)
+            case .resume:
+                #expect(markers.first { $0.customType == "run_woken" }?.reason == ParkWakeReason.deadline.rawValue)
+                #expect(await model.toolResults.count == 1)
+            }
+        }
+    }
+
+    @Test("a timed pause resumes at its time, whatever onPauseExpiry says; its deadline stays the longest park allowed")
+    func timedPauseResumes() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let host = try await Self.boot(
+            store, model: model, gate: gate, createConversation: true,
+            parkPolicy: ParkPolicy(maxParkDuration: 3_600, onPauseExpiry: .cancel)
+        )
+        let (conversationID, runID) = try await Self.start(host, gate: gate)
+
+        let until = Date(unixMilliseconds: Double(Date().addingTimeInterval(1).unixMilliseconds))
+        let accepted = try await host.host.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: Self.requester)
+        #expect(accepted.until == until)
+        await gate.release()
+        await waitUntil(timeoutMS: 10_000) { !(await host.lifecycleEvents(conversationID, .runParked)).isEmpty }
+        let park = try #require(await host.lifecycleEvents(conversationID, .runParked).first?.park)
+        #expect(park.until == until)
+        #expect(park.deadline.timeIntervalSince(until) > 3_000)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await host.awaitIdle(conversationID)
+
+        let markers = await host.transcriptMarkers(conversationID)
+        #expect(markers.first { $0.customType == "run_woken" }?.reason == ParkWakeReason.until.rawValue)
+        #expect(!markers.contains { $0.customType == "run_cancelled" })
+    }
+
+    @Test("a timed pause whose time passes before the run reaches a boundary never parks it")
+    func timedPausePassedBeforeBoundary() async throws {
         let store = try RestartRecoveryStore()
         let model = Self.model()
         let gate = PauseGate()
         let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
         let (conversationID, runID) = try await Self.start(host, gate: gate)
 
-        _ = try await host.host.pauseRun(
-            conversationID: conversationID,
-            runID: runID,
-            until: Date().addingTimeInterval(0.4),
-            requester: Self.requester
-        )
-        await gate.release()
-        await waitUntil(timeoutMS: 10_000) {
-            await host.transcriptMarkers(conversationID).contains { $0.customType == "run_cancelled" }
-        }
-        await host.awaitIdle(conversationID)
-
-        #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" && $0.runId == runID })
-        let cancelled = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_cancelled" })
-        #expect(cancelled.runId == runID)
-        #expect(cancelled.terminalReasonDetail == "pause_expired")
-        #expect(await model.toolResults.isEmpty)
-        #expect((await host.admissionRecord(conversationID))?.parks.isEmpty == true)
-    }
-
-    @Test("with onPauseExpiry resume, an expired pause carries on")
-    func expiredPauseResumes() async throws {
-        let store = try RestartRecoveryStore()
-        let model = Self.model()
-        let gate = PauseGate()
-        let host = try await Self.boot(
-            store,
-            model: model,
-            gate: gate,
-            createConversation: true,
-            parkPolicy: ParkPolicy(onPauseExpiry: .resume)
-        )
-        let (conversationID, runID) = try await Self.start(host, gate: gate)
-
-        _ = try await host.host.pauseRun(
-            conversationID: conversationID,
-            runID: runID,
-            until: Date().addingTimeInterval(0.4),
-            requester: Self.requester
-        )
+        let until = Date().addingTimeInterval(0.2)
+        _ = try await host.host.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: Self.requester)
+        await waitUntil(timeoutMS: 10_000) { Date() > until }
         await gate.release()
         await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
         await host.awaitIdle(conversationID)
+        #expect(!(await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" })
+    }
 
-        #expect((await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" && $0.runId == runID })
-        let woken = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_woken" })
-        #expect(woken.reason == ParkWakeReason.until.rawValue)
+    @Test("a second pause answers with the until in force and changes nothing, before and after the run parks")
+    func secondPauseKeepsUntil() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, gate: gate)
+        let first = Date().addingTimeInterval(600)
+        let pause = { (until: Date?) in
+            try await host.host.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: Self.requester)
+        }
+
+        _ = try await pause(first)
+        #expect(try await pause(Date().addingTimeInterval(60)).until == first)
+        await gate.release()
+        await Self.awaitPaused(host, conversationID)
+        let again = try await pause(nil)
+        #expect(again.state == .pauseRequested)
+        #expect(abs((again.until ?? .distantPast).timeIntervalSince(first)) < 1)
+        _ = try await host.host.resumeRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+        await host.awaitIdle(conversationID)
+    }
+
+    @Test("a pause asked for before a crash carries over to the continuation, which parks before its first model call")
+    func pauseCarriesOverToContinuation() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let first = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, gate: gate)
+        _ = try await first.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+
+        let second = try await Self.boot(store, model: model, gate: gate)
+        await Self.awaitPaused(second, conversationID)
+        let park = try #require(await Self.pausePark(second, conversationID))
+        #expect(park.runId != runID)
+        #expect(await model.toolResults.isEmpty)
+
+        _ = try await second.host.resumeRun(conversationID: conversationID, runID: park.runId, requester: Self.requester)
+        await second.awaitIdle(conversationID)
+        #expect((await second.transcriptMarkers(conversationID)).contains { $0.customType == "run_woken" && $0.runId == park.runId })
+        await gate.release()
+    }
+
+    @Test("pause and resume work from the stored record while a run's recovery waits")
+    func pauseWhileRecoveryDeferred() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let first = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, gate: gate)
+
+        let authority = ScriptedAuthorityChecker(fallback: .unavailable(reason: "directory_down"))
+        let second = try await store.boot(authority: authority, model: model, tools: [GatedTool(gate: gate)])
+        #expect(try await second.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester).state == .pauseRequested)
+        #expect(try await second.host.resumeRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .running)
+        #expect(try await second.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester).state == .pauseRequested)
+
+        authority.set(.holds(ownerVerdict: nil), for: "account-alice")
+        await second.runtime.retryDeferredRecovery(conversationID: conversationID)
+        await Self.awaitPaused(second, conversationID)
+        #expect(await model.toolResults.isEmpty)
+        await gate.release()
+    }
+
+    @Test("a resume committed before startup re-arms the pause wakes the run once startup is done")
+    func resumeBeforeRearm() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let first = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, gate: gate)
+        _ = try await first.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+        await gate.release()
+        await Self.awaitPaused(first, conversationID)
+        let catalog = CatalogPendingInputQueueStore(persistence: store.persistence)
+        var record = try #require(try catalog.load(conversationID: conversationID))
+        record.signals.append(StoredSignal(runId: runID, key: ParkRecord.resumeSignalKey, valueJSON: "{}", at: Date()))
+        try catalog.save(record)
+
+        let second = try await Self.boot(store, model: model, gate: gate)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await second.awaitIdle(conversationID)
+        #expect((await second.transcriptMarkers(conversationID)).filter { $0.customType == "run_woken" }.count == 1)
+    }
+
+    @Test("while startup can't read the records yet, pause and resume say try again, never that the run isn't in flight")
+    func recordsNotReadable() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let conversationID = try await host.conversationID()
+        let environment = await host.runtime.deps.restartRecovery
+        let retry = RunControlError.recordsUnavailable(retryAfterSeconds: RestartRecoveryEnvironment.shutdownRetryAfterSeconds)
+
+        environment.setLoadingRecords(true)
+        await #expect(throws: retry) {
+            try await host.host.pauseRun(conversationID: UUID(), runID: UUID(), requester: Self.requester)
+        }
+        await #expect(throws: retry) {
+            try await host.host.resumeRun(conversationID: conversationID, runID: UUID(), requester: Self.requester)
+        }
+        environment.setLoadingRecords(false)
+        await #expect(throws: RunControlError.runNotInFlight) {
+            try await host.host.resumeRun(conversationID: conversationID, runID: UUID(), requester: Self.requester)
+        }
+    }
+
+    @Test("a shorter longest park applies to a pause already open")
+    func shorterCapAppliesToOpenPause() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let first = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, gate: gate)
+        _ = try await first.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+        await gate.release()
+        await Self.awaitPaused(first, conversationID)
+
+        let second = try await Self.boot(store, model: model, gate: gate, parkPolicy: ParkPolicy(maxParkDuration: 0.1))
+        await second.awaitIdle(conversationID)
+        #expect((await second.transcriptMarkers(conversationID)).contains { $0.terminalReasonDetail == "pause_expired" })
     }
 
     @Test("steers sent during a pause are delivered first when it resumes")
@@ -391,9 +535,9 @@ struct PauseResumeTests {
         let (conversationID, runID) = try await Self.start(host, gate: gate)
 
         let pause = { try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester, requestId: "p1") }
-        #expect(try await pause() == .pauseRequested)
+        #expect(try await pause().state == .pauseRequested)
         #expect(try await host.host.resumeRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .running)
-        #expect(try await pause() == .pauseRequested)
+        #expect(try await pause().state == .pauseRequested)
         #expect((await host.admissionRecord(conversationID))?.inFlight?.pauseRequested == nil)
         await gate.release()
         await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
@@ -401,16 +545,20 @@ struct PauseResumeTests {
         #expect(!(await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" })
     }
 
-    @Test("a pause until a time already past is refused")
-    func pastUntilRefused() async throws {
+    @Test("a pause until a time already past, or past the longest park allowed, is refused")
+    func untilOutOfRangeRefused() async throws {
         let store = try RestartRecoveryStore()
         let model = Self.model()
         let gate = PauseGate()
         let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
         let (conversationID, runID) = try await Self.start(host, gate: gate)
 
-        await #expect(throws: RunControlError.invalidUntil) {
-            try await host.host.pauseRun(conversationID: conversationID, runID: runID, until: Date().addingTimeInterval(-1), requester: Self.requester)
+        for offset in [-1, ParkPolicy.defaultMaxParkDuration + 60] {
+            await #expect(throws: RunControlError.invalidUntil) {
+                try await host.host.pauseRun(
+                    conversationID: conversationID, runID: runID, until: Date().addingTimeInterval(offset), requester: Self.requester
+                )
+            }
         }
         #expect((await host.admissionRecord(conversationID))?.inFlight?.pauseRequested == nil)
         await gate.release()
@@ -427,7 +575,7 @@ struct PauseResumeTests {
         let runID = try #require(outcome.response.runId)
         await waitUntil(timeoutMS: 10_000) { await model.isInModelCall }
 
-        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester) == .pauseRequested)
+        #expect(try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester).state == .pauseRequested)
         await model.release()
         await host.awaitIdle(conversationID)
 

@@ -8,10 +8,10 @@ import Testing
 struct ApprovalParkTests {
     private static let toolName = ApprovalScriptedLLM.toolName
 
-    private static func policy() -> ToolPolicyConfiguration {
+    private static func policy(timeout: Int? = 3_600_000) -> ToolPolicyConfiguration {
         ToolPolicyConfiguration(
             approvalRequiredToolNames: [toolName],
-            approvalTimeoutMilliseconds: 3_600_000
+            approvalTimeoutMilliseconds: timeout
         )
     }
 
@@ -21,12 +21,13 @@ struct ApprovalParkTests {
         authority: (any RequesterAuthorityChecking)? = nil,
         createConversation: Bool = false,
         parkPolicy: ParkPolicy? = nil,
+        approvalTimeout: Int? = 3_600_000,
         automations: (any AutomationDefinitionLookup)? = nil
     ) async throws -> RestartHost {
         try await store.boot(
             authority: authority,
             createConversation: createConversation,
-            toolPolicy: policy(),
+            toolPolicy: policy(timeout: approvalTimeout),
             model: model,
             parkPolicy: parkPolicy,
             automations: automations
@@ -63,9 +64,12 @@ struct ApprovalParkTests {
         _ store: RestartRecoveryStore,
         model: ApprovalScriptedLLM,
         from submitter: InputSubmitter = InputAdmissionHost.submitter("account-alice"),
+        approvalTimeout: Int? = 3_600_000,
         automations: (any AutomationDefinitionLookup)? = nil
     ) async throws -> (conversationID: UUID, runID: UUID) {
-        let first = try await boot(store, model: model, createConversation: true, automations: automations)
+        let first = try await boot(
+            store, model: model, createConversation: true, approvalTimeout: approvalTimeout, automations: automations
+        )
         let conversationID = try await first.conversationID()
         let outcome = try await first.append("look it up", conversationID: conversationID, from: submitter)
         let runID = try #require(outcome.response.runId)
@@ -320,7 +324,9 @@ struct ApprovalParkTests {
     func deadlineDeniesInProcess() async throws {
         let store = try RestartRecoveryStore()
         let model = ApprovalScriptedLLM()
-        let host = try await Self.boot(store, model: model, createConversation: true, parkPolicy: ParkPolicy(maxParkDuration: 0.3))
+        let host = try await Self.boot(
+            store, model: model, createConversation: true, parkPolicy: ParkPolicy(maxParkDuration: 0.3), approvalTimeout: nil
+        )
         let conversationID = try await host.conversationID()
         let outcome = try await host.append("look it up", conversationID: conversationID)
         let runID = try #require(outcome.response.runId)
@@ -334,13 +340,61 @@ struct ApprovalParkTests {
         #expect(result.content.contains("denied"), "\(result.content)")
     }
 
+    @Test("an approval past its deadline resolves by the ask's timeout behavior", arguments: [false, true])
+    func deadlineFollowsTimeoutBehavior(afterRestart: Bool) async throws {
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM()
+        let policy = ToolPolicyConfiguration(
+            approvalRequiredToolNames: [Self.toolName], approvalTimeoutMilliseconds: nil, approvalTimeoutBehavior: .autoApprove
+        )
+        let short = ParkPolicy(maxParkDuration: 0.3)
+        let host: RestartHost
+        let conversationID: UUID
+        if afterRestart {
+            (conversationID, _) = try await Self.parkThenCrash(store, model: model, approvalTimeout: nil)
+            host = try await store.boot(toolPolicy: policy, model: model, parkPolicy: short)
+        } else {
+            host = try await store.boot(createConversation: true, toolPolicy: policy, model: model, parkPolicy: short)
+            conversationID = try await host.conversationID()
+            _ = try await host.append("look it up", conversationID: conversationID)
+        }
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await host.awaitIdle(conversationID)
+
+        let result = try #require(try await Self.toolResult(host, conversationID, callID: model.toolCallID))
+        #expect(!result.content.localizedCaseInsensitiveContains("denied"), "\(result.content)")
+        let woken = try #require((await host.transcriptMarkers(conversationID)).first { $0.customType == "run_woken" })
+        #expect(woken.reason == ParkWakeReason.deadline.rawValue)
+    }
+
+    @Test("an approval key can't be signalled: decisions come through the approval path")
+    func approvalKeyRefusesSignals() async throws {
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM()
+        let host = try await Self.boot(store, model: model, createConversation: true)
+        let conversationID = try await host.conversationID()
+        let runID = try #require(try await host.append("look it up", conversationID: conversationID).response.runId)
+        await waitUntil(timeoutMS: 10_000) { !(await host.admissionRecord(conversationID)?.parks ?? []).isEmpty }
+        let result = await host.host.signalRun(
+            conversationID: conversationID,
+            runID: runID,
+            key: ParkRecord.approvalSignalKey(toolCallID: model.toolCallID),
+            value: .string("approved"),
+            sender: .submitter(InputAdmissionHost.submitter("account-alice"))
+        )
+        #expect(result == .forbidden)
+        #expect((await host.admissionRecord(conversationID))?.parks.count == 1)
+        try await Self.resolve(host, conversationID, runID: runID, .denied)
+        await host.awaitIdle(conversationID)
+    }
+
     @Test("a park left by an earlier process still ends by its deadline")
     func deadlineDeniesAfterRestart() async throws {
         let store = try RestartRecoveryStore()
         let model = ApprovalScriptedLLM()
-        let (conversationID, runID) = try await Self.parkThenCrash(store, model: model)
+        let (conversationID, runID) = try await Self.parkThenCrash(store, model: model, approvalTimeout: nil)
 
-        let second = try await Self.boot(store, model: model, parkPolicy: ParkPolicy(maxParkDuration: 0.3))
+        let second = try await Self.boot(store, model: model, parkPolicy: ParkPolicy(maxParkDuration: 0.3), approvalTimeout: nil)
         await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
         await second.awaitIdle(conversationID)
 

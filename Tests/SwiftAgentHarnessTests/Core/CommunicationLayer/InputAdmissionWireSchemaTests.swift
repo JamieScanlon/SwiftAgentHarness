@@ -147,6 +147,19 @@ extension InputAdmissionWireSchemaTests {
         )
         #expect(Set(parkObject.keys) == Set(try #require(item["properties"] as? [String: Any]).keys))
         #expect(Set(try #require(item["required"] as? [String])).isSubset(of: Set(parkObject.keys)))
+        #expect(parkObject["until"] as? Int == 1_000)
+        #expect(parkObject["deadline"] as? Int == 2_000)
+
+        let event = try Self.schema("runtime-lifecycle-event-payload.schema.json")
+        let eventPark = try #require((event["properties"] as? [String: Any])?["park"] as? [String: Any])
+        for declared in [item, eventPark] {
+            let fields = try #require(declared["properties"] as? [String: Any])
+            let kinds = try #require((fields["kind"] as? [String: Any])?["enum"] as? [String])
+            #expect(Set(kinds) == Set(ParkSummary.Kind.allCases.map(\.rawValue)))
+            #expect((fields["deadline"] as? [String: Any])?["type"] as? String == "integer")
+        }
+        let outcomes = try #require((event["properties"] as? [String: Any])?["outcome"] as? [String: Any])
+        #expect(Set(try #require(outcomes["enum"] as? [String])) == ["skipped", "superseded", "cancelled", "interrupted"])
     }
 }
 

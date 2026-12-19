@@ -59,7 +59,8 @@ enum HarnessRuntimeOutboundTestDoubles {
             route: ToolApprovalRoute,
             status: ToolApprovalResolutionStatus,
             source: String,
-            reason: String?
+            reason: String?,
+            kind: ToolApprovalResolutionKind
         ) async { unimplementedVoid() }
         func forgetToolApprovalResolution(
             conversationID: UUID,

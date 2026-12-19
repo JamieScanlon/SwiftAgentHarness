@@ -187,7 +187,7 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
         return await admission.pendingElicitations(conversationID: conversationID)
     }
 
-    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
         guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { throw RunControlError.runNotInFlight }
         return try await admission.pauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
     }
@@ -195,6 +195,11 @@ public final class RuntimeStreamingOrchestrationService: APILayerChatRuntimeMana
     public func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
         guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { throw RunControlError.runNotInFlight }
         return try await admission.resumeRun(conversationID: conversationID, runID: runID, requester: requester, requestId: requestId)
+    }
+
+    public func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        guard let admission = agentRuntime as? any AgentRuntimeInputAdmissionServicing else { return nil }
+        return await admission.runRecordsRetryAfterSeconds(conversationID: conversationID)
     }
 
     public func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {

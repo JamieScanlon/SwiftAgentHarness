@@ -114,6 +114,7 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func resetConversationsFromCatalog(availableModels: [Model]) async throws {
+        deps.restartRecovery.setLoadingRecords(true)
         await deps.activateAuthSecretReferences()
         if SessionPersistenceConfiguration.transcriptVerifyOnStartup,
            let root = SessionPersistenceConfiguration.sessionStoreRoot {
@@ -126,6 +127,7 @@ public actor ConversationStartupService: StartupServicing {
         }
         try await deps.persistenceDomain.resetConversationsFromCatalog(availableModels: availableModels)
         await deps.inputAdmission.installStore(await deps.persistenceDomain.pendingInputQueueStore())
+        deps.restartRecovery.setLoadingRecords(false)
         await deps.restartRecovery.lifetimes.open(store: await deps.persistenceDomain.processLifetimeStore())
         if let recover = restartRecovery.withLock({ $0 }) {
             await recover()

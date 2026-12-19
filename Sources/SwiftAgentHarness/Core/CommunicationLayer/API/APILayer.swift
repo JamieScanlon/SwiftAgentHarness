@@ -322,9 +322,12 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
     /// The questions MCP servers ask that wait for a person in this conversation.
     func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard]
     /// Asks the run to park at its next steering boundary. Throws ``RunControlError``.
-    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse
     /// Resumes a paused run. Throws ``RunControlError``.
     func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    /// Seconds after which to ask about the conversation's runs again, while its records can't be read (the process is
+    /// starting); `nil` when they can.
+    func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int?
     /// The in-flight run's deferred recovery and parks, for the conversation's state.
     func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot
 }
@@ -342,6 +345,12 @@ extension APILayerChatRuntimeManaging {
         return []
     }
 
+    /// Default for runtimes without restart recovery: what they hold can always be read.
+    public func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        _ = conversationID
+        return nil
+    }
+
     /// Default for runtimes without parked runs or restart recovery.
     public func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
         _ = conversationID
@@ -349,7 +358,7 @@ extension APILayerChatRuntimeManaging {
     }
 
     /// Default for runtimes without parked runs: nothing is in flight to pause.
-    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
         _ = (conversationID, runID, until, requester, requestId)
         throw RunControlError.runNotInFlight
     }

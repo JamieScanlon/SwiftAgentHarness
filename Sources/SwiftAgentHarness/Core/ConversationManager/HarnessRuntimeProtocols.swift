@@ -110,7 +110,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         route: ToolApprovalRoute,
         status: ToolApprovalResolutionStatus,
         source: String,
-        reason: String?
+        reason: String?,
+        kind: ToolApprovalResolutionKind
     ) async
     /// Forgets a decided approval once its call has consumed it, so the same call can be asked about again.
     func forgetToolApprovalResolution(

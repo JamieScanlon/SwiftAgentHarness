@@ -290,11 +290,11 @@
       "description": "`run.parked`: what the run waits on. `run.woken` carries the wake `reason` (`signal`, `until`, `children`, `deadline`, `superseded`, `cancelled`) instead.",
       "required": ["kind", "toolCallIds", "signals", "deadline"],
       "properties": {
-        "kind": { "type": "string", "enum": ["approval", "tool", "pause"] },
+        "kind": { "type": "string", "enum": ["tool", "approval", "pause", "children", "device"] },
         "toolCallIds": { "type": "array", "items": { "type": "string" }, "description": "The parked calls; empty for a pause." },
         "signals": { "type": "array", "items": { "type": "string" }, "description": "Signal keys that wake it." },
-        "until": { "type": "string", "format": "date-time", "description": "When a timer wakes it, if one does." },
-        "deadline": { "type": "string", "format": "date-time", "description": "When the wait ends whatever happens." }
+        "until": { "type": "integer", "description": "When a timer wakes it, if one does. Unix milliseconds." },
+        "deadline": { "type": "integer", "description": "When the wait ends if nothing wakes it. Unix milliseconds." }
       },
       "additionalProperties": false
     },

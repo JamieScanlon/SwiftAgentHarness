@@ -224,6 +224,7 @@ extension AgentRuntimeSessionService {
             kind: .tool,
             wake: wake,
             deadline: deadline,
+            deadlineIsCap: park.until == nil,
             checkpointJSON: checkpointJSON,
             onInput: park.onInput,
             parkedAt: parkedAt,
@@ -234,6 +235,7 @@ extension AgentRuntimeSessionService {
             elicitationJSON: elicitationJSON
         )
         await deps.inputAdmission.addPark(conversationID: conversationID, park: record)
+        await releaseRecoveryLane(runID: runID)
         await setResourceRunStatus(.parked, conversationID: conversationID)
         await publishRuntimeLifecycleEventIfBound(
             RuntimeLifecycleEventPayload(name: .runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID, park: ParkSummary(record))
@@ -365,12 +367,7 @@ extension AgentRuntimeSessionService {
     /// away wakes it now.
     func rearmToolPark(_ park: ParkRecord, conversationID: UUID) async {
         guard let toolCallID = park.toolCallIds.first else { return }
-        let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
-        var bounded = park
-        if park.wake.until == nil {
-            bounded.deadline = min(park.deadline, park.parkedAt.addingTimeInterval(maxDuration))
-        }
-        armToolParkTimers(bounded, conversationID: conversationID)
+        armToolParkTimers(await underCurrentPolicy(park, conversationID: conversationID), conversationID: conversationID)
         await presentElicitation(park, conversationID: conversationID)
         for key in park.wake.signals {
             if await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key)?.valueJSON != nil {
@@ -431,7 +428,14 @@ extension AgentRuntimeSessionService {
                 if stored.valueJSON == nil { return .closed }
                 return requestId != nil && stored.requestId == requestId ? .delivered : .duplicate
             }
-            return .notFound
+            guard await admission.inFlightRecord(conversationID: conversationID)?.runId == runID else {
+                // A run that ended took its signal state with it; a retry is answered like any late signal.
+                let scan = await deps.persistenceDomain.transcriptRecoveryScan(conversationID: conversationID)
+                return scan.hasOpened(runID) ? .closed : .notFound
+            }
+            // A decision carries what a signal can't (the device's grant check, a step-up proof), so it comes through
+            // the approval path only.
+            return key.hasPrefix(ParkRecord.approvalSignalPrefix) ? .forbidden : .notFound
         }
         guard let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
               let conversation = await modelConversation(id: conversationID)

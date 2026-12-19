@@ -291,8 +291,11 @@ public struct ConversationRecoveryState: Codable, Sendable, Equatable {
 public struct RunControlSnapshot: Sendable, Equatable {
     public var recovery: ConversationRecoveryState?
     public var parks: [ParkSummary]
+    /// The run the durable record names as in flight, which startup may not have re-armed yet.
+    public var runID: UUID?
 
-    public init(recovery: ConversationRecoveryState? = nil, parks: [ParkSummary] = []) {
+    public init(recovery: ConversationRecoveryState? = nil, parks: [ParkSummary] = [], runID: UUID? = nil) {
+        self.runID = runID
         self.recovery = recovery
         self.parks = parks
     }

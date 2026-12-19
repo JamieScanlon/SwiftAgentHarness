@@ -73,9 +73,10 @@ protocol AgentRuntimeInputAdmissionServicing: Sendable {
         pending: CancelPendingInputs
     ) async throws -> [UUID]
     func signalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
-    func pauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    func pauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse
     func resumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
     func runControlSnapshotForAPI(conversationID: UUID) async -> RunControlSnapshot
+    func runRecordsRetryAfterSeconds(conversationID: UUID) async -> Int?
 }
 
 extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
@@ -236,7 +237,11 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         let parks = await deps.inputAdmission.parks(conversationID: conversationID)
             .filter { $0.runId == inFlight.runId }
             .sorted { $0.parkedAt < $1.parkedAt }
-        return RunControlSnapshot(recovery: inFlight.deferral.map(ConversationRecoveryState.init), parks: parks.map(ParkSummary.init))
+        return RunControlSnapshot(
+            recovery: inFlight.deferral.map(ConversationRecoveryState.init),
+            parks: parks.map(ParkSummary.init),
+            runID: inFlight.runId
+        )
     }
 
     func pendingInputCounts(conversationID: UUID) async -> PendingInputCounts {

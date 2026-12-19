@@ -374,8 +374,8 @@ actor InputAdmissionCoordinator {
         var record = loadRecord(conversationID)
         var opening = inFlight
         if let stored = record.inFlight, stored.runId == inFlight.runId {
-            opening.pauseRequested = opening.pauseRequested ?? stored.pauseRequested
-            opening.controlRequests = opening.controlRequests ?? stored.controlRequests
+            opening.pauseRequested = stored.pauseRequested
+            opening.controlRequests = stored.controlRequests
         }
         record.inFlight = opening
         if let request, let response {
@@ -465,12 +465,23 @@ actor InputAdmissionCoordinator {
         saveRecord(record)
     }
 
-    /// Replaces whatever in-flight record is stored. `nil` clears it.
-    func replaceInFlight(conversationID: UUID, with inFlight: InFlightRunRecord?) {
+    /// Replaces the in-flight record of an interrupted run with its continuation's. A pause asked for and not yet
+    /// reached carries over.
+    func replaceInFlight(conversationID: UUID, with continuation: InFlightRunRecord) {
         var record = loadRecord(conversationID)
-        guard record.inFlight != inFlight else { return }
-        record.inFlight = inFlight
+        var continuation = continuation
+        if let stored = record.inFlight, [continuation.runId, continuation.continuesRunId].contains(stored.runId) {
+            continuation.pauseRequested = stored.pauseRequested
+        }
+        guard record.inFlight != continuation else { return }
+        record.inFlight = continuation
         saveRecord(record)
+    }
+
+    /// Whether the conversation's record can be read. One already loaded can.
+    func canReadRecord(conversationID: UUID) -> Bool {
+        _ = loadRecord(conversationID)
+        return records[conversationID] != nil
     }
 
     /// Removes queue entries whose `InputMessage` is now in `rawEvents`.
@@ -840,31 +851,43 @@ actor InputAdmissionCoordinator {
     }
 
     enum PauseRequestOutcome: Sendable, Equatable {
-        case requested
-        case alreadyPaused
+        /// A pause is requested or in place, this one or an earlier one; `until` is the one in force.
+        case accepted(until: Date?)
         case parked
+        case invalidUntil
         case notInFlight
         /// The request id was taken by a resume.
         case requestIdReused
     }
 
     /// Records a pause for the run in flight, unless it is parked. A retry under the request id of an accepted pause
-    /// is answered `requested` and changes nothing.
-    func requestPause(conversationID: UUID, runID: UUID, request: PauseRequest, requestId: String? = nil) -> PauseRequestOutcome {
+    /// is accepted again and changes nothing, whatever the time now. A new `until` must be after `request.at` and no
+    /// later than `latestUntil`.
+    func requestPause(
+        conversationID: UUID,
+        runID: UUID,
+        request: PauseRequest,
+        latestUntil: Date,
+        requestId: String? = nil
+    ) -> PauseRequestOutcome {
         var record = loadRecord(conversationID)
         guard var inFlight = record.inFlight, inFlight.runId == runID else { return .notInFlight }
-        if let requestId, let prior = inFlight.controlRequest(requestId, principal: request.by) {
-            return prior.action == .pause ? .requested : .requestIdReused
-        }
         let parks = record.parks.filter { $0.runId == runID }
+        let pausePark = parks.first { $0.kind == .pause }
+        if let requestId, let prior = inFlight.controlRequest(requestId, principal: request.by) {
+            guard prior.action == .pause else { return .requestIdReused }
+            return .accepted(until: pausePark?.wake.until ?? inFlight.pauseRequested?.until)
+        }
+        if let until = request.until, until <= request.at || until > latestUntil { return .invalidUntil }
         let outcome: PauseRequestOutcome
-        if parks.contains(where: { $0.kind == .pause }) {
-            outcome = .alreadyPaused
+        if let pausePark {
+            outcome = .accepted(until: pausePark.wake.until)
         } else if !parks.isEmpty {
             return .parked
         } else {
-            outcome = .requested
-            if inFlight.pauseRequested == nil { inFlight.pauseRequested = request }
+            let pause = inFlight.pauseRequested ?? request
+            inFlight.pauseRequested = pause
+            outcome = .accepted(until: pause.until)
         }
         if let requestId {
             inFlight.controlRequests = (inFlight.controlRequests ?? []) + [RunControlRequestRecord(action: .pause, requestId: requestId, principal: request.by)]
@@ -953,6 +976,16 @@ actor InputAdmissionCoordinator {
         record.parks.append(park)
         saveRecord(record)
         return true
+    }
+
+    /// Moves the deadline of a stored park, when re-arming it under the policy in force.
+    func setDeadline(_ deadline: Date, of park: ParkRecord, conversationID: UUID) {
+        var record = loadRecord(conversationID)
+        guard let index = record.parks.firstIndex(where: {
+            $0.runId == park.runId && $0.kind == park.kind && $0.toolCallIds == park.toolCallIds && $0.isParked(at: park.parkedAt)
+        }), record.parks[index].deadline != deadline else { return }
+        record.parks[index].deadline = deadline
+        saveRecord(record)
     }
 
     /// Puts back a park a wake claimed but couldn't use: its keys that closed when it was claimed take signals again.
@@ -1336,16 +1369,15 @@ actor InputAdmissionCoordinator {
 
     private func loadRecord(_ conversationID: UUID) -> PendingInputQueueRecord {
         if let cached = records[conversationID] { return cached }
-        let loaded: PendingInputQueueRecord?
         do {
-            loaded = try store.load(conversationID: conversationID)
+            let record = try store.load(conversationID: conversationID) ?? PendingInputQueueRecord(conversationId: conversationID)
+            records[conversationID] = record
+            return record
         } catch {
+            // Not cached: the stored record may still be there, and the next read tries again.
             logger?.error("[InputAdmission] pending queue load failed conversationID=\(conversationID.uuidString): \(error)")
-            loaded = nil
+            return PendingInputQueueRecord(conversationId: conversationID)
         }
-        let record = loaded ?? PendingInputQueueRecord(conversationId: conversationID)
-        records[conversationID] = record
-        return record
     }
 
     private func saveRecord(_ record: PendingInputQueueRecord) {

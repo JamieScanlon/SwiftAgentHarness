@@ -40,9 +40,23 @@ public struct ParkWakeSources: Codable, Sendable, Equatable {
     }
 }
 
-/// What a parked run waits on, as `run.parked` and the conversation's state show it.
+/// What a parked run waits on, as `run.parked` and the conversation's state show it. Times are Unix milliseconds on
+/// the wire.
 public struct ParkSummary: Codable, Sendable, Equatable {
-    public var kind: ParkKind
+    public enum Kind: String, Codable, Sendable, Equatable, CaseIterable {
+        /// A tool waits on its own signals or a time.
+        case tool
+        /// The permission gate waits for a decision.
+        case approval
+        /// Someone paused the run.
+        case pause
+        /// A call waits for the child runs it started.
+        case children
+        /// A call waits for an enrolled device's answer.
+        case device
+    }
+
+    public var kind: Kind
     /// The parked calls; empty for a pause, which parks no call.
     public var toolCallIds: [String]
     /// The signal keys that wake it.
@@ -52,7 +66,7 @@ public struct ParkSummary: Codable, Sendable, Equatable {
     /// When the wait ends whatever happens.
     public var deadline: Date
 
-    public init(kind: ParkKind, toolCallIds: [String], signals: [String], until: Date?, deadline: Date) {
+    public init(kind: Kind, toolCallIds: [String], signals: [String], until: Date?, deadline: Date) {
         self.kind = kind
         self.toolCallIds = toolCallIds
         self.signals = signals
@@ -61,7 +75,46 @@ public struct ParkSummary: Codable, Sendable, Equatable {
     }
 
     init(_ park: ParkRecord) {
-        self.init(kind: park.kind, toolCallIds: park.toolCallIds, signals: park.wake.signals, until: park.wake.until, deadline: park.deadline)
+        let kind: Kind = switch park.kind {
+        case .approval: .approval
+        case .pause: .pause
+        case .tool: park.wake.signals.contains { $0.hasPrefix(DeviceCalls.signalPrefix) } ? .device : .tool
+        }
+        self.init(kind: kind, toolCallIds: park.toolCallIds, signals: park.wake.signals, until: park.wake.until, deadline: park.deadline)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, toolCallIds, signals, until, deadline
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            kind: try container.decode(Kind.self, forKey: .kind),
+            toolCallIds: try container.decode([String].self, forKey: .toolCallIds),
+            signals: try container.decode([String].self, forKey: .signals),
+            until: try container.decodeIfPresent(Double.self, forKey: .until).map(Date.init(unixMilliseconds:)),
+            deadline: Date(unixMilliseconds: try container.decode(Double.self, forKey: .deadline))
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(toolCallIds, forKey: .toolCallIds)
+        try container.encode(signals, forKey: .signals)
+        try container.encodeIfPresent(until?.unixMilliseconds, forKey: .until)
+        try container.encode(deadline.unixMilliseconds, forKey: .deadline)
+    }
+}
+
+extension Date {
+    init(unixMilliseconds: Double) {
+        self.init(timeIntervalSince1970: unixMilliseconds / 1000)
+    }
+
+    var unixMilliseconds: Int64 {
+        Int64((timeIntervalSince1970 * 1000).rounded())
     }
 }
 
@@ -87,6 +140,9 @@ struct ParkRecord: Codable, Sendable, Equatable {
     var kind: ParkKind
     var wake: ParkWakeSources
     var deadline: Date
+    /// `deadline` is the longest park allowed rather than one the call gave. `nil` on a park stored before this was
+    /// recorded.
+    var deadlineIsCap: Bool?
     /// What the tool needs when it runs again, encoded. Small; a reference for anything large.
     var checkpointJSON: String?
     var onInput: ParkInputPolicy
@@ -101,6 +157,17 @@ struct ParkRecord: Codable, Sendable, Equatable {
     /// The question a person answers to wake the call, encoded.
     var elicitationJSON: String?
 
+    /// When the wait ends under `policy`. A deadline that came from the longest park allowed follows the limit in
+    /// force now; one the call gave is kept.
+    func deadline(under policy: ParkPolicy) -> Date {
+        let cap = parkedAt.addingTimeInterval(policy.maxParkDuration)
+        switch deadlineIsCap {
+        case true?: return cap
+        case false?: return deadline
+        case nil: return kind == .tool && wake.until != nil ? deadline : min(deadline, cap)
+        }
+    }
+
     /// Whether this is the park stored at `date`. Dates read back from the catalog can differ in the last bits.
     func isParked(at date: Date) -> Bool {
         abs(parkedAt.timeIntervalSince(date)) < 0.001
@@ -111,12 +178,14 @@ struct ParkRecord: Codable, Sendable, Equatable {
     /// Stands in for a tool call id in the waiter key of a pause, which parks no call.
     static let pauseWaitKey = "pause"
 
+    static let approvalSignalPrefix = "approval:"
+
     static func approvalSignalKey(toolCallID: String) -> String {
-        "approval:\(toolCallID)"
+        approvalSignalPrefix + toolCallID
     }
 }
 
-/// What a pause does when it expires.
+/// What a pause that reaches its deadline does. A timed pause resumes at its `until` either way.
 public enum PauseExpiryBehavior: String, Codable, Sendable, Equatable {
     case resume
     case cancel
@@ -127,7 +196,7 @@ public struct ParkPolicy: Codable, Sendable, Equatable {
     public static let metadataKey = "parkPolicy"
     public static let defaultMaxParkDuration: TimeInterval = 24 * 60 * 60
 
-    /// The deadline of a park that doesn't give its own.
+    /// The deadline of a park that doesn't give its own, and the furthest ahead a pause may be timed.
     public var maxParkDuration: TimeInterval
     public var onPauseExpiry: PauseExpiryBehavior
 
