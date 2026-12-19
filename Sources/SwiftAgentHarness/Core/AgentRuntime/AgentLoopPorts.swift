@@ -25,18 +25,33 @@ enum ToolDispatchOutcome: Sendable {
     case completed(Message)
     case pendingHandle(Message)
     case denied(Message)
+    /// The harness wrote this result in place of the tool's own; the metadata says what became of the call.
+    case abandoned(Message, TranscriptEntryMetadata)
     case approvalRequired(toolName: String, toolCallID: String?)
     /// The tool returned a park instead of a result. The turn loop waits it out with
     /// ``RuntimeToolPort/parkAndWait(call:park:conversationID:runID:)`` before the next group runs.
     case parked(ToolPark)
 }
 
+extension ToolDispatchOutcome {
+    /// The call's result as it goes into the transcript; `nil` while the call still waits for something.
+    var result: (message: Message, metadata: TranscriptEntryMetadata?)? {
+        switch self {
+        case .completed(let message), .pendingHandle(let message), .denied(let message): (message, nil)
+        case .abandoned(let message, let metadata): (message, metadata)
+        case .approvalRequired, .parked: nil
+        }
+    }
+}
+
 /// How a parked call's wait ended.
 enum ParkWaitOutcome: Sendable {
     /// Run the tool again with this wake.
     case rerun(ToolParkWake)
-    /// The wait ended without the tool running again (cancelled, superseded, or a shutdown): this is its result.
+    /// The call couldn't wait: this is its result.
     case settled(Message)
+    /// The wait was given up (cancelled, superseded, refused) and the tool doesn't run again: this is its result.
+    case abandoned(Message, TranscriptEntryMetadata)
 }
 
 typealias ModelStreamEvent = StreamResult<LLMResponse, LLMResponse>

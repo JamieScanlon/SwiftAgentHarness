@@ -13,6 +13,8 @@ enum ToolApprovalWait: Sendable {
     case stopRequested
     /// The wait ended without a decision the call may act on; `content` is the call's result.
     case ended(content: String)
+    /// The wait was given up before anyone decided. The call never ran; `metadata` says why.
+    case abandoned(content: String, metadata: TranscriptEntryMetadata)
 }
 
 /// Where one approval wait happens and what it shows.
@@ -121,7 +123,7 @@ extension AgentRuntimeSessionService {
             )
         }
         guard await toolApproval.acquireAutomationApprovalSlot(reference) else {
-            return (.ended(content: "Tool dispatch denied: denied-cancelled."), approvalConversationID)
+            return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
         }
         // The card this one queued behind may have decided the same operation.
         if let decided = await toolApproval.toolApprovalResolution(
@@ -219,7 +221,7 @@ extension AgentRuntimeSessionService {
             if let runID = request.runID, let parkID = request.parkCall.id {
                 _ = await wakeInProcessPark(conversationID: request.conversationID, runID: runID, toolCallID: parkID, reason: .cancelled)
             }
-            return (.ended(content: "Tool dispatch denied: denied-cancelled."), approvalConversationID)
+            return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
         }
         if let parkID = request.parkCall.id {
             switch await wakeInProcessPark(
@@ -232,9 +234,9 @@ extension AgentRuntimeSessionService {
                 break
             case .abortedByShutdown:
                 // Shutdown kept the park for the next process, which asks again; the call must not run now.
-                return (.ended(content: "Tool dispatch denied: denied-cancelled."), approvalConversationID)
+                return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
             case .refused:
-                return (.ended(content: Self.wakeRefusedToolResultText), approvalConversationID)
+                return (.abandoned(content: Self.wakeRefusedToolResultText, metadata: .cancelled(reason: "wake_refused")), approvalConversationID)
             }
         }
         if resolution.kind == .timeoutDefault {
@@ -337,6 +339,20 @@ extension AgentRuntimeSessionService {
         )
     }
 
+    /// The result of a call whose approval was not granted. A wait the harness gave up says so in its metadata; a
+    /// denial someone made has none.
+    static func approvalDeniedOutcome(for resolution: ToolApprovalResolution, toolCallID: String?, toolName: String) -> ToolDispatchOutcome {
+        func result(_ content: String) -> Message { AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content) }
+        switch resolution.source {
+        case ApprovalParkSource.superseded:
+            return .abandoned(result(supersededToolResultText), .supersededBySteer)
+        case ApprovalParkSource.cancelled, ApprovalParkSource.waitCancelled:
+            return .abandoned(result(cancelledBeforeStartText), .cancelled(reason: "run_cancelled"))
+        default:
+            return .denied(result(approvalDeniedContent(for: resolution, toolName: toolName)))
+        }
+    }
+
     /// The result text for a call whose approval was not granted.
     static func approvalDeniedContent(for resolution: ToolApprovalResolution, toolName: String) -> String {
         if resolution.status == .pending { return "Tool dispatch denied: approval pending." }
@@ -393,7 +409,7 @@ extension AgentRuntimeSessionService {
                 break
             case .stopRequested:
                 return .approvalRequired(toolName: call.name, toolCallID: call.id ?? parent.toolCallID)
-            case .ended(let content):
+            case .ended(let content), .abandoned(let content, _):
                 return .refused(content)
             case .decided(let resolution):
                 await forgetHarnessDecidedApproval(

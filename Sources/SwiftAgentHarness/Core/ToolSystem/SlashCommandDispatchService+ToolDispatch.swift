@@ -697,7 +697,7 @@ extension SlashCommandDispatchService {
                 conversationID: conversationID,
                 content: message.content
             )
-        case .denied(let message):
+        case .denied(let message), .abandoned(let message, _):
             await publishSlashRuntimeLifecycle(
                 RuntimeLifecycleEventPayload(
                     name: .toolCallCompleted,

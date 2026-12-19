@@ -291,7 +291,28 @@ struct ToolParkTests {
         #expect(await log.executions == 1)
         let result = try #require(try await Self.result(second, conversationID, model.toolCallID))
         #expect(result.content.contains("cancelled"), "\(result.content)")
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "user_cancelled"))
         #expect(await Self.signal(second, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .notFound)
+    }
+
+    @Test("a cancel accepted before the process went away is finished at startup, with the parked call cancelled")
+    func acceptedCancelFinishedAtStartup() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let first = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, model: model)
+        let catalog = CatalogPendingInputQueueStore(persistence: store.persistence)
+        var record = try #require(try catalog.load(conversationID: conversationID))
+        record.inFlight?.cancelling = InFlightRunRecord.Cancelling(at: Date(), by: "account-alice")
+        try catalog.save(record)
+
+        let second = try await Self.boot(store, model: model, tool: ParkingTool(log: log))
+        await second.awaitIdle(conversationID)
+
+        #expect((await second.transcriptMarkers(conversationID)).contains { $0.customType == "run_cancelled" && $0.runId == runID })
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "user_cancelled"))
+        #expect((await second.admissionRecord(conversationID))?.parks.isEmpty == true)
     }
 
     @Test("a steer from the requester supersedes a park that declared it; one from a stranger waits")

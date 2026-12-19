@@ -603,7 +603,7 @@ struct TurnLoop {
                                 toolCallId: skipped.id,
                                 content: AgentRuntimeSessionService.notRunAfterRunFailureText
                             )
-                            serial.append((skipped, .denied(notRun), false, 0))
+                            serial.append((skipped, .abandoned(notRun, .cancelled(reason: failure)), false, 0))
                         }
                         break
                     }
@@ -699,8 +699,9 @@ struct TurnLoop {
                         runID: runID
                     )
                     if let id = call.id { answeredCallIDs.insert(id) }
-                case .completed(let message), .pendingHandle(let message), .denied(let message):
-                    try await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+                case .completed, .pendingHandle, .denied, .abandoned:
+                    guard let (message, metadata) = outcome.result else { continue }
+                    try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
                     if let id = call.id { answeredCallIDs.insert(id) }
                     await emitToolTerminalLifecycle(
                         call: call,
@@ -1152,6 +1153,8 @@ struct TurnLoop {
             switch waited {
             case .settled(let message)?:
                 first = ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: 0)
+            case .abandoned(let message, let metadata)?:
+                first = ToolDispatchWatchResult(outcome: .abandoned(message, metadata), timedOut: false, elapsedMs: 0)
             case .rerun(let wake)?:
                 first = await ToolParkWake.$current.withValue(wake) { await dispatch() }
             case nil:
@@ -1198,8 +1201,9 @@ struct TurnLoop {
                     runtime: await resolveRuntimePolicy(for: conv),
                     hasApprovalRequiredTools: true
                 )
-            case .completed(let message), .pendingHandle(let message), .denied(let message):
-                try await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+            case .completed, .pendingHandle, .denied, .abandoned:
+                guard let (message, metadata) = result.outcome.result else { continue }
+                try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
                 await emitToolTerminalLifecycle(
                     call: call,
                     message: message,
@@ -1221,7 +1225,8 @@ struct TurnLoop {
                             content: AgentRuntimeSessionService.notRunAfterRunFailureText
                         ),
                         conversationID: conversationID,
-                        runID: runID
+                        runID: runID,
+                        metadata: .cancelled(reason: failure)
                     )
                 }
                 return ConversationRunTerminalReason(category: .failure, detail: failure)
@@ -1231,11 +1236,11 @@ struct TurnLoop {
                     try await ports.conversation.append(
                         AgentLoopToolDispatch.toolResultMessage(
                             toolCallId: skipped.id,
-                            content: AgentRuntimeSessionService.interruptedToolResultText
+                            content: AgentRuntimeSessionService.notRunAfterRunFailureText
                         ),
                         conversationID: conversationID,
                         runID: runID,
-                        metadata: .interrupted
+                        metadata: .cancelled(reason: "tool_call_timeout")
                     )
                 }
                 return ConversationRunTerminalReason(category: .failure, detail: "tool_call_timeout")
@@ -1442,8 +1447,9 @@ struct TurnLoop {
             lifecycleEmitter: lifecycleEmitter
         )
         switch outcome {
-        case .completed(let message), .pendingHandle(let message), .denied(let message):
-            try? await ports.conversation.append(message, conversationID: conversationID, runID: runID)
+        case .completed, .pendingHandle, .denied, .abandoned:
+            guard let (message, metadata) = outcome.result else { break }
+            try? await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
         case .parked:
             try? await ports.conversation.append(
                 AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: AgentLoopToolDispatch.parkUnsupportedText),
@@ -1510,6 +1516,8 @@ struct TurnLoop {
             switch await ports.tools.parkAndWait(call: call, park: park, conversationID: conversationID, runID: runID) {
             case .settled(let message):
                 return ToolDispatchWatchResult(outcome: .denied(message), timedOut: false, elapsedMs: result.elapsedMs)
+            case .abandoned(let message, let metadata):
+                return ToolDispatchWatchResult(outcome: .abandoned(message, metadata), timedOut: false, elapsedMs: result.elapsedMs)
             case .rerun(let wake):
                 result = await ToolParkWake.$current.withValue(wake) {
                     await dispatchOneToolWithWatchdog(
@@ -1780,7 +1788,8 @@ struct TurnLoop {
                 modelID: modelID,
                 toolName: call.name,
                 toolCallID: call.id,
-                resultTruncated: resultTruncated ? true : nil
+                resultTruncated: resultTruncated ? true : nil,
+                outcome: outcome.result?.metadata?.outcome?.rawValue
             ),
             conversationID: conversationID,
             runID: runID

@@ -540,7 +540,7 @@ public struct TranscriptEntryMetadata: Codable, Sendable, Equatable {
     public var inputId: UUID?
     /// On a synthetic tool result: ``TranscriptToolResultOutcome``.
     public var outcome: TranscriptToolResultOutcome?
-    /// On a skipped tool result: why it was skipped (`steer`).
+    /// On a synthetic tool result: what made the harness write it, such as `steer`, `wake_refused` or `run_cancelled`.
     public var reason: String?
 
     public init(
@@ -564,12 +564,23 @@ public struct TranscriptEntryMetadata: Codable, Sendable, Equatable {
     }
 
     public static let interrupted = TranscriptEntryMetadata(outcome: .interrupted)
+
+    public static let supersededBySteer = TranscriptEntryMetadata(outcome: .superseded, reason: "steer")
+
+    public static func cancelled(reason: String) -> TranscriptEntryMetadata {
+        TranscriptEntryMetadata(outcome: .cancelled, reason: reason)
+    }
 }
 
-/// Why a tool result was written by the harness instead of the tool.
+/// Why a tool result was written by the harness instead of the tool. Chosen by what is known about the call's effects,
+/// not by what wrote the result.
 public enum TranscriptToolResultOutcome: String, Codable, Sendable, Equatable {
     /// Never run: a steer arrived and the rest of the batch was skipped.
     case skipped
-    /// Its run stopped before it completed; its effects are unknown.
+    /// Its wait was abandoned for a newer message. On an approval this is also a denial.
+    case superseded
+    /// Never started, or was parked and told to stop: its run was cancelled, or a wake was refused.
+    case cancelled
+    /// It had started when its run stopped; its effects are unknown.
     case interrupted
 }

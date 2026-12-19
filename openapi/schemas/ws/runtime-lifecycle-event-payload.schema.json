@@ -272,8 +272,8 @@
     },
     "outcome": {
       "type": "string",
-      "enum": ["skipped"],
-      "description": "`skipped` on a `tool.callCompleted` for a call a pending steer skipped; absent otherwise."
+      "enum": ["skipped", "superseded", "cancelled", "interrupted"],
+      "description": "On a `tool.callCompleted` whose result the harness wrote in place of the tool: `skipped` (a pending steer skipped the call), `superseded` (its wait was abandoned for a newer message), `cancelled` (never started, or parked and told to stop), `interrupted` (started, effects unknown). Absent otherwise."
     },
     "recoveryAction": {
       "type": "string",

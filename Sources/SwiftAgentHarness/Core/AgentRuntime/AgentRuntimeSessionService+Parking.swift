@@ -24,8 +24,14 @@ extension AgentRuntimeSessionService {
         + "Read the new message before deciding whether to make it again."
 
     static let wakeRefusedToolResultText =
-        "Cancelled: this call did not run, because the person the run acts for no longer has authority to resume it "
+        "Cancelled: this call was waiting, and the person the run acts for no longer has authority to resume it "
         + "(wake_refused)."
+
+    /// For a call that never started: one waiting for approval, or one behind a call that waited.
+    static let cancelledBeforeStartText = "Not run: the run was cancelled before this call started."
+
+    static let wakeFailedToolResultText =
+        "Cancelled: this call was waiting, and its run could not be reopened (wake_failed)."
 
     // MARK: - Parking on an approval
 
@@ -343,7 +349,7 @@ extension AgentRuntimeSessionService {
             return
         case .refused(let detail):
             await runParkCancelHook(claimed, reason: .cancelled)
-            await refuseWake(inFlight, detail: detail, conversationID: conversationID)
+            await refuseWake(inFlight, claimed: claimed, detail: detail, conversationID: conversationID)
             return
         case .admitted(let verdict):
             ownerVerdict = verdict
@@ -393,7 +399,9 @@ extension AgentRuntimeSessionService {
             if let cancel {
                 // The claimed park is no longer stored, so the cancel below wouldn't find it.
                 await runParkCancelHook(claimed, reason: .cancelled)
-                await cancelRunWithoutRuntime(conversationID: conversationID, runID: runID, canceller: cancel.canceller, pending: cancel.pending)
+                await cancelRunWithoutRuntime(
+                    conversationID: conversationID, runID: runID, canceller: cancel.canceller, pending: cancel.pending, claimedPark: claimed
+                )
                 return
             }
             if case ConversationServiceError.runtimeLaneUnavailable = error {
@@ -403,10 +411,13 @@ extension AgentRuntimeSessionService {
                 return
             }
             deps.logger?.warning("[Park] wake failed conversationID=\(conversationID.uuidString) runID=\(runID.uuidString): \(error)")
+            await runParkCancelHook(claimed, reason: .cancelled)
+            await cancelParkedApprovals(conversationID: conversationID, runID: runID)
+            await cancelParkedTools(conversationID: conversationID, runID: runID, reason: .cancelled)
             await closeWithoutRuntime(
                 runID: runID,
                 conversationID: conversationID,
-                toolResultText: Self.interruptedToolResultText,
+                cancelled: CancelledCalls(text: Self.wakeFailedToolResultText, reason: "wake_failed", claimedPark: claimed),
                 marker: RunLifecycleTranscriptMarkerPayload(
                     kind: .run_errored,
                     runId: runID,
@@ -495,13 +506,13 @@ extension AgentRuntimeSessionService {
 
     /// A refused wake: the parked call is cancelled, the run closes with `run_errored` (`wake_refused`), and the queue
     /// is handled as for a refused restart.
-    private func refuseWake(_ inFlight: InFlightRunRecord, detail: String, conversationID: UUID) async {
+    private func refuseWake(_ inFlight: InFlightRunRecord, claimed: ParkRecord, detail: String, conversationID: UUID) async {
         await cancelParkedApprovals(conversationID: conversationID, runID: inFlight.runId)
+        await cancelParkedTools(conversationID: conversationID, runID: inFlight.runId, reason: .cancelled)
         await closeWithoutRuntime(
             runID: inFlight.runId,
             conversationID: conversationID,
-            toolResultText: Self.wakeRefusedToolResultText,
-            resultMetadata: nil,
+            cancelled: CancelledCalls(text: Self.wakeRefusedToolResultText, reason: "wake_refused", claimedPark: claimed),
             marker: RunLifecycleTranscriptMarkerPayload(
                 kind: .run_errored,
                 runId: inFlight.runId,

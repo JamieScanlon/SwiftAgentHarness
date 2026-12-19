@@ -240,10 +240,12 @@ extension AgentRuntimeSessionService {
         _ inFlight: InFlightRunRecord,
         conversationID: UUID
     ) async {
+        await cancelParkedApprovals(conversationID: conversationID, runID: inFlight.runId)
+        await cancelParkedTools(conversationID: conversationID, runID: inFlight.runId, reason: .cancelled)
         await closeWithoutRuntime(
             runID: inFlight.runId,
             conversationID: conversationID,
-            toolResultText: Self.cancelledToolResultText,
+            cancelled: CancelledCalls(text: Self.cancelledToolResultText, reason: "user_cancelled"),
             marker: RunLifecycleTranscriptMarkerPayload(
                 kind: .run_cancelled,
                 runId: inFlight.runId,
@@ -260,7 +262,8 @@ extension AgentRuntimeSessionService {
         conversationID: UUID,
         runID: UUID,
         canceller: InputSubmitter?,
-        pending: CancelPendingInputs
+        pending: CancelPendingInputs,
+        claimedPark: ParkRecord? = nil
     ) async {
         await cancelParkedApprovals(conversationID: conversationID, runID: runID)
         await cancelParkedTools(conversationID: conversationID, runID: runID, reason: .cancelled)
@@ -268,7 +271,7 @@ extension AgentRuntimeSessionService {
         await closeWithoutRuntime(
             runID: runID,
             conversationID: conversationID,
-            toolResultText: Self.cancelledToolResultText,
+            cancelled: CancelledCalls(text: Self.cancelledToolResultText, reason: reason, claimedPark: claimedPark),
             marker: RunLifecycleTranscriptMarkerPayload(
                 kind: .run_cancelled,
                 runId: runID,
@@ -288,25 +291,41 @@ extension AgentRuntimeSessionService {
         case restart(RunRecoveryAction, refusedPrincipal: String?)
     }
 
-    /// Ends a run no runtime is executing: every unpaired call gets `toolResultText`, then `marker` closes the run
-    /// and the queue takes `queue`. Nothing is written if the marker can't be, so the next pass retries.
-    /// `resultMetadata` is `nil` only when none of the unpaired calls can have started.
+    /// The result for calls a closing run leaves that never started, or were parked and told to stop.
+    struct CancelledCalls: Sendable {
+        var text: String
+        var reason: String
+        /// A park already taken from the store to wake it.
+        var claimedPark: ParkRecord?
+    }
+
+    /// Ends a run no runtime is executing: every unpaired call gets a result, then `marker` closes the run and the
+    /// queue takes `queue`. Nothing is written if the marker can't be, so the next pass retries.
+    ///
+    /// The batch runs in order, so a parked call and those behind it are `cancelled`. A call the process lost before
+    /// any park had started, and is `interrupted` whatever closes the run.
     func closeWithoutRuntime(
         runID: UUID,
         conversationID: UUID,
-        toolResultText: String,
-        resultMetadata: TranscriptEntryMetadata? = .interrupted,
+        cancelled: CancelledCalls,
         marker: RunLifecycleTranscriptMarkerPayload,
         queue: CloseQueueDisposition
     ) async {
         if let conversation = await modelConversation(id: conversationID) {
-            for result in Self.interruptedToolResults(for: conversation.messages, text: toolResultText) {
+            var parked = await deps.inputAdmission.parks(conversationID: conversationID).filter { $0.runId == runID }
+            if let claimed = cancelled.claimedPark { parked.append(claimed) }
+            let parkedCallIDs = Set(parked.flatMap(\.toolCallIds))
+            let unpaired = Self.interruptedToolResults(for: conversation.messages)
+            let firstParked = unpaired.firstIndex { $0.toolCallId.map(parkedCallIDs.contains) ?? false } ?? unpaired.endIndex
+            for (index, var result) in unpaired.enumerated() {
+                let wasLost = index < firstParked
+                if !wasLost { result.content = cancelled.text }
                 _ = try? await saveMessageToCache(
                     result,
                     for: conversationID,
                     expectedPreviousTailHarnessMessageID: nil,
                     transcriptRunID: runID,
-                    transcriptMetadata: resultMetadata
+                    transcriptMetadata: wasLost ? .interrupted : .cancelled(reason: cancelled.reason)
                 )
             }
         }

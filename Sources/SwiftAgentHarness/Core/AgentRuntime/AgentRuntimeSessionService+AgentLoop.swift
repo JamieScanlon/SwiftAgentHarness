@@ -84,10 +84,7 @@ extension AgentRuntimeSessionService {
             route: route
         )
         guard resolution.status == .approved else {
-            return .denied(AgentLoopToolDispatch.toolResultMessage(
-                toolCallId: toolCallID,
-                content: Self.approvalDeniedContent(for: resolution, toolName: toolName)
-            ))
+            return Self.approvalDeniedOutcome(for: resolution, toolCallID: toolCallID, toolName: toolName)
         }
         return await redispatchApprovedToolCall(
             call: call,
@@ -536,6 +533,8 @@ extension AgentRuntimeSessionService {
                     return initial
                 case .ended(let content):
                     return .denied(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content))
+                case .abandoned(let content, let metadata):
+                    return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: content), metadata)
                 case .decided(let resolution):
                     let outcome = await self.dispatchOutcome(
                         for: resolution,

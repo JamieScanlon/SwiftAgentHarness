@@ -181,6 +181,28 @@ struct ApprovalParkTests {
 
         let result = try #require(try await Self.toolResult(second, conversationID, callID: model.toolCallID))
         #expect(result.content.contains("denied"), "\(result.content)")
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == nil)
+    }
+
+    @Test("closing a parked run says what became of each call: lost ones interrupted, the parked one and those behind it cancelled")
+    func cancelledBatchOutcomes() async throws {
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM(
+            followerCallID: "call_follower_\(UUID().uuidString.prefix(8))",
+            leaderCallID: "call_leader_\(UUID().uuidString.prefix(8))"
+        )
+        let (conversationID, runID) = try await Self.parkThenCrash(store, model: model)
+        let second = try await Self.boot(store, model: model)
+        _ = try await second.runtime.cancelActiveRunForAPI(
+            conversationID: conversationID, runID: runID, canceller: InputAdmissionHost.submitter("account-alice"), pending: .keep
+        )
+        await second.awaitIdle(conversationID)
+
+        let leader = try #require(model.leaderCallID)
+        let follower = try #require(model.followerCallID)
+        #expect(await second.resultMetadata(conversationID, callID: leader) == .interrupted)
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "user_cancelled"))
+        #expect(await second.resultMetadata(conversationID, callID: follower) == .cancelled(reason: "user_cancelled"))
     }
 
     @Test("a woken run settles the rest of the batch the call parked in, then the loop goes on")
@@ -347,6 +369,7 @@ struct ApprovalParkTests {
         let errored = try #require((await second.transcriptMarkers(conversationID)).first { $0.customType == "run_errored" })
         #expect(errored.runId == runID)
         #expect(errored.terminalReasonDetail == "wake_refused")
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "wake_refused"))
         let result = try #require(try await Self.toolResult(second, conversationID, callID: model.toolCallID))
         #expect(result.content.localizedCaseInsensitiveContains("cancelled"), "\(result.content)")
         #expect(await model.toolResults.isEmpty)
@@ -400,6 +423,7 @@ struct ApprovalParkTests {
         let woken = try #require((await second.transcriptMarkers(conversationID)).first { $0.customType == "run_woken" })
         #expect(woken.runId == runID)
         #expect(woken.reason == ParkWakeReason.superseded.rawValue)
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .supersededBySteer)
         let result = try #require(try await Self.toolResult(second, conversationID, callID: model.toolCallID))
         #expect(result.content.localizedCaseInsensitiveContains("superseded"), "\(result.content)")
         let messages = try await second.host.listMessages(conversationID: conversationID)
@@ -424,6 +448,7 @@ struct ApprovalParkTests {
 
         let markers = await second.transcriptMarkers(conversationID)
         #expect(markers.contains { $0.customType == "run_cancelled" && $0.runId == runID })
+        #expect(await second.resultMetadata(conversationID, callID: model.toolCallID) == .cancelled(reason: "user_cancelled"))
         let result = try #require(try await Self.toolResult(second, conversationID, callID: model.toolCallID))
         #expect(result.content.contains("cancelled"), "\(result.content)")
         let record = try #require(await second.admissionRecord(conversationID))

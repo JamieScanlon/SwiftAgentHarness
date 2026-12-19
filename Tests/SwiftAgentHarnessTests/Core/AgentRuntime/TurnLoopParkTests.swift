@@ -69,13 +69,15 @@ struct TurnLoopParkTests {
         parks: Set<String>,
         contract: AgentRuntimeToolDispatchContract,
         log: ParkPortLog,
-        waitForSiblings: Int = 1
+        waitForSiblings: Int = 1,
+        recorder: TurnLoopTranscriptRecorder? = nil
     ) async throws -> (terminal: ConversationRunTerminalReason, tools: [Message]) {
         let conversation = Self.conversation()
         let state = TurnLoopConversationState(conversation: conversation)
         let gate = OnceToolThenDoneStream(toolCalls: calls)
         let ports = TurnLoopTestPorts.make(
             state: state,
+            recorder: recorder,
             streamFactory: { await gate.nextStream() },
             effectiveToolEntries: calls.map { Self.entry($0.name) },
             dispatchContract: contract,
@@ -146,8 +148,12 @@ struct TurnLoopParkTests {
     func refusedWakeFailsRun() async throws {
         let log = ParkPortLog(failure: "wake_refused")
         let calls = ["a", "b"].map { ToolCall(name: "read_\($0)", arguments: .object([:]), id: $0) }
-        let (terminal, tools) = try await Self.run(calls: calls, parks: ["a"], contract: .conservativeDefault, log: log)
+        let recorder = TurnLoopTranscriptRecorder()
+        let (terminal, tools) = try await Self.run(
+            calls: calls, parks: ["a"], contract: .conservativeDefault, log: log, recorder: recorder
+        )
 
+        #expect(await recorder.metadata(for: try #require(tools.last).id) == .cancelled(reason: "wake_refused"))
         #expect(terminal.category == .failure)
         #expect(terminal.detail == "wake_refused")
         #expect(tools.map(\.toolCallId) == ["a", "b"])

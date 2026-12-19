@@ -75,8 +75,8 @@ struct TranscriptRecoveryScan: Sendable {
                 guard let callID = wire.toolCallId, var pending = pendingCallsByRun[runID] else { break }
                 pending.remove(callID)
                 pendingCallsByRun[runID] = pending
-                // Recovery's own `interrupted` results close a batch without settling it: they are not progress.
-                if wire.metadata?.outcome == .interrupted {
+                // Results written to close a stopped run end the batch without settling it: they are not progress.
+                if let outcome = wire.metadata?.outcome, outcome == .interrupted || outcome == .cancelled {
                     interruptedBatchRunIDs.insert(runID)
                 }
                 if pending.isEmpty {

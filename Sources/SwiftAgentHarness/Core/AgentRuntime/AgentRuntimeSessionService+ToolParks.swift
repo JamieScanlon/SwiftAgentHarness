@@ -61,7 +61,8 @@ extension AgentRuntimeSessionService {
         + "Read the new message before deciding whether to make the call again."
     static let parkWithoutWakeSourceText =
         "Not completed: this call tried to wait with nothing that could wake it (no signal and no time)."
-    static let parkNotStoredText = "Not completed: this call's wait could not be stored."
+    static let parkNotStoredText = "Not completed: this call's wait could not be stored, so what it had started may or may not have finished. "
+        + "Check the current state before making it again."
 
     static let notRunAfterRunFailureText = "Not run: the run ended before this call started."
 
@@ -88,7 +89,7 @@ extension AgentRuntimeSessionService {
         await parkWaiters.open(key)
         guard let record = await storeToolPark(park, call: call, conversationID: conversationID, runID: runID) else {
             await parkWaiters.close(key)
-            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkNotStoredText))
+            return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkNotStoredText), .interrupted)
         }
         if record.onInput == .supersede {
             await supersedeParksForPendingSteers(conversationID: conversationID, runID: runID)
@@ -147,10 +148,10 @@ extension AgentRuntimeSessionService {
         switch wake {
         case .abortedByShutdown:
             // Shutdown kept the park for the next process; this result is never written.
-            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.cancelledToolResultText))
+            return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.cancelledToolResultText), .cancelled(reason: "run_cancelled"))
         case .refused:
             await runParkCancelHook(record, reason: .cancelled)
-            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.wakeRefusedToolResultText))
+            return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.wakeRefusedToolResultText), .cancelled(reason: "wake_refused"))
         case .proceed:
             return await outcome(of: event, park: record, toolCallID: toolCallID)
         }
@@ -173,10 +174,10 @@ extension AgentRuntimeSessionService {
         switch event.reason {
         case .cancelled:
             await runParkCancelHook(park, reason: .cancelled)
-            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.cancelledToolResultText))
+            return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.cancelledToolResultText), .cancelled(reason: "run_cancelled"))
         case .superseded:
             await runParkCancelHook(park, reason: .superseded)
-            return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.toolSupersededResultText))
+            return .abandoned(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.toolSupersededResultText), .supersededBySteer)
         case .signal, .until, .children, .deadline:
             await clearElicitation(park, reason: event.reason, signal: event.signal)
             return .rerun(ToolParkWake(reason: event.reason, signal: event.signal, checkpoint: openedCheckpoint(of: park), toolCallID: toolCallID))

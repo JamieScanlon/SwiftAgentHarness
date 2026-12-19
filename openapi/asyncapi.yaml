@@ -10,7 +10,8 @@ info:
     **1.2.0:** Input admission and steering. Runtime lifecycle events add `input.queued`, `input.received`,
     `input.withdrawn`, `input.converted` and `input.held` (fields `inputID`, `delivery`, `targetRunID`, `position`,
     `admission`, `reason`, `inputContent`). `tool.callCompleted` carries `outcome: "skipped"`, `reason: "steer"` and
-    the steer's `inputID` for a call a pending steer skipped. `ConversationStatePayload.pendingInputs` gives the
+    the steer's `inputID` for a call a pending steer skipped. Other calls whose result the harness wrote carry
+    `outcome: "superseded"`, `"cancelled"` or `"interrupted"`. `ConversationStatePayload.pendingInputs` gives the
     queue's `steer` / `followup` / `held` counts. All additive.
     **1.2.0:** Restart recovery and parked runs. Runtime lifecycle events add `run.recovered` (`recoveryAction`,
     `reason`, `continuedRunID`), `run.parked` (`toolCallID` and a `park` summary: `kind`, `toolCallIds`, `signals`,

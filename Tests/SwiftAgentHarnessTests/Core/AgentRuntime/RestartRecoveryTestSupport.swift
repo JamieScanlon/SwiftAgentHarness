@@ -190,6 +190,13 @@ struct RestartHost {
         }
     }
 
+    /// What the harness recorded on the result it wrote for `callID`; `nil` for a result of the tool's own.
+    func resultMetadata(_ conversationID: UUID, callID: String) async -> TranscriptEntryMetadata? {
+        let entries = (try? await runtime.deps.persistenceDomain.readTranscriptEntries(conversationID: conversationID, request: .full)) ?? []
+        return entries.compactMap { try? MessageTranscriptPayloadCodec.decode($0.payloadJSON) }
+            .last { $0.role == "tool" && $0.toolCallId == callID }?.metadata
+    }
+
     func awaitModelCall(timeoutMS: Int = 10_000) async {
         await waitUntil(timeoutMS: timeoutMS) { await llm.isInModelCall }
     }
