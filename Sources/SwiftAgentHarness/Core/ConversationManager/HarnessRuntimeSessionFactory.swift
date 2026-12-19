@@ -172,9 +172,16 @@ public enum HarnessRuntimeSessionFactory {
             tenancyPolicy: tenancyPolicy
         )
         selection.install(service: conversationSelectionRuntimeService)
+        let deviceDelegates = LateBound<DeviceDelegates>()
+        deviceDelegates.install(DeviceDelegates(devices: deps.devices, calls: deps.deviceCalls) {
+            await persistenceDomain.modelConversation(id: $0).map {
+                (InputSubmitter.ownerPrincipal(accountID: $0.ownerAccountID), $0.workspace)
+            }
+        })
         let subAgentPoolResolved = SubAgentPoolRuntimeWiring.resolve(
             customEndpointConfiguration: deps.configurationSet.subAgentCustomEndpoint,
             hostingPolicyConfiguration: deps.configurationSet.subAgentHostingPolicy,
+            deviceDelegates: deviceDelegates,
             logger: deps.logger
         )
         let subAgentPool: any SubAgentPooling = subAgentPoolResolved.pool

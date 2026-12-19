@@ -18,6 +18,8 @@ public struct StandardModelLLMFactory: ModelLLMFactoring {
     /// Set at the composition root so the turn loop can read back what a completion actually cost.
     /// A reference type, so the copies this struct makes on its way there share one instance.
     var settlementSink: ModelCompletionSettlementSink?
+    /// Set by the runtime session. Shared by copies of this factory, like the sink.
+    let deviceModels = LateBound<DeviceModels>()
 
     public init(
         advanced: ModelPoolAdvancedConfiguration = ModelPoolAdvancedConfiguration(),
@@ -153,7 +155,19 @@ public struct StandardModelLLMFactory: ModelLLMFactoring {
             ]
         }()
         let makeBindingLLM: @Sendable (ProviderBinding) -> any LLMProtocol = { binding in
-            Self.makeCredentialAwareBindingLLM(
+            if testBindingAdapterOverride == nil, let address = DeviceModelAddress(binding.serverURL) {
+                return InHistoryNoteEncodingLLM(
+                    base: DeviceModelLLM(
+                        models: deviceModels,
+                        address: address,
+                        model: ModelManager.model(model, applyingBinding: binding),
+                        systemPrompt: systemPrompt,
+                        principal: ownerAccountID.map { InputSubmitter.ownerPrincipal(accountID: $0) }
+                    ),
+                    encoding: ProviderInHistoryUpdates.conservative.prompt
+                )
+            }
+            return Self.makeCredentialAwareBindingLLM(
                 binding: binding,
                 model: model,
                 systemPrompt: systemPrompt,

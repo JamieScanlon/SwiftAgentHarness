@@ -1,7 +1,7 @@
 # Quickstart
 
 **Date Created:** 2026-07-06
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-18
 **Classification:** Permanent
 
 Embed SwiftAgentHarness in a Swift app, stand up the gateway, and run a first conversation. For what each piece is, see [OVERVIEW.md](./OVERVIEW.md); for adding the package to your project, see the [README](../README.md#installation).
@@ -106,7 +106,9 @@ let runtimeGraph = SplitGatewayServiceFactory.makeRuntimeGraph(
 
 let api = APILayer(port: 8080)
 await api.setChatGatewayServices(SplitGatewayServiceFactory.makeGatewayServices(runtimeGraph: runtimeGraph))
-await api.setModelManager(ModelManager(authProfileStore: AuthProfileStore.production()))
+let modelManager = ModelManager(authProfileStore: AuthProfileStore.production())
+await session.offerDeviceModels(in: modelManager) // models on your enrolled devices, while they are connected
+await api.setModelManager(modelManager)
 await api.setStartupService(services.conversationStartupService)
 try await api.start()
 ```

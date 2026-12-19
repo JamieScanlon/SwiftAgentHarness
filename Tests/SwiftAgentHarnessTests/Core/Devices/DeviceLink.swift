@@ -77,14 +77,28 @@ final class DeviceLink: Sendable {
 actor DeviceWork {
     private(set) var started: [DeviceInvoke] = []
     private(set) var cancelled = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [String: CheckedContinuation<Void, Never>] = [:]
     private var held: Bool
 
-    init(held: Bool = false) { self.held = held }
+    /// Goes on until released, even once it is cancelled.
+    private let isStubborn: Bool
+
+    init(held: Bool = false, stubborn: Bool = false) {
+        self.held = held
+        isStubborn = stubborn
+    }
 
     func run(_ call: DeviceInvoke) async throws -> DeviceCallResult {
         started.append(call)
-        if held { await withCheckedContinuation { waiters.append($0) } }
+        if held {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { waiter in
+                    if Task.isCancelled, !isStubborn { waiter.resume() } else { waiters[call.callId] = waiter }
+                }
+            } onCancel: {
+                Task { await self.wake(call.callId) }
+            }
+        }
         if Task.isCancelled {
             cancelled += 1
             throw CancellationError()
@@ -94,8 +108,13 @@ actor DeviceWork {
 
     func release() {
         held = false
-        for waiter in waiters { waiter.resume() }
-        waiters = []
+        for waiter in waiters.values { waiter.resume() }
+        waiters = [:]
+    }
+
+    private func wake(_ callId: String) {
+        guard !isStubborn else { return }
+        waiters.removeValue(forKey: callId)?.resume()
     }
 }
 

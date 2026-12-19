@@ -58,7 +58,12 @@ public actor DeviceCalls {
         var deviceId: String
         var origin: Origin?
         var grace: TimeInterval
-        var connected = true
+        /// When the device's connection went away; `nil` while it is there.
+        var droppedAt: Date?
+        var connected: Bool {
+            get { droppedAt == nil }
+            set { droppedAt = newValue ? nil : droppedAt ?? Date() }
+        }
         var received = false
         var settlement: Settlement?
         var waiter: CheckedContinuation<Void, Never>?
@@ -71,6 +76,9 @@ public actor DeviceCalls {
     private static let handshakePatience: TimeInterval = 10
     /// How long a call that said it would park may take to do so.
     private static let parkingPatience: TimeInterval = 60
+    /// The device stops a call at its deadline and says so. This is the time it has to do that.
+    private static let answerSlack: TimeInterval = 10
+    private static let longWait: TimeInterval = 24 * 60 * 60
 
     private let awaitStartup: @Sendable () async -> Void
     private let logger: Logger?
@@ -103,6 +111,37 @@ public actor DeviceCalls {
         }
     }
 
+    /// Sends a call and waits for its end, however long that takes: through drops of up to `grace`, until shortly after
+    /// the call's deadline. Cancelling the task stops the call on the device.
+    /// - Parameter isWanted: Asked once the call is on its way, for a caller that may have changed its mind meanwhile.
+    func complete(
+        _ call: DeviceInvoke,
+        on deviceId: String,
+        grace: TimeInterval,
+        isWanted: @Sendable () async -> Bool = { true }
+    ) async -> Settlement {
+        guard await start(call, on: deviceId, origin: nil, grace: grace) else { return .notDispatched }
+        if await !isWanted() {
+            await giveUp(call.callId)
+            return .outcomeUnknown
+        }
+        let end = call.deadline?.addingTimeInterval(Self.answerSlack)
+        while let state = calls[call.callId] {
+            let until = [state.droppedAt?.addingTimeInterval(grace), end].compactMap(\.self).min()
+            let patience = until?.timeIntervalSinceNow ?? Self.longWait
+            guard patience > 0 else { break }
+            guard let progress = try? await wait(for: call.callId, patience: patience, throughDrops: true) else { return .outcomeUnknown }
+            if case .settled(let settlement) = progress {
+                await giveUp(call.callId)
+                return settlement
+            }
+        }
+        // Gone when someone else gave it up, and then nobody knows what it did.
+        let settlement = calls[call.callId] == nil ? .outcomeUnknown : conclusion(of: call.callId)
+        await giveUp(call.callId)
+        return settlement
+    }
+
     func isReachable(_ deviceId: String) -> Bool { hosts[deviceId] != nil }
 
     /// Sends a call. `false` when the device isn't there to take it; nothing was sent.
@@ -121,7 +160,8 @@ public actor DeviceCalls {
 
     /// Waits for the answer. Ends early when the connection drops, since the caller may have better things to do than
     /// hold on. Cancelling the task stops the call on the device.
-    func wait(for callId: String, patience: TimeInterval) async throws -> Progress {
+    /// - Parameter throughDrops: Keep waiting while the device is away.
+    func wait(for callId: String, patience: TimeInterval, throughDrops: Bool = false) async throws -> Progress {
         let timer = Task {
             try? await Task.sleep(for: .seconds(patience))
             guard !Task.isCancelled else { return }
@@ -129,7 +169,7 @@ public actor DeviceCalls {
         }
         defer { timer.cancel() }
         await withTaskCancellationHandler {
-            guard !Task.isCancelled, let call = calls[callId], call.settlement == nil, call.connected else { return }
+            guard !Task.isCancelled, let call = calls[callId], call.settlement == nil, call.connected || throughDrops else { return }
             await withCheckedContinuation { calls[callId]?.waiter = $0 }
         } onCancel: {
             Task { await self.wake(callId) }

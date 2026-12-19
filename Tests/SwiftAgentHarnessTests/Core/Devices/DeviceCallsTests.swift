@@ -82,7 +82,7 @@ struct DeviceCallsTests {
     @Test("A call whose deadline passes is stopped on the device")
     func deadline() async throws {
         let mac = try await mac()
-        let work = DeviceWork(held: true)
+        let work = DeviceWork(held: true, stubborn: true)
         let link = DeviceLink(DeviceHost(offering: [Self.build], work: work), as: mac, to: connections)
         await reachable(mac)
         #expect(isInterrupted(try await invoke(mac, for: 0.3)))
@@ -102,7 +102,6 @@ struct DeviceCallsTests {
         await waitUntil { await work.started.count == 1 }
         caller.cancel()
         await #expect(throws: CancellationError.self) { try await caller.value }
-        await work.release()
         await waitUntil { await work.cancelled == 1 }
         #expect(await work.cancelled == 1)
         #expect(link.sent.contains { if case .cancel = $0 { true } else { false } })

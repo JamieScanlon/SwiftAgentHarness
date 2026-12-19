@@ -94,11 +94,11 @@ struct SubAgentTransportKindResolutionTests {
             // two ever diverge again these mappings stop lining up.
             let expectedPermission: SubAgentPermissionPolicy = switch classified {
             case .inProcess: .askParent
-            case .a2a, .acpStdio, .customEndpoint, .unknown: .askUser
+            case .a2a, .acpStdio, .customEndpoint, .device, .unknown: .askUser
             }
             let expectedTrust: TrustLevel = switch classified {
             case .inProcess: .system
-            case .a2a: .knownParty
+            case .a2a, .device: .knownParty
             case .acpStdio, .customEndpoint, .unknown: .unknownParty
             }
             #expect(pool.permissionPolicy(for: candidate) == expectedPermission)

@@ -10,6 +10,10 @@ public struct DeviceInvoke: Codable, Sendable, Equatable {
         case workspace
         /// A shell command outside any sandbox.
         case command
+        /// A task for one of the device's agents; see ``DeviceAgentTask``.
+        case agent
+        /// A request to one of the device's models; see ``DeviceModelRequest``.
+        case model
     }
 
     /// Names this call for as long as either side remembers it, across reconnects and restarts.

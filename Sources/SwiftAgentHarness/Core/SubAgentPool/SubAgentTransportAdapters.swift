@@ -578,6 +578,7 @@ enum SubAgentDefaultAdapters {
         customEndpointExecutor: any CustomEndpointDelegateExecuting = URLSessionCustomEndpointDelegateExecutor(),
         sessionStore: SubAgentRemoteTransportSessionStore = .shared,
         toolCallTimeout: TimeInterval = 300,
+        deviceDelegates: LateBound<DeviceDelegates> = LateBound(),
         logger: Logger? = nil
     ) -> [any SubAgentTransportAdapting] {
         [
@@ -600,6 +601,7 @@ enum SubAgentDefaultAdapters {
                 sessionStore: sessionStore,
                 logger: logger
             ),
+            DeviceSubAgentTransportAdapter(delegates: deviceDelegates, sessionStore: sessionStore),
         ]
     }
 }

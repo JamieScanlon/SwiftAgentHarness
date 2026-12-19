@@ -54,7 +54,9 @@
               "tools",
               "workspaces",
               "displays",
-              "runsCommands"
+              "runsCommands",
+              "agents",
+              "models"
             ],
             "properties": {
               "tools": {
@@ -77,10 +79,22 @@
               },
               "runsCommands": {
                 "type": "boolean"
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "additionalProperties": false,
-            "description": "Names of the tools, roots of the workspaces and labels of the displays it offers, and whether it runs commands. Absent when it offers nothing."
+            "description": "Names of the tools and agents, roots of the workspaces, labels of the displays and ids of the models it offers, and whether it runs commands. Absent when it offers nothing."
           }
         },
         "additionalProperties": false

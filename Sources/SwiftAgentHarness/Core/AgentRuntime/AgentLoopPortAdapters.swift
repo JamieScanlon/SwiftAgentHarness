@@ -567,6 +567,23 @@ enum AgentLoopToolDispatch {
         spawnService: SubAgentSpawnService?,
         provenance: ToolDispatchProvenance
     ) async -> ToolDispatchOutcome {
+        // The pool takes a delegate call as permitted, so work for someone's machine is asked about here.
+        if let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries), entry.isDeviceAgent {
+            switch await preflightOutcome(
+                call: call,
+                entries: snapshot.effectiveEntries,
+                availabilities: snapshot.availabilitySnapshots,
+                snapshot: snapshot,
+                configuration: configuration,
+                conversation: conversation,
+                gateway: gateway,
+                parentLookup: parentLookup,
+                tenancyPolicy: tenancyPolicy
+            ) {
+            case .denied(let outcome), .approvalRequired(let outcome): return outcome
+            case .ready(let match): if provenance.labels, let match { await provenance.observer?(call, match) }
+            }
+        }
         if let spawnService,
            let delegateOutcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
             call: call,

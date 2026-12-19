@@ -339,6 +339,18 @@
           "items": {
             "$ref": "#/$defs/display"
           }
+        },
+        "agents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/agent"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/model"
+          }
         }
       },
       "additionalProperties": false
@@ -407,6 +419,91 @@
           "type": "string"
         },
         "scripting": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "agent": {
+      "description": "An agent that runs on the device. Its names share one space with the tools'.",
+      "type": "object",
+      "required": [
+        "name",
+        "description"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "execute",
+            "elevated"
+          ]
+        },
+        "hostGraceSeconds": {
+          "type": "number",
+          "minimum": 0,
+          "description": "How long a task waits for a device whose connection dropped. Ten minutes when absent."
+        },
+        "timeoutSeconds": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "model": {
+      "description": "A model that runs on the device.",
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The device's own name for the model."
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "family": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`completion` when absent."
+        },
+        "responseFormats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "text",
+              "jsonObject",
+              "jsonSchema"
+            ]
+          }
+        },
+        "contextTokens": {
+          "type": "integer"
+        },
+        "maxOutputTokens": {
+          "type": "integer"
+        },
+        "useClasses": {
           "type": "array",
           "items": {
             "type": "string"

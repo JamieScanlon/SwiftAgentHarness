@@ -293,7 +293,6 @@ struct DeviceToolRunTests {
         await waitUntil { await rig.parks(nil, id).isEmpty }
         #expect(await rig.parks(nil, id).isEmpty)
         _ = await rig.connect(app)
-        await rig.work.release()
         await waitUntil { await rig.work.cancelled == 1 }
         #expect(await rig.work.cancelled == 1)
         await waitUntil { await rig.journal.stored.isEmpty }

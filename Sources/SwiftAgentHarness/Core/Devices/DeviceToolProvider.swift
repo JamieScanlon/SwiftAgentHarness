@@ -19,7 +19,7 @@ struct DeviceToolProvider: ToolProvider {
     static func parkAfter(toolCallTimeout: TimeInterval) -> TimeInterval { toolCallTimeout * 0.8 }
 
     func availableTools() async -> [ToolDefinition] {
-        await devices.hostedTools(principal: principal).map { tool in
+        let tools = await devices.hostedTools(principal: principal).map { tool in
             let schema = tool.offering.inputSchema.asJSONValue
             return ToolDefinition(
                 name: tool.registryName,
@@ -29,6 +29,11 @@ struct DeviceToolProvider: ToolProvider {
                 inputSchema: schema
             )
         }
+        return await tools + devices.hostedAgents(principal: principal).map(\.definition)
+    }
+
+    private func agent(named name: String) async -> DeviceHostedAgent? {
+        await devices.hostedAgents(principal: principal).first { $0.registryName == name }
     }
 
     private func tool(named name: String) async -> DeviceHostedTool? {
@@ -50,7 +55,7 @@ struct DeviceToolProvider: ToolProvider {
     }
 
     func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
-        guard let tool = await tool(named: definition.name) else { return [] }
+        guard let tool = await tool(named: definition.name) else { return await agent(named: definition.name)?.policyTags ?? [] }
         var tags = [ToolHost.device(tool.device.deviceId).policyTag, tool.offering.risk.policyTag]
         if tool.offering.risk > .read { tags.append(.init(rawValue: ToolRegistryEntry.PolicyTag.requiresApproval.rawValue)) }
         if tool.offering.risk == .elevated { tags.append(.init(rawValue: ToolRegistryEntry.PolicyTag.elevated.rawValue)) }
@@ -59,6 +64,7 @@ struct DeviceToolProvider: ToolProvider {
     }
 
     func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
+        if await agent(named: toolCall.name) != nil { throw Error.agentCalledAsTool(toolCall.name) }
         guard let tool = await tool(named: toolCall.name) else {
             let text = "No connected or enrolled device offers \(toolCall.name)."
             return ToolResult(success: false, content: text, toolCallId: toolCall.id, error: text)
@@ -71,6 +77,11 @@ struct DeviceToolProvider: ToolProvider {
             on: await host(for: tool),
             limits: .init(tool.offering)
         )
+    }
+
+    enum Error: Swift.Error, Equatable {
+        /// The Sub-Agent Pool runs agents; a call for one never comes here.
+        case agentCalledAsTool(String)
     }
 
     /// The device the tool names. Another one stands in only where both say their answers are interchangeable.
@@ -188,7 +199,7 @@ struct DeviceCallRunner: Sendable {
     static let unavailableKind = "host_unavailable"
     static let interruptedKind = "interrupted"
 
-    private func result(_ settlement: DeviceCalls.Settlement, from device: DeviceRecord, toolCallID: String?) async -> ToolResult {
+    func result(_ settlement: DeviceCalls.Settlement, from device: DeviceRecord, toolCallID: String?) async -> ToolResult {
         switch settlement {
         case .result(let answer):
             return Self.toolResult(answer, toolCallID: toolCallID)

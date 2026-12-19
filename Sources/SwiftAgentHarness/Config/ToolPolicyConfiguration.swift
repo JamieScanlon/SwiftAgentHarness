@@ -803,7 +803,7 @@ public struct SubAgentHostingPolicyConfiguration: Sendable {
     private let policiesByDelegateToolName: [String: SubAgentHostingPolicy]
     private let policiesByHostPersonaID: [String: SubAgentHostingPolicy]
     private let defaultLimits: SubAgentLimits
-    private let limitsByDelegateToolName: [String: SubAgentLimits]
+    let limitsByDelegateToolName: [String: SubAgentLimits]
 
     public static let empty = SubAgentHostingPolicyConfiguration(
         defaultPolicy: SubAgentHostingPolicy(),

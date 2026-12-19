@@ -320,6 +320,9 @@ struct ToolRegistryEntry: Sendable {
         )
     }
 
+    /// The entry stands for an agent on one of the owner's devices, not for a tool there.
+    var isDeviceAgent: Bool { SubAgentTransportKind(rawOrAlias: executionEnvironment.adapterID) == .device }
+
     func withExecutionEnvironment(
         _ executionEnvironment: ExecutionEnvironmentDescriptor
     ) -> ToolRegistryEntry {

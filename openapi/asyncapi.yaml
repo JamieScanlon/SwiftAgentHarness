@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.4.0
+  version: 1.5.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
@@ -25,6 +25,9 @@ info:
     **1.4.0:** Approvals on devices. The `approvals` device frame lists the open approvals a device should show. The
     device in use gets a new one first, and the others that may decide it get it shortly after. Tool approval events add
     `approvalID`, `approvalPlacement` (where the call runs and its risk) and `approvalDecidedBy`. All additive.
+    **1.5.0:** More that devices can host. The capability manifest adds `displays`, `agents` and `models`, and
+    `devices/registry` names them. `invoke` adds the kinds `agent` and `model`. A display is used over a channel on the
+    same connection (`channel_…` frames from the Gateway, `device_channel_…` frames from the device). All additive.
     Outbound server frames are harness-shaped only:
     topic envelopes (`kind: snapshot|event|lagging`), control responses
     (`kind: error`, `kind: dedupe_result`) and device frames.

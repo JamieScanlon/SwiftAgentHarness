@@ -12,17 +12,23 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
     public var runsCommands: Bool
     /// The device's screens, as targets for computer use. ``DeviceHost`` fills this in from the displays it serves.
     public var displays: [DisplayTargetManifest]
+    public var agents: [DeviceAgentOffering]
+    public var models: [DeviceModelOffering]
 
     public init(
         tools: [DeviceToolOffering] = [],
         workspaces: [DeviceWorkspaceOffering] = [],
         runsCommands: Bool = false,
-        displays: [DisplayTargetManifest] = []
+        displays: [DisplayTargetManifest] = [],
+        agents: [DeviceAgentOffering] = [],
+        models: [DeviceModelOffering] = []
     ) {
         self.tools = tools
         self.workspaces = workspaces
         self.runsCommands = runsCommands
         self.displays = displays
+        self.agents = agents
+        self.models = models
     }
 
     public init(from decoder: any Decoder) throws {
@@ -31,6 +37,8 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
         workspaces = try c.decodeIfPresent([DeviceWorkspaceOffering].self, forKey: .workspaces) ?? []
         runsCommands = try c.decodeIfPresent(Bool.self, forKey: .runsCommands) ?? false
         displays = try c.decodeIfPresent([DisplayTargetManifest].self, forKey: .displays) ?? []
+        agents = try c.decodeIfPresent([DeviceAgentOffering].self, forKey: .agents) ?? []
+        models = try c.decodeIfPresent([DeviceModelOffering].self, forKey: .models) ?? []
     }
 
     static let maxTools = 256
@@ -49,6 +57,14 @@ public struct DeviceCapabilities: Codable, Sendable, Equatable {
             guard case .object = tool.inputSchema else { return "The input schema of \(tool.name) isn't an object" }
             if let grace = tool.hostGraceSeconds, !(grace >= 0) { return "The host grace of \(tool.name) isn't a duration" }
         }
+        for agent in agents {
+            if agent.name.isEmpty { return "An agent has no name" }
+            // Both become tools of the conversation.
+            if !seen.insert(agent.name).inserted { return "Two tools or agents are named \(agent.name)" }
+            if let grace = agent.hostGraceSeconds, !(grace >= 0) { return "The host grace of \(agent.name) isn't a duration" }
+        }
+        if models.contains(where: { $0.id.isEmpty }) { return "A model has no id" }
+        if Set(models.map(\.id)).count != models.count { return "Two models have the same id" }
         for workspace in workspaces where !workspace.root.hasPrefix("/") {
             return "The workspace root \(workspace.root) isn't an absolute path"
         }

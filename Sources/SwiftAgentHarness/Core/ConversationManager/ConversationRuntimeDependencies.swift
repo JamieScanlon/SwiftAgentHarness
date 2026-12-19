@@ -114,10 +114,12 @@ struct ConversationRuntimeDependencies {
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
+        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         let devices = DeviceService(store: persistenceDomain, logger: logger)
         self.devices = devices
         let deviceCalls = DeviceCalls(logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
         self.deviceCalls = deviceCalls
+        (self.llmFactory as? StandardModelLLMFactory)?.deviceModels.install(DeviceModels(devices: devices, calls: deviceCalls))
         let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
         self.deviceWorkspaces = deviceWorkspaces
         persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
@@ -131,7 +133,6 @@ struct ConversationRuntimeDependencies {
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime
         self.modeRegistry = modeRegistry
-        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         self.modelCompletionSettlementSink = modelCompletionSettlementSink
         self.callScheduler = callScheduler
         self.invocationCoordinator = invocationCoordinator

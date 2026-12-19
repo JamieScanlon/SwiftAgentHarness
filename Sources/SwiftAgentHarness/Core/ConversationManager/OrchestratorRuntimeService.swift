@@ -1479,6 +1479,8 @@ public actor OrchestratorRuntimeService {
         guard let rankedRegistryEntriesProvider = deps.rankedRegistryEntriesProvider else { return [] }
         let substitutionPolicy = deps.llmFactory.substitutionPolicy()
         guard case .enabled(let maxFallbackCandidates) = substitutionPolicy else { return [] }
+        // Someone who picked a model on their own device didn't agree to another machine seeing the conversation.
+        guard DeviceModelAddress(selectedModel.serverURL) == nil else { return [] }
 
         let routingQuery = activeConversation?.routingPrefs?.queryJSON?.trimmingCharacters(in: .whitespacesAndNewlines)
         let preferredUseClass = (routingQuery?.isEmpty == false) ? routingQuery : primaryEntry?.useClasses.first

@@ -79,6 +79,8 @@ enum SubAgentTransportKind: String, Codable, Sendable, CaseIterable {
     case inProcess = "in-process"
     case acpStdio = "acp-stdio"
     case customEndpoint = "custom-endpoint"
+    /// An agent on one of the owner's devices.
+    case device
     case unknown
 
     init(rawOrAlias value: String?) {
@@ -95,6 +97,8 @@ enum SubAgentTransportKind: String, Codable, Sendable, CaseIterable {
             self = .acpStdio
         case "custom-endpoint", "custom_endpoint", "endpoint":
             self = .customEndpoint
+        case "device":
+            self = .device
         default:
             self = .unknown
         }
@@ -862,12 +866,13 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         if entry.definition.type == .a2aAgent { return true }
         if entry.transportKind == .acp { return true }
         if entry.definition.type == .acpAgent { return true }
+        if entry.isDeviceAgent { return true }
         return entry.name.lowercased().hasPrefix("delegate_")
     }
 
     func permissionPolicy(for entry: ToolRegistryEntry) -> SubAgentPermissionPolicy {
         switch resolvedTransportKind(for: entry) {
-        case .a2a, .acpStdio, .customEndpoint:
+        case .a2a, .acpStdio, .customEndpoint, .device:
             return .askUser
         case .inProcess:
             return .askParent
@@ -878,7 +883,7 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
 
     func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel {
         switch resolvedTransportKind(for: entry) {
-        case .a2a:
+        case .a2a, .device:
             return .knownParty
         case .acpStdio, .customEndpoint:
             return .unknownParty
@@ -935,6 +940,8 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         default: requestedKind
         }
         guard let adapter = adapter(for: effectiveKind) ?? adapter(for: registryEntry) else {
+            // Work meant for a device never runs here instead.
+            if effectiveKind == .device { throw SubAgentPoolError.transportUnavailable(kind: .device) }
             return SubAgentTransportInvocationResult(outcome: .delegatedToHostInProcess)
         }
         return try await adapter.invoke(
@@ -1017,13 +1024,22 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
                     defaultTrustLevel: trustLevel(for: entry),
                     permissionPolicy: permissionPolicy(for: entry),
                     hostingPolicy: hostingPolicy,
-                    limits: hostingPolicyConfiguration.limits(forDelegateToolName: entry.name),
+                    limits: limits(forDelegateToolName: entry.name, transportKind: transportKind),
                     availableToolInfo: entry.availableToolInfo
                 )
             }
             .sorted { $0.delegateToolName < $1.delegateToolName }
         guard let routingContext else { return rows }
         return rows.filter { isRegistryEntryAllowedForRoutingContext($0, routingContext: routingContext) }
+    }
+
+    /// An agent on a device is silent until it reports. Its connection, host grace and timeout bound it instead, unless
+    /// the host set a limit for it by name.
+    private func limits(forDelegateToolName name: String, transportKind: SubAgentTransportKind) -> SubAgentLimits {
+        if transportKind == .device, hostingPolicyConfiguration.limitsByDelegateToolName[name] == nil {
+            return SubAgentLimits(idleTimeoutSeconds: nil)
+        }
+        return hostingPolicyConfiguration.limits(forDelegateToolName: name)
     }
 
     func normalizeLaunchRequest(_ request: SubAgentSpawnRequest) -> SubAgentLaunchRequest {
@@ -1121,12 +1137,12 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
             return transportKind
         }()
         let effectivePermission: SubAgentPermissionPolicy = switch effectiveTransport {
-        case .a2a, .acpStdio, .customEndpoint: .askUser
+        case .a2a, .acpStdio, .customEndpoint, .device: .askUser
         case .inProcess: .askParent
         case .unknown: .askUser
         }
         let effectiveTrust: TrustLevel = switch effectiveTransport {
-        case .a2a: .knownParty
+        case .a2a, .device: .knownParty
         case .acpStdio, .customEndpoint: .unknownParty
         case .inProcess: .system
         case .unknown: .unknownParty

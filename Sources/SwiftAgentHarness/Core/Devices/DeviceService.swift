@@ -429,31 +429,50 @@ public actor DeviceService {
 
     /// The tools of an owner's devices, whether or not the devices are connected, in a stable order.
     func hostedTools(principal: String) async -> [DeviceHostedTool] {
-        do { try await load() } catch { return [] }
-        return capabilitiesByID.values.sorted { $0.toolNamespace < $1.toolNamespace }.flatMap { record -> [DeviceHostedTool] in
-            guard let device = devicesByID[record.deviceId], device.principal == principal, !device.isRevoked, device.grants.mayHost
-            else { return [] }
-            return record.capabilities.tools.sorted { $0.name < $1.name }.map {
+        await offered(by: principal) { device, record in
+            record.capabilities.tools.sorted { $0.name < $1.name }.map {
                 DeviceHostedTool(
-                    registryName: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.name),
-                    device: device,
-                    offering: $0
+                    registryName: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.name), device: device, offering: $0
                 )
             }
         }
     }
 
-    /// The displays of an owner's devices, whether or not the devices are connected, in a stable order.
+    func hostedAgents(principal: String) async -> [DeviceHostedAgent] {
+        await offered(by: principal) { device, record in
+            record.capabilities.agents.sorted { $0.name < $1.name }.map {
+                DeviceHostedAgent(
+                    registryName: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.name), device: device, offering: $0
+                )
+            }
+        }
+    }
+
     func hostedDisplays(principal: String) async -> [DeviceHostedDisplay] {
-        do { try await load() } catch { return [] }
-        return capabilitiesByID.values.sorted { $0.toolNamespace < $1.toolNamespace }.flatMap { record -> [DeviceHostedDisplay] in
-            guard let device = devicesByID[record.deviceId], device.principal == principal, !device.isRevoked, device.grants.mayHost
-            else { return [] }
-            return record.capabilities.displays.sorted { $0.id < $1.id }.map {
+        await offered(by: principal) { device, record in
+            record.capabilities.displays.sorted { $0.id < $1.id }.map {
                 DeviceHostedDisplay(
                     targetID: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.id), device: device, offering: $0
                 )
             }
+        }
+    }
+
+    func hostedModels(principal: String) async -> [DeviceHostedModel] {
+        await offered(by: principal) { device, record in
+            record.capabilities.models.sorted { $0.id < $1.id }.map {
+                DeviceHostedModel(slug: "\(record.toolNamespace)/\($0.id)", device: device, offering: $0)
+            }
+        }
+    }
+
+    /// What the owner's devices offer, connected or not, leaving out those that may not host.
+    private func offered<Item>(by principal: String, _ items: (DeviceRecord, DeviceCapabilitiesRecord) -> [Item]) async -> [Item] {
+        do { try await load() } catch { return [] }
+        return capabilitiesByID.values.sorted { $0.toolNamespace < $1.toolNamespace }.flatMap { record -> [Item] in
+            guard let device = devicesByID[record.deviceId], device.principal == principal, !device.isRevoked, device.grants.mayHost
+            else { return [] }
+            return items(device, record)
         }
     }
 

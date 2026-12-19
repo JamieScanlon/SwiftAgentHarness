@@ -306,7 +306,8 @@ public enum ProviderRegistry {
     }
 
     public static func textInferenceProvider(forBinding binding: ProviderBinding) -> (any TextInferenceProviding)? {
-        withRegistryAccess {
+        if binding.isOnDevice { return DeviceModelProvider() }
+        return withRegistryAccess {
             ensureBootstrappedUnlocked()
             lock.lock()
             if let provider = textInferenceProviderUnlocked(forBinding: binding) {

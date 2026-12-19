@@ -68,7 +68,12 @@ struct DeviceWireSchemaTests {
         )],
         workspaces: [DeviceWorkspaceOffering(root: "/w", name: "W")],
         runsCommands: true,
-        displays: [FakeDisplayTarget.hostManifest]
+        displays: [FakeDisplayTarget.hostManifest],
+        agents: [.init(name: "coder", description: "Writes code", hostGraceSeconds: 60, timeoutSeconds: 600)],
+        models: [.init(
+            id: "m", displayName: "M", family: "f", capabilities: [.completion, .tools], responseFormats: [.text, .jsonSchema],
+            contextTokens: 1, maxOutputTokens: 1, useClasses: ["fast"]
+        )]
     )
 
     @Test("Frames from a device, which also survive a round trip")

@@ -925,6 +925,16 @@ public actor HarnessRuntimeSession {
         ))
     }
 
+    /// Adds the models on the owner's enrolled devices to a model manager. They come and go with the devices'
+    /// connections, and a request for one whose device is away fails instead of going to another model.
+    /// - Parameter accountID: The owner's account, where the Gateway has accounts.
+    public nonisolated func offerDeviceModels(in modelManager: ModelManager, accountID: UUID? = nil) async {
+        let models = DeviceModels(devices: runtimeDependencies.devices, calls: runtimeDependencies.deviceCalls)
+        let principal = InputSubmitter.ownerPrincipal(accountID: accountID)
+        await modelManager.installDeviceEntries { await models.entries(principal: principal, localHosts: $0) }
+        runtimeDependencies.deviceConnections.onReachable.install { [weak modelManager] in await modelManager?.deviceModelsChanged() }
+    }
+
     /// Per-conversation computer-use controls for an in-process surface: answer requests, stop, take over.
     public nonisolated var computerUseControl: ComputerUseControlService {
         ComputerUseControlService(installation: runtimeDependencies.computerUse)

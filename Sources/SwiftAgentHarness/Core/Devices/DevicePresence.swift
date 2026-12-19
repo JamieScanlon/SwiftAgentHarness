@@ -47,6 +47,8 @@ public struct DevicesRegistryPayload: Codable, Sendable, Equatable {
         /// Labels of the displays computer use can work on.
         public var displays: [String]
         public var runsCommands: Bool
+        public var agents: [String]
+        public var models: [String]
 
         init?(_ capabilities: DeviceCapabilities?) {
             guard let capabilities, capabilities != DeviceCapabilities() else { return nil }
@@ -54,6 +56,8 @@ public struct DevicesRegistryPayload: Codable, Sendable, Equatable {
             workspaces = capabilities.workspaces.map(\.root)
             displays = capabilities.displays.map(\.label)
             runsCommands = capabilities.runsCommands
+            agents = capabilities.agents.map(\.name)
+            models = capabilities.models.map(\.id)
         }
     }
 

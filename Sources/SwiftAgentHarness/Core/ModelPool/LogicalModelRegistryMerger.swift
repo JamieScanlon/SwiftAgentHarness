@@ -20,6 +20,11 @@ enum LogicalModelRegistryMerger {
         var passthrough: [UUID: ModelRegistryEntry] = [:]
 
         for entry in entries {
+            // Falling over to a vendor's copy would send what was meant for the owner's own machine elsewhere.
+            if entry.providers.contains(where: \.isOnDevice) {
+                passthrough[entry.id] = entry
+                continue
+            }
             if let key = entry.canonicalModelKey {
                 resolvedKeys[entry.id] = key
                 continue

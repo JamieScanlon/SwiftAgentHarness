@@ -52,6 +52,9 @@ public actor DeviceConnections {
     /// Told of each new connection once it is up.
     nonisolated let onJoin = LateBound<@Sendable (DeviceSessionIdentity) async -> Void>()
 
+    /// Told when what can be reached may have changed.
+    nonisolated let onReachable = LateBound<@Sendable () async -> Void>()
+
     init(devices: DeviceService, calls: DeviceCalls = DeviceCalls(), logger: Logger? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.devices = devices
         self.calls = calls
@@ -158,6 +161,7 @@ public actor DeviceConnections {
         connections[id]?.displays = Set(capabilities.displays.map(\.id))
         await calls.hostJoined(connection.identity.deviceId, connection: id, transport: connection.transport)
         if connections[id] == nil { await calls.hostLeft(connection.identity.deviceId, connection: id) }
+        await onReachable.value?()
     }
 
     func disconnect(_ id: ConnectionID) async {
@@ -295,6 +299,7 @@ public actor DeviceConnections {
             await publish(payload, to: TopicKey(topic: .registry, principal: principal))
         }
         await refreshAttention(principal: principal)
+        await onReachable.value?()
     }
 
     private func refreshAttention(principal: String) async {

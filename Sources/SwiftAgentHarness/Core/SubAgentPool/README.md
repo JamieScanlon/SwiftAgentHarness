@@ -68,6 +68,10 @@ No surface shows a sub-agent's own conversation, so when an in-process child cal
 
 `runLocalAgentChild` cancels a child run that produces no event for the agent's `idleTimeoutSeconds` (default 300 s; the computer-use specialist's is `ComputerUseSpecialistProfile.idleTimeoutSeconds`, 180 s). It measures liveness, not progress. The child reports into `DelegateLiveness.current`: the runtime child-run port touches it on every streamed delta and orchestration state change, and starts timing only once the child's run exists. Waiting on a person isn't idle: a pending tool approval for the child's run, and for the specialist a question, handoff, ceiling question, consequential-action confirmation, or takeover, pause the clock, which restarts when the wait ends. When it fires, the child's run is cancelled with `idle-timeout` as its terminal detail and as its `run_cancelled` marker's reason, the delegate's lifecycle entry fails, and the tool result says the run went silent. The embedded REST child-run path reports no events, so it has no idle timeout.
 
+#### Agents on devices
+
+An agent that an enrolled device offers (`DeviceCapabilities.agents`) is a delegate with transport kind `device`. The task goes to the device as one `invoke`, and the agent's report comes back as its result. It sends no progress events, so it has no idle timeout unless `limitsByDelegateToolName` sets one; the offering's `hostGraceSeconds` (10 minutes by default) and `timeoutSeconds` bound it instead. Without the adapter the call fails with `transportUnavailable`: such work never runs in-process instead. A model's call to one passes the dispatch preflight, so the user is asked first.
+
 #### Remote delegates
 
 ACP, A2A, and custom-endpoint invocations are followed by `followRemoteDelegate`, which races the transport's event stream against the delegate's `limits.idleTimeoutSeconds` (`SubAgentHostingPolicyConfiguration.limits(forDelegateToolName:)`, default 300 s, carried on `SubAgentRegistryEntry.limits`). Every event applied through `applySubAgentDelegateEvent` touches the invocation's `DelegateLiveness`, including ones emitted outside the stream such as ACP permission requests, and the clock pauses while the lifecycle entry is `awaiting-approval`. When it fires, the transport is cancelled with reason `idle-timeout`, the lifecycle entry fails with `idle-timeout: no events for Ns`, a background invocation announces that failure to its parent, and a synchronous one returns a tool result saying the delegate went silent. The transport may never answer the cancel, so the failure doesn't wait on it.
@@ -90,7 +94,7 @@ All remote delegate invocations share lifecycle IDs, topics, cancel, and complet
 2. **Model tool turn** — `AgentLoopToolDispatch` → `SubAgentDelegateInvocationService` → pool
 3. **Slash commands** — `SlashCommandDispatchService.executeSlashToolInvocation` → pool when target is a delegate tool
 
-Model-turn invocations set the internal `permissionAlreadyGranted` field on `SubAgentLaunchRequest` when the gateway has already approved the tool (not via client metadata).
+Model-turn invocations always set the internal `permissionAlreadyGranted` field on `SubAgentLaunchRequest` (it can't be set via client metadata). Only agents on devices are actually asked about first; see "Delegate tool calls skip the dispatch preflight" in `SPEC_DEPARTURES.md`.
 
 ## Configuration → tool surface
 

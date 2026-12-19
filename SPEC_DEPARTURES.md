@@ -427,9 +427,11 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
 
 ### Gaps
 
-- **Delegate tool calls skip the dispatch preflight.** Sub-agent spawn and delegate calls are routed to the
-  sub-agent pool rather than through `AgentLoopPortAdapters.preflightOutcome`, so they get the pool's own approval
-  handling but no provenance note. They are not reviewer-eligible today either way.
+- **Delegate tool calls skip the dispatch preflight, except for agents on devices.** Sub-agent spawn and delegate
+  calls are routed to the sub-agent pool rather than through `AgentLoopPortAdapters.preflightOutcome`. For A2A and ACP
+  delegates that a model calls, nothing asks the user first: the pool launches them as already permitted, although
+  their `permissionPolicy` is `ask-user`. They also get no provenance note and aren't reviewer-eligible. Agents on the
+  owner's devices do pass the preflight, so they are asked about like any other call.
 - **Some human-only names are placeholders.** `ApprovalHumanOnlyClasses.builtInToolNames` includes permission-settings
   and card tool names that no bundled tool uses. A tool that does that work under another name must carry the
   `human-only` registry tag. `fill_credential` isn't in the class, because it also fills logins; its card fills always
@@ -727,6 +729,17 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
     channel on the same connection and speaks the display-host protocol over it, as with any other display host. Display
     actions therefore aren't in the device's call journal. A lease survives a short drop; a batch that was running when
     the connection dropped fails, without saying how far it got, and isn't sent again.
+23. **Agents on devices don't report progress.** The device answers once, with the final report, so an agent on a device
+    has no idle timeout. The host grace (ten minutes) and the offering's own timeout bound it. The call isn't a park: a
+    Gateway restart ends it as `interrupted`.
+24. **Models on devices don't stream.** The whole answer arrives at once. A model is offered only while its device is
+    connected, unlike a tool, because the spec has models follow presence.
+25. **A conversation on a device's model is never moved to another model.** When the device is away the call fails, rather
+    than falling back to a vendor's model, which would send a private conversation somewhere its owner didn't choose.
+    For the same reason a device's copy of a model isn't merged with a vendor's copy.
+26. **Which hosts are local.** `ModelManager(localHosts:)` says whether the Gateway's own models, and which devices' models,
+    satisfy `local-only`. By default all do. A model on a host that isn't local has no locality, so a role that asks for
+    one refuses it.
 
 ### Gaps
 
