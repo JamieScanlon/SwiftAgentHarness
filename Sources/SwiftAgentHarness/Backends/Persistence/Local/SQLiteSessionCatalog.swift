@@ -2273,6 +2273,19 @@ final class SQLiteSessionCatalog {
         return try rows.map { try JSONDecoder().decode(Record.self, from: $0) }
     }
 
+    func deleteStateMeta(key: String) throws {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "DELETE FROM state_meta WHERE key = ?;", -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        sqlite3_bind_text(stmt, 1, key, -1, SQLite3Transient.destructor)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
     func fetchStateMeta(key: String) throws -> String? {
         guard let db else { return nil }
         let sql = "SELECT value FROM state_meta WHERE key = ? LIMIT 1;"

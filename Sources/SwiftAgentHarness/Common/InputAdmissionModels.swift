@@ -542,13 +542,17 @@ public struct TranscriptEntryMetadata: Codable, Sendable, Equatable {
     public var outcome: TranscriptToolResultOutcome?
     /// On a synthetic tool result: what made the harness write it, such as `steer`, `wake_refused` or `run_cancelled`.
     public var reason: String?
+    /// On a tool result: what it did, for people and audit. Never sent to a model or a program.
+    public var details: ToolResultDetails?
 
     public init(
         admission: InputAdmissionKind? = nil,
         inputId: UUID? = nil,
         outcome: TranscriptToolResultOutcome? = nil,
-        reason: String? = nil
+        reason: String? = nil,
+        details: ToolResultDetails? = nil
     ) {
+        self.details = details
         self.admission = admission
         self.inputId = inputId
         self.outcome = outcome

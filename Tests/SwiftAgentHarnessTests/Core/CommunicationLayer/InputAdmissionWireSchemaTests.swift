@@ -142,9 +142,17 @@ extension InputAdmissionWireSchemaTests {
 
         let parks = try #require(properties["parks"] as? [String: Any])
         let item = try #require(parks["items"] as? [String: Any])
-        let parkObject = try Self.encodedObject(
-            ParkSummary(kind: .pause, toolCallIds: [], signals: ["resume"], until: Date(timeIntervalSince1970: 1), deadline: Date(timeIntervalSince1970: 2))
-        )
+        let records = ["call-1.c1", "call-1.c2"].map { nestedCallID in
+            ParkRecord(
+                runId: UUID(), toolCallIds: ["call-1"], nestedCallID: nestedCallID, kind: .tool,
+                wake: ParkWakeSources(signals: ["job:\(nestedCallID)"], until: Date(timeIntervalSince1970: 1)),
+                deadline: Date(timeIntervalSince1970: 2), onInput: .wait, parkedAt: Date(timeIntervalSince1970: 0), approval: nil,
+                toolName: "wait_for"
+            )
+        }
+        let summaries = ParkSummary.summaries(of: records)
+        #expect(summaries.count == 1, "a program's waits read as one park")
+        let parkObject = try Self.encodedObject(try #require(summaries.first))
         #expect(Set(parkObject.keys) == Set(try #require(item["properties"] as? [String: Any]).keys))
         #expect(Set(try #require(item["required"] as? [String])).isSubset(of: Set(parkObject.keys)))
         #expect(parkObject["until"] as? Int == 1_000)
@@ -157,6 +165,10 @@ extension InputAdmissionWireSchemaTests {
             let kinds = try #require((fields["kind"] as? [String: Any])?["enum"] as? [String])
             #expect(Set(kinds) == Set(ParkSummary.Kind.allCases.map(\.rawValue)))
             #expect((fields["deadline"] as? [String: Any])?["type"] as? String == "integer")
+            let nestedItem = try #require((fields["nested"] as? [String: Any])?["items"] as? [String: Any])
+            let nestedObject = try #require((parkObject["nested"] as? [[String: Any]])?.first)
+            #expect(Set(nestedObject.keys) == Set(try #require(nestedItem["properties"] as? [String: Any]).keys))
+            #expect(Set(try #require(nestedItem["required"] as? [String])).isSubset(of: Set(nestedObject.keys)))
         }
         let outcomes = try #require((event["properties"] as? [String: Any])?["outcome"] as? [String: Any])
         #expect(Set(try #require(outcomes["enum"] as? [String])) == ["skipped", "superseded", "cancelled", "interrupted"])

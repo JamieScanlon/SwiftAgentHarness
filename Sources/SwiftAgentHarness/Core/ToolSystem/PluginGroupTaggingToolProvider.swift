@@ -1,7 +1,9 @@
+import EasyJSON
 import Foundation
 import SwiftAgentKit
 
-/// Tags tools from host-injected providers with `group:*` policy tags for registry-backed matching.
+/// Tags tools from host-injected providers with `group:*` policy tags for registry-backed matching. Everything else
+/// the host's provider says about its tools passes through.
 struct PluginGroupTaggingToolProvider: ToolProvider {
     let inner: any ToolProvider
     let groupID: String
@@ -19,6 +21,34 @@ struct PluginGroupTaggingToolProvider: ToolProvider {
 
     func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {
         try await inner.executeTool(toolCall)
+    }
+
+    func executeToolOutcome(_ toolCall: ToolCall) async throws -> ToolExecutionOutcome {
+        try await inner.executeToolOutcome(toolCall)
+    }
+
+    func cancelPending(handleID: String, toolCallID: String) async -> Bool {
+        await inner.cancelPending(handleID: handleID, toolCallID: toolCallID)
+    }
+
+    func parallelSafety(for toolCall: ToolCall) async -> ToolParallelSafety {
+        await inner.parallelSafety(for: toolCall)
+    }
+
+    func registrationSource(for definition: ToolDefinition) async -> ToolRegistrationSource {
+        await inner.registrationSource(for: definition)
+    }
+
+    func effectClass(for definition: ToolDefinition) async -> ToolEffectClass {
+        await inner.effectClass(for: definition)
+    }
+
+    func executionParallelHint(for definition: ToolDefinition) async -> ToolExecutionParallelHint {
+        await inner.executionParallelHint(for: definition)
+    }
+
+    func rawSchema(for definition: ToolDefinition) async -> JSON? {
+        await inner.rawSchema(for: definition)
     }
 
     func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {

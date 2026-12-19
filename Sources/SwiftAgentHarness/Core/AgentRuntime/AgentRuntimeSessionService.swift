@@ -34,6 +34,12 @@ public actor AgentRuntimeSessionService {
     var resumedWakes: [String: ParkWaitOutcome] = [:]
     /// Failures a park's wake noted for a run that still holds its runtime; the loop ends the run with them.
     var runFailures: [UUID: String] = [:]
+    /// Decisions programs' nested calls wait for, by run and nested call.
+    var programApprovals: [String: ProgramApprovalWait] = [:]
+    /// Nested calls that can go on at once but whose program was already going back for another one.
+    var pendingProgramWakes: [String: PendingProgramWake] = [:]
+    /// Consecutive `code` calls whose executor didn't start, for each conversation's latest run that had one.
+    var executorStartFailures: [UUID: (runID: UUID, count: Int)] = [:]
     var agentLoopPartialContinuationsByRunID: [UUID: AsyncStream<ChatStreamingPartial>.Continuation] = [:]
     private(set) var testing_clearBindingCallCount = 0
 

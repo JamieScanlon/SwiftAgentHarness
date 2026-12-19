@@ -990,6 +990,10 @@ final class InMemoryHarnessSessionPersistence: HarnessSessionPersistence, @unche
         sync { stateMeta[key] = value }
     }
 
+    func removeStateMetaValue(key: String) throws {
+        sync { stateMeta[key] = nil }
+    }
+
     func devices() throws -> [DeviceRecord] {
         sync { Array(deviceRecords.values) }
     }

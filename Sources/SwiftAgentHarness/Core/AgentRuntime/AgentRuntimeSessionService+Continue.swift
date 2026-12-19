@@ -134,7 +134,7 @@ extension AgentRuntimeSessionService {
                         for: conversationID,
                         expectedPreviousTailHarnessMessageID: nil,
                         transcriptRunID: runID,
-                        transcriptMetadata: .interrupted
+                        transcriptMetadata: await self.interruptedMetadata(for: result, conversationID: conversationID)
                     )
                 }
                 for steer in steerMessages {

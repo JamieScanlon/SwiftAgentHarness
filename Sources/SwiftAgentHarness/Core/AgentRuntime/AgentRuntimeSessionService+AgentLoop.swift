@@ -174,6 +174,7 @@ extension AgentRuntimeSessionService {
             spawnService: subAgentSpawnServiceForRuntime(),
             loadDeferredTools: deferredToolLoader(conversationID: conversationID),
             claimAllowance: allowanceClaim(conversationID: conversationID, runID: runID),
+            programs: programParkHost(conversationID: conversationID, runID: runID),
             provenance: provenance
         )
     }
@@ -498,6 +499,7 @@ extension AgentRuntimeSessionService {
                         }
                     ),
                     claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
+                    programs: self.programParkHost(conversationID: conversationID, runID: runID),
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {
@@ -759,6 +761,9 @@ extension AgentRuntimeSessionService {
                     principal: InputSubmitter.ownerPrincipal(accountID: conversation.ownerAccountID),
                     includesAttention: conversation.parentConversationID == nil
                 )
+            },
+            prepareCodeMode: { [self] conversation, runID, isResuming in
+                await self.prepareCodeMode(conversation: conversation, runID: runID, isResuming: isResuming)
             },
             steering: InputAdmissionSteeringPort(runtime: self)
         )

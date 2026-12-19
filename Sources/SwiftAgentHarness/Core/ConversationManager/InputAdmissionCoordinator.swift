@@ -843,10 +843,16 @@ actor InputAdmissionCoordinator {
 
     /// Stores a park for the run in flight. Ignored when `park.runId` is no longer that run.
     func addPark(conversationID: UUID, park: ParkRecord) {
+        addParks(conversationID: conversationID, parks: [park])
+    }
+
+    /// Stores parks that begin together, in one write.
+    func addParks(conversationID: UUID, parks: [ParkRecord]) {
         var record = loadRecord(conversationID)
-        guard record.inFlight?.runId == park.runId else { return }
-        record.parks.removeAll { $0.runId == park.runId && !Set($0.toolCallIds).isDisjoint(with: park.toolCallIds) }
-        record.parks.append(park)
+        for park in parks where record.inFlight?.runId == park.runId {
+            record.parks.removeAll { $0.runId == park.runId && $0.waitID != nil && $0.waitID == park.waitID }
+            record.parks.append(park)
+        }
         saveRecord(record)
     }
 
@@ -982,7 +988,7 @@ actor InputAdmissionCoordinator {
     func setDeadline(_ deadline: Date, of park: ParkRecord, conversationID: UUID) {
         var record = loadRecord(conversationID)
         guard let index = record.parks.firstIndex(where: {
-            $0.runId == park.runId && $0.kind == park.kind && $0.toolCallIds == park.toolCallIds && $0.isParked(at: park.parkedAt)
+            $0.runId == park.runId && $0.kind == park.kind && $0.waitID == park.waitID && $0.isParked(at: park.parkedAt)
         }), record.parks[index].deadline != deadline else { return }
         record.parks[index].deadline = deadline
         saveRecord(record)
@@ -993,7 +999,7 @@ actor InputAdmissionCoordinator {
         var record = loadRecord(conversationID)
         guard record.inFlight?.runId == park.runId else { return }
         record.signals.removeAll { $0.runId == park.runId && $0.valueJSON == nil && park.wake.signals.contains($0.key) }
-        record.parks.removeAll { $0.runId == park.runId && $0.kind == park.kind && $0.toolCallIds == park.toolCallIds }
+        record.parks.removeAll { $0.runId == park.runId && $0.kind == park.kind && $0.waitID == park.waitID }
         record.parks.append(park)
         saveRecord(record)
     }
@@ -1005,7 +1011,7 @@ actor InputAdmissionCoordinator {
         var record = loadRecord(conversationID)
         let matches: (ParkRecord) -> Bool = { park in
             park.runId == runID
-                && (toolCallIDs.map { !Set(park.toolCallIds).isDisjoint(with: $0) } ?? true)
+                && (toolCallIDs.map { $0.contains(where: park.covers) } ?? true)
                 && (kind.map { park.kind == $0 } ?? true)
         }
         let removed = record.parks.filter(matches)

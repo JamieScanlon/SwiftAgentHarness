@@ -86,7 +86,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
     ) async -> AutomationApprovalContext?
     /// Lists a call denied because nobody could be asked, for the grants ledger.
     func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async
-    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool
+    /// `onQueued` is called when another card holds the slot, before the wait for it.
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference, onQueued: @escaping @Sendable () -> Void) async -> Bool
     func releaseAutomationApprovalSlot(_ reference: AutomationReference) async
     func toolApprovalResolution(
         conversationID: UUID,
@@ -170,6 +171,8 @@ protocol ContextProjectionTransformServicing: Sendable {
         gatingOverride: ContextCompactionGatingOptions?
     ) async -> [Message]
     func cachedProjectedMemorySelectionKeys(conversationID: UUID) async -> Set<String>
+    /// Notes why the next request's prefix differs, so the cache miss is explained.
+    func recordCacheBreakEvent(conversationID: UUID, reason: CacheBreakEventReason) async
     func commitSeries(
         conversationID: UUID, runID: UUID?, tools: ProviderToolSchemaBatchResult, pinsTools: Bool
     ) async -> ProviderToolSchemaBatchResult
@@ -436,7 +439,7 @@ extension ToolApprovalRuntimeServicing {
 
     func recordUnansweredAutomationCall(_ context: AutomationApprovalContext, conversationID: UUID, call: ToolCallRequest) async {}
 
-    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool { true }
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference, onQueued: @escaping @Sendable () -> Void) async -> Bool { true }
 
     func releaseAutomationApprovalSlot(_ reference: AutomationReference) async {}
 }

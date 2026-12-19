@@ -164,17 +164,28 @@ struct CodeToolProviderTests {
         #expect(ExternalContentEnvelope.unwrapped("plain") == nil)
     }
 
-    @Test("The outer park carries the nested call's checkpoint, and its wake unwraps back to it")
-    func parkRoundTrip() throws {
-        let nested = ToolPark(signals: ["approve"], checkpoint: .object(["step": .integer(2)]))
-        let outer = CodeToolProvider.outerPark(nested, nestedCallID: "outer.c4")
-        #expect(outer.signals == ["approve"])
-        let resume = try #require(CodeToolProvider.resume(from: ToolParkWake(reason: .signal, signal: nil, checkpoint: outer.checkpoint)))
+    @Test("A code call's wake names the nested call that woke it and what that call gets")
+    func wakeRoundTrip() throws {
+        let nested = ToolParkWake(
+            reason: .deadline, signal: ToolParkSignal(key: "k", value: .boolean(true)), checkpoint: .object(["step": .integer(2)]), nobodyToAsk: true
+        )
+        let wake = CodeToolProvider.wake("outer.c4", reason: .deadline, action: .wake(nested), outerCallID: "outer")
+        #expect(wake.toolCallID == "outer")
+        let resume = try #require(CodeToolProvider.resume(from: wake))
         #expect(resume.nestedCallID == "outer.c4")
-        guard case .object(let checkpoint)? = resume.wake.checkpoint, case .integer(2)? = checkpoint["step"] else {
-            Issue.record("expected the nested checkpoint back")
+        guard case .wake(let carried) = resume.action else {
+            Issue.record("expected a wake, got \(resume.action)")
             return
         }
+        #expect(carried.toolCallID == "outer.c4")
+        #expect(carried.signal?.key == "k")
+        #expect(carried.nobodyToAsk)
+        #expect(carried.checkpoint.map(JSONValue.init) == .object(["step": .int(2)]))
+
+        let decided = CodeToolProvider.resume(from: CodeToolProvider.wake("outer.c1", reason: .signal, action: .decided, outerCallID: "outer"))
+        guard case .decided? = decided?.action else { Issue.record("expected a decision"); return }
+        let failed = CodeToolProvider.resume(from: CodeToolProvider.wake("outer.c1", reason: .superseded, action: .fail("no"), outerCallID: "outer"))
+        guard case .fail("no")? = failed?.action else { Issue.record("expected a failure"); return }
         #expect(CodeToolProvider.resume(from: ToolParkWake(reason: .signal, signal: nil, checkpoint: .object([:]))) == nil)
     }
 
@@ -250,8 +261,8 @@ struct CodeToolProviderTests {
 
         let approval = await Self.nestedCalls { call in .approvalRequired(toolName: call.name, toolCallID: "x") }
             .perform(Self.call("read_file"), nestedCallID: "outer.c2")
-        guard case .settled(.error(let denied), _) = approval else {
-            Issue.record("expected an error, got \(approval)")
+        guard case .denied(let denied) = approval else {
+            Issue.record("expected a denial, got \(approval)")
             return
         }
         #expect(denied.contains("approval"))
@@ -370,12 +381,17 @@ struct CodeToolProviderTests {
         """
         let parked = try await Self.run(program, installation: installation, dispatch: dispatch)
         let park = try #require(ToolPark(result: parked))
-        #expect(park.signals == ["go"])
+        let nested = try #require(park.nested)
+        #expect(nested.map(\.nestedCallID) == ["toolu_1.c2"])
+        #expect(nested.first?.park?.signals == ["go"])
 
         let resumed = try await Self.run(
             program,
             installation: installation,
-            wake: ToolParkWake(reason: .signal, signal: nil, checkpoint: park.checkpoint),
+            wake: CodeToolProvider.wake(
+                "toolu_1.c2", reason: .signal,
+                action: .wake(ToolParkWake(reason: .signal, signal: nil, checkpoint: nested.first?.park?.checkpoint)), outerCallID: "toolu_1"
+            ),
             dispatch: dispatch
         )
         #expect(resumed.success)
@@ -391,11 +407,7 @@ struct CodeToolProviderTests {
     @Test("A resume whose journal is gone fails instead of running the program again")
     func lostJournal() async throws {
         let calls = Counter()
-        let wake = ToolParkWake(
-            reason: .signal,
-            signal: nil,
-            checkpoint: CodeToolProvider.outerPark(ToolPark(signals: ["go"]), nestedCallID: "toolu_1.c1").checkpoint
-        )
+        let wake = CodeToolProvider.wake("toolu_1.c1", reason: .signal, action: .decided, outerCallID: "toolu_1")
         let result = try await Self.run("return await tools.read_file({});", installation: Self.installation(), wake: wake) { _ in
             await calls.increment()
             return .completed(ToolResult(success: true, content: "x", toolCallId: "x"))
@@ -413,6 +425,100 @@ struct CodeToolProviderTests {
         ) { _ in .refused("unused") }
         #expect(!result.success)
         #expect(result.content.contains("couldn't start"))
+        #expect(result.content.hasPrefix("executor_unavailable"))
+    }
+
+    // MARK: - Receipts
+
+    @Test("Every settled program leaves a receipt with digests, not arguments")
+    func receipt() async throws {
+        let result = try await Self.run(
+            """
+            const page = await tools.read_file({ path: "secret.txt" });
+            try { await tools.count_issues({}); } catch (error) {}
+            await store("seen", 1);
+            return 1;
+            """,
+            installation: Self.installation()
+        ) { call in
+            call.name == "read_file"
+                ? .completed(ToolResult(success: true, content: "hello", toolCallId: "x"))
+                : .refused("Denied by policy.")
+        }
+        let receipt = try #require(ToolResultDetails(result: result)?.codeReceipt)
+        #expect(receipt.outcome == .completed)
+        #expect(receipt.attempts == 1)
+        #expect(receipt.engine == QuickJSWasmProgramEngineTests.engine?.fingerprint)
+        #expect(receipt.storeWrites == ["seen"])
+        #expect(receipt.nestedCalls.map(\.tool) == ["read_file", "count_issues"])
+        #expect(receipt.nestedCalls.map(\.outcome) == [.ok, .denied])
+        #expect(receipt.nestedCalls.map(\.untrusted) == [true, nil])
+        #expect(receipt.nestedCalls.first?.argsDigest == CodeModeJournal.hash("{\"path\":\"secret.txt\"}"))
+        let stored = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+        #expect(!stored.contains("secret.txt"))
+        #expect(!result.content.contains("argsDigest"), "the model never sees the receipt")
+    }
+
+    @Test("A receipt's outcome follows how the program ended", arguments: [
+        (CodeModeRun.Ending.threw(error: "boom", stack: nil), CodeReceipt.Outcome.failed),
+        (.failed(.limit(.deadline)), .timedOut),
+        (.failed(.limit(.memory)), .failed),
+        (.failed(.aborted), .cancelled),
+        (.failed(.divergence("changed")), .divergent),
+        (.failed(.executorUnavailable("missing")), .failed),
+    ])
+    func receiptOutcome(_ ending: CodeModeRun.Ending, _ outcome: CodeReceipt.Outcome) {
+        let run = CodeModeRun(ending: ending, output: [], nestedCalls: [], untrusted: false)
+        #expect(CodeReceipt(run: run, engine: "e").outcome == outcome)
+    }
+
+    @Test("A receipt lists 200 nested calls and counts the rest")
+    func receiptCap() {
+        let calls = (1...230).map { id in
+            var record = Self.record("read_file", .succeeded)
+            record.callID = id
+            return record
+        }
+        let run = CodeModeRun(ending: .returned(valueJSON: nil), output: [], nestedCalls: calls.reversed(), untrusted: false)
+        let receipt = CodeReceipt(run: run, engine: "e")
+        #expect(receipt.nestedCalls.map(\.vmCallId) == Array(1...200))
+        #expect(receipt.omittedNestedCalls == 30)
+    }
+
+    @Test("The receipt of a program that ended while parked comes from its journal")
+    func receiptFromJournal() {
+        var journal = CodeModeJournal(start: CodeModeJournal.Start(
+            outerCallID: "outer",
+            start: ProgramStart(source: "", seed: 1, startedAt: Date(), limits: ProgramLimits()),
+            engineFingerprint: "engine/1", declarationsHash: "d"
+        ))
+        journal.attempts = 2
+        journal.activeMilliseconds = 40
+        journal.deliveries = [CodeModeJournal.Delivery(
+            sequence: 1, callID: 1, tool: "a", argumentsHash: "h1", clock: Date(), issuedCount: 3,
+            outcome: .value(json: "1"), untrusted: true, durationMilliseconds: 7, status: .succeeded
+        )]
+        journal.unsettled = [
+            2: CodeModeJournal.Unsettled(callID: 2, tool: "b", argumentsHash: "h2", state: .running),
+            3: CodeModeJournal.Unsettled(callID: 3, tool: "c", argumentsHash: "h3", state: .awaitingApproval),
+        ]
+        journal.approvalIDs = [3: "approval-3"]
+        let receipt = CodeReceipt(journal: journal, outcome: .interrupted)
+        #expect(receipt.outcome == .interrupted)
+        #expect(receipt.attempts == 2)
+        #expect(receipt.activeMs == 40)
+        #expect(receipt.nestedCalls.map(\.outcome) == [.ok, .interrupted, .cancelled])
+        #expect(receipt.nestedCalls.last?.approvalId == "approval-3")
+    }
+
+    @Test("A hook that rewrites a result's content drops its details; trimming other metadata keeps them")
+    func detailsSurviveTrimmingNotRewrites() async {
+        let run = CodeModeRun(ending: .returned(valueJSON: "1"), output: [], nestedCalls: [], untrusted: false)
+        let result = CodeToolProvider.assemble(run, title: nil, toolCallId: "outer", engine: "e")
+        let same = await ToolResultChannels.applyingContentHook({ $0 }, to: result, toolName: "code")
+        #expect(ToolResultDetails(result: same)?.codeReceipt != nil)
+        let rewritten = await ToolResultChannels.applyingContentHook({ $0.replacingText("[redacted]") }, to: result, toolName: "code")
+        #expect(ToolResultDetails(result: rewritten) == nil)
     }
 
     @Test("Outside a turn there is no dispatcher, and code says so")

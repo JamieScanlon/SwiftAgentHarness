@@ -174,6 +174,8 @@ public struct InFlightRunRecord: Codable, Sendable, Equatable {
     public var pauseRequested: PauseRequest?
     /// Pauses and resumes accepted under a request id, kept while the run is in flight so a retry gets the same answer.
     public var controlRequests: [RunControlRequestRecord]?
+    /// The code-mode executor didn't start when the run did, so the run uses the direct tool catalog to its end.
+    public var usesDirectCatalog: Bool?
 
     public init(
         runId: UUID,

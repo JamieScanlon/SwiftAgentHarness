@@ -77,6 +77,17 @@ struct TurnLoop {
         var continuationsUsed = 0
         var hasTranscriptDeltaAcrossRun = false
         var isFirstModelCall = true
+        var codeModeNotice: String?
+        if let prepareCodeMode = ports.prepareCodeMode, let conv = await ports.conversation.conversation(id: conversationID) {
+            switch await prepareCodeMode(conv, runID, !configuration.resumedParkToolCallIDs.isEmpty) {
+            case .ready:
+                break
+            case .failed(let detail):
+                return ConversationRunTerminalReason(category: .failure, detail: detail)
+            case .direct(let notice):
+                codeModeNotice = notice
+            }
+        }
         let messageOutputPolicy = MessageOutputPolicyResolver.policy(
             originSurface: configuration.originSurface,
             legacyStreamedTextSurfaces: agentHarness.legacyStreamedTextSurfaces
@@ -209,6 +220,9 @@ struct TurnLoop {
             }
             if isFirstModelCall, let note = await ports.deviceNote?(conv) {
                 turnNotes.append("\(HarnessInjectedMessagePrefixes.devices)\n\(note)")
+            }
+            if isFirstModelCall, let codeModeNotice {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.harnessNotice)\n\(codeModeNotice)")
             }
             // The run's own notes ride with its turn carrier, so every later request in the run, and every later turn,
             // replays them where they first appeared. It is stored as rendered once the request goes out.
@@ -699,7 +713,7 @@ struct TurnLoop {
                         runID: runID
                     )
                     if let id = call.id { answeredCallIDs.insert(id) }
-                case .completed, .pendingHandle, .denied, .abandoned:
+                case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
                     guard let (message, metadata) = outcome.result else { continue }
                     try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
                     if let id = call.id { answeredCallIDs.insert(id) }
@@ -1201,7 +1215,7 @@ struct TurnLoop {
                     runtime: await resolveRuntimePolicy(for: conv),
                     hasApprovalRequiredTools: true
                 )
-            case .completed, .pendingHandle, .denied, .abandoned:
+            case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
                 guard let (message, metadata) = result.outcome.result else { continue }
                 try await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
                 await emitToolTerminalLifecycle(
@@ -1447,7 +1461,7 @@ struct TurnLoop {
             lifecycleEmitter: lifecycleEmitter
         )
         switch outcome {
-        case .completed, .pendingHandle, .denied, .abandoned:
+        case .completed, .completedWithDetails, .pendingHandle, .denied, .abandoned:
             guard let (message, metadata) = outcome.result else { break }
             try? await ports.conversation.append(message, conversationID: conversationID, runID: runID, metadata: metadata)
         case .parked:

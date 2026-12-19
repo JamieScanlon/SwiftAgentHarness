@@ -76,11 +76,12 @@ actor AutomationApprovalSingleFlight {
     private var granted: Set<UUID> = []
 
     /// Waits for the automation's slot. A cancelled waiter stops waiting and holds nothing.
-    func acquire(_ reference: AutomationReference) async -> Bool {
+    func acquire(_ reference: AutomationReference, onQueued: @Sendable () -> Void = {}) async -> Bool {
         if !held.contains(reference) {
             held.insert(reference)
             return true
         }
+        onQueued()
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

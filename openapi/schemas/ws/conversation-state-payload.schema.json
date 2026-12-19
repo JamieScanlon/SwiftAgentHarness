@@ -121,7 +121,23 @@
           "toolCallIds": { "type": "array", "items": { "type": "string" } },
           "signals": { "type": "array", "items": { "type": "string" } },
           "until": { "type": "integer", "description": "When a timer wakes it, if one does. Unix milliseconds." },
-          "deadline": { "type": "integer", "description": "When the wait ends if nothing wakes it. Unix milliseconds." }
+          "deadline": { "type": "integer", "description": "When the wait ends if nothing wakes it. Unix milliseconds." },
+          "nested": {
+            "type": "array",
+            "description": "For a program (`code`): its nested calls that wait, one entry each. `toolCallIds` then names the program's call, and the first of these to wake wakes it.",
+            "items": {
+              "type": "object",
+              "required": ["toolCallId", "tool", "kind", "signals", "deadline"],
+              "properties": {
+                "toolCallId": { "type": "string" },
+                "tool": { "type": "string" },
+                "kind": { "type": "string", "enum": ["tool", "approval"] },
+                "signals": { "type": "array", "items": { "type": "string" } },
+                "until": { "type": "integer" },
+                "deadline": { "type": "integer" }
+              }
+            }
+          }
         },
         "additionalProperties": true
       }

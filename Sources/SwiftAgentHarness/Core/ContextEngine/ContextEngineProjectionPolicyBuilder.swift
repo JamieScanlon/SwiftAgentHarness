@@ -81,6 +81,7 @@ enum ContextEngineProjectionPolicyBuilder {
                 }
             }
         }
+        let usesDirectCatalog = await deps.inputAdmission.inFlightRecord(conversationID: conversation.id)?.usesDirectCatalog == true
         let promptPolicy = ContextEngineSystemPromptAssemblyPolicyInput(
             resolvedModeProfile: resolvedProfile,
             strictAgentHarnessPrompts: deps.agentHarness.strictAgentHarnessPrompts,
@@ -93,7 +94,7 @@ enum ContextEngineProjectionPolicyBuilder {
             promptSeries: promptSeriesPolicy(
                 conversation: conversation,
                 binding: cacheBinding,
-                codeModeActive: CodeModeActivation.isActive(deps.agentHarness.codeMode, modelName: conversation.model.modelName, suitability: codeModeSuitability),
+                codeModeActive: !usesDirectCatalog && CodeModeActivation.isActive(deps.agentHarness.codeMode, modelName: conversation.model.modelName, suitability: codeModeSuitability),
                 configuration: deps.configurationSet.promptAssembly,
                 effort: EffortMarkers.label(for: ThinkingConfigResolver.resolve(
                     settingsDefault: deps.thinkingPolicyConfiguration.defaultThinkingConfig,

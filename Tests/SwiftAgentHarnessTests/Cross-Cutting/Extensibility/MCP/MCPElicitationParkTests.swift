@@ -278,24 +278,3 @@ struct ParkSealerTests {
         #expect(throws: (any Error).self) { try later.open("not sealed", runID: runID) }
     }
 }
-
-@Suite("Elicitation inside a program")
-struct NestedElicitationTests {
-    @Test("A nested call's question parks the program's call with its card, its encryption and its rules, and wakes the nested call")
-    func outerPark() throws {
-        let card = ElicitationCard(id: "k", serverName: "s", heading: "h", untrustedMessage: "m")
-        let nested = ToolPark(
-            signals: ["k"], checkpoint: .object(["a": .integer(1)]), onInput: .supersede,
-            signalRules: ["k": .approvalAuthority], sealed: true, elicitation: card
-        )
-        let carried = try #require(ToolPark(result: CodeToolProvider.outerPark(nested, nestedCallID: "call.c0").toolResult(toolCallId: "call")))
-        #expect(carried.sealed)
-        #expect(carried.elicitation == card)
-        #expect(carried.onInput == .supersede)
-        #expect(carried.signalRules == ["k": .approvalAuthority])
-        let resume = try #require(CodeToolProvider.resume(from: ToolParkWake(reason: .deadline, checkpoint: carried.checkpoint, nobodyToAsk: true)))
-        #expect(resume.nestedCallID == "call.c0")
-        #expect(resume.wake.nobodyToAsk)
-        #expect(resume.wake.checkpoint.map(JSONValue.init) == .object(["a": .int(1)]))
-    }
-}

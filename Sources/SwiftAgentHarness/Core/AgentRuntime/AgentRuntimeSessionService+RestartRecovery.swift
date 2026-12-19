@@ -320,12 +320,18 @@ extension AgentRuntimeSessionService {
             for (index, var result) in unpaired.enumerated() {
                 let wasLost = index < firstParked
                 if !wasLost { result.content = cancelled.text }
+                var metadata = wasLost ? TranscriptEntryMetadata.interrupted : .cancelled(reason: cancelled.reason)
+                if let callID = result.toolCallId {
+                    metadata.details = await settledProgramDetails(
+                        programCallID: callID, conversationID: conversationID, outcome: wasLost ? .interrupted : .cancelled
+                    )
+                }
                 _ = try? await saveMessageToCache(
                     result,
                     for: conversationID,
                     expectedPreviousTailHarnessMessageID: nil,
                     transcriptRunID: runID,
-                    transcriptMetadata: wasLost ? .interrupted : .cancelled(reason: cancelled.reason)
+                    transcriptMetadata: metadata
                 )
             }
         }
@@ -439,7 +445,7 @@ extension AgentRuntimeSessionService {
                     for: conversationID,
                     expectedPreviousTailHarnessMessageID: nil,
                     transcriptRunID: runID,
-                    transcriptMetadata: .interrupted
+                    transcriptMetadata: await interruptedMetadata(for: result, conversationID: conversationID)
                 )
             }
         }

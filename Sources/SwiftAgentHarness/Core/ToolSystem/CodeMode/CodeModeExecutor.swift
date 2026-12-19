@@ -5,7 +5,9 @@ import Foundation
 enum CodeModeNestedCallResult: Sendable {
     /// Resolve or reject the program's promise. `untrusted` marks network or third-party content.
     case settled(ProgramCallOutcome, untrusted: Bool)
-    /// The call is waiting on something outside the program; the outer call parks until it wakes.
+    /// The call was refused before it ran; the program's promise rejects with the reason.
+    case denied(String)
+    /// The call is waiting on something outside the program, which parks once nothing else in it can run.
     case suspended(ToolPark)
 }
 
@@ -21,8 +23,12 @@ struct CodeModeNestedCallRecord: Sendable, Equatable, Codable {
     enum Status: String, Sendable, Codable {
         case succeeded
         case failed
+        /// Refused by policy or by a person; it never ran.
+        case denied
         case suspended
         case cancelled
+        /// It was running when an earlier attempt stopped, so its effects are unknown.
+        case interrupted
     }
 
     var parentCallID: String
@@ -35,12 +41,17 @@ struct CodeModeNestedCallRecord: Sendable, Equatable, Codable {
     var durationMilliseconds: Int
     /// The result came from the journal, not a new dispatch.
     var replayed: Bool
+    var untrusted = false
+    /// The approval a person was asked for, if any.
+    var approvalID: String?
 }
 
 enum CodeModeFailure: Error, Sendable, Equatable {
     case limit(ProgramLimit)
     case aborted
     case engine(String)
+    /// The VM didn't start, so the program never ran.
+    case executorUnavailable(String)
     /// The program or the engine no longer matches its journal, so it can't be replayed safely.
     case divergence(String)
     case journal(String)
@@ -52,8 +63,8 @@ struct CodeModeRun: Sendable {
         case returned(valueJSON: String?)
         case threw(error: String, stack: String?)
         case failed(CodeModeFailure)
-        /// A nested call parked; the outer call parks with `park` and runs again when it wakes.
-        case suspended(nestedCallID: String, park: ToolPark)
+        /// Nothing in the program can run until one of these calls wakes; the outer call parks on all of them.
+        case suspended([NestedToolPark])
     }
 
     var ending: Ending
@@ -61,12 +72,24 @@ struct CodeModeRun: Sendable {
     var nestedCalls: [CodeModeNestedCallRecord]
     /// Some nested result was untrusted content, so the program's result is too.
     var untrusted: Bool
+    /// Time spent live across every attempt.
+    var activeMilliseconds = 0
+    var attempts = 1
 }
 
-/// Wakes a parked nested call when its outer call runs again.
+/// The nested call that woke its program, and what it gets when the program runs again.
 struct CodeModeResume: Sendable {
+    enum Action: Sendable {
+        /// Its tool runs again with this wake.
+        case wake(ToolParkWake)
+        /// Its approval ended, so the call goes through the gate again and finds the decision.
+        case decided
+        /// Its wait was given up; the program gets this error.
+        case fail(String)
+    }
+
     var nestedCallID: String
-    var wake: ToolParkWake
+    var action: Action
 }
 
 /// Runs a program against the Tool System: issues nested calls in issue order under the parallelism rule, journals
@@ -82,6 +105,7 @@ struct CodeModeExecutor: Sendable {
         services: any ProgramHostServices,
         calls: any CodeModeNestedCalling,
         resume: CodeModeResume? = nil,
+        stillWaiting: Set<String> = [],
         provenance: CodeModeProvenance = CodeModeProvenance(),
         onRecord: @escaping @Sendable (CodeModeNestedCallRecord) async -> Void = { _ in }
     ) async -> CodeModeRun {
@@ -94,7 +118,7 @@ struct CodeModeExecutor: Sendable {
                 return CodeModeRun(ending: .failed(.divergence(problem)), output: [], nestedCalls: [], untrusted: false)
             }
             journal = prior
-        } else if resume != nil {
+        } else if resume != nil || !stillWaiting.isEmpty {
             // Starting over would repeat the nested calls already made, side effects and all.
             return CodeModeRun(
                 ending: .failed(.journal("the parked program's journal is gone, so it can't resume")),
@@ -104,16 +128,20 @@ struct CodeModeExecutor: Sendable {
             )
         } else {
             journal = CodeModeJournal(start: fresh)
-            do {
-                try await journals.save(journal, conversationID: conversationID)
-            } catch {
-                return CodeModeRun(ending: .failed(.journal("\(error)")), output: [], nestedCalls: [], untrusted: false)
-            }
         }
+        journal.attempts += 1
         let remaining = journal.start.start.limits.timeoutMilliseconds - journal.activeMilliseconds
         guard remaining > 0 else {
             await journals.remove(conversationID: conversationID, outerCallID: fresh.outerCallID)
-            return CodeModeRun(ending: .failed(.limit(.deadline)), output: [], nestedCalls: [], untrusted: false)
+            return CodeModeRun(
+                ending: .failed(.limit(.deadline)), output: [], nestedCalls: [], untrusted: false,
+                activeMilliseconds: journal.activeMilliseconds, attempts: journal.attempts
+            )
+        }
+        do {
+            try await journals.save(journal, conversationID: conversationID)
+        } catch {
+            return CodeModeRun(ending: .failed(.journal("\(error)")), output: [], nestedCalls: [], untrusted: false)
         }
         var vmStart = journal.start.start
         vmStart.limits.timeoutMilliseconds = remaining
@@ -136,6 +164,10 @@ struct CodeModeExecutor: Sendable {
             var step: ProgramStep?
             do {
                 session = try await engine.open(vmStart, services: services)
+            } catch {
+                return .failed(Self.startFailure(error))
+            }
+            do {
                 step = try await session.run()
             } catch {
                 return .failed(Self.failure(error))
@@ -160,7 +192,7 @@ struct CodeModeExecutor: Sendable {
                     if let problem = state.replayMismatch(entry) {
                         return .failed(.divergence(problem))
                     }
-                    let record = state.settleReplayed(entry)
+                    let record = state.settleReplayed(entry, approvalID: journal.approvalIDs[entry.callID])
                     if entry.untrusted { provenance.markUntrusted() }
                     await onRecord(record)
                     do {
@@ -170,36 +202,86 @@ struct CodeModeExecutor: Sendable {
                     }
                     continue
                 }
-                for call in state.startable() {
+                let starting = state.startable()
+                var answered: [Int: (status: CodeModeNestedCallRecord.Status, error: String)] = [:]
+                var waiting: Set<Int> = []
+                for call in starting {
                     let nestedCallID = state.nestedCallID(call.id)
-                    let wake = resume?.nestedCallID == nestedCallID ? resume?.wake : nil
-                    group.addTask {
+                    let earlier = journal.unsettled[call.id]?.state
+                    if stillWaiting.contains(nestedCallID) {
+                        waiting.insert(call.id)
+                        continue
+                    }
+                    let resumed = resume?.nestedCallID == nestedCallID ? resume?.action : nil
+                    if case .fail(let text)? = resumed {
+                        answered[call.id] = (.cancelled, text)
+                    } else if earlier == .running || (earlier == .parked && resumed == nil) {
+                        answered[call.id] = (.interrupted, Self.interruptedText)
+                    } else {
+                        journal.unsettled[call.id] = CodeModeJournal.Unsettled(
+                            callID: call.id, tool: call.tool, argumentsHash: CodeModeJournal.hash(call.argumentsJSON), state: .running
+                        )
+                    }
+                }
+                if starting.count > answered.count + waiting.count {
+                    // Before any of them runs, so a replay knows which calls may already have taken effect.
+                    do {
+                        try await journals.save(journal, conversationID: conversationID)
+                    } catch {
+                        session.abort()
+                        return .failed(.journal("\(error)"))
+                    }
+                }
+                for call in starting {
+                    let nestedCallID = state.nestedCallID(call.id)
+                    if waiting.contains(call.id) {
+                        await onRecord(state.suspend(call.id, park: nil, duration: 0))
+                        continue
+                    }
+                    if let answer = answered[call.id] {
+                        group.addTask { .answered(call.id, answer.status, answer.error) }
+                        continue
+                    }
+                    var wake: ToolParkWake?
+                    if resume?.nestedCallID == nestedCallID, case .wake(let value)? = resume?.action { wake = value }
+                    group.addTask { [wake] in
                         let began = ContinuousClock.now
-                        let result: CodeModeNestedCallResult
-                        if let wake {
-                            result = await ToolParkWake.$current.withValue(wake) {
-                                await calls.perform(call, nestedCallID: nestedCallID)
-                            }
-                        } else {
-                            result = await calls.perform(call, nestedCallID: nestedCallID)
+                        // Always bound, so a call that didn't wake never sees the outer call's wake.
+                        let result = await ToolParkWake.$current.withValue(wake) {
+                            await calls.perform(call, nestedCallID: nestedCallID)
                         }
                         return .settled(call.id, result, Self.milliseconds(since: began))
                     }
                 }
                 if state.runningCount == 0 {
-                    if let (nestedCallID, park) = state.firstSuspended {
-                        return .suspended(nestedCallID: nestedCallID, park: park)
-                    }
+                    let parks = state.suspended
+                    if !parks.isEmpty { return .suspended(parks) }
                     return .threw(error: "The program is waiting on a promise that never settles.", stack: nil)
                 }
                 guard let event = await group.next() else { return .failed(.aborted) }
+                let id: Int
+                let outcome: ProgramCallOutcome
+                let untrusted: Bool
+                let status: CodeModeNestedCallRecord.Status
+                let duration: Int
                 switch event {
                 case .deadline:
                     session.abort()
                     return .failed(.limit(.deadline))
-                case .settled(let id, .suspended(let park), let duration):
-                    await onRecord(state.suspend(id, park: park, duration: duration))
-                case .settled(let id, .settled(let outcome, let untrusted), let duration):
+                case .settled(let parkedID, .suspended(let park), let parkedFor):
+                    journal.unsettled[parkedID]?.state = park.approval == nil && park.isQueued != true ? .parked : .awaitingApproval
+                    if let approvalID = park.approval?.approvalID { journal.approvalIDs[parkedID] = approvalID }
+                    await onRecord(state.suspend(parkedID, park: park, duration: parkedFor, approvalID: journal.approvalIDs[parkedID]))
+                    continue
+                case .answered(let answeredID, let given, let message):
+                    (id, outcome, untrusted, status, duration) = (answeredID, .error(message), false, given, 0)
+                case .settled(let settledID, .denied(let reason), let took):
+                    (id, outcome, untrusted, status, duration) = (settledID, .error(reason), false, .denied, took)
+                case .settled(let settledID, .settled(let result, let isUntrusted), let took):
+                    (id, outcome, untrusted, duration) = (settledID, result, isUntrusted, took)
+                    if case .error = result { status = .failed } else { status = .succeeded }
+                }
+                do {
                     let call = state.issued[id - 1]
                     state.clock = max(state.clock, now())
                     let entry = CodeModeJournal.Delivery(
@@ -211,9 +293,11 @@ struct CodeModeExecutor: Sendable {
                         issuedCount: state.issued.count,
                         outcome: outcome,
                         untrusted: untrusted,
-                        durationMilliseconds: duration
+                        durationMilliseconds: duration,
+                        status: status
                     )
                     journal.deliveries.append(entry)
+                    journal.unsettled[id] = nil
                     do {
                         try await journals.save(journal, conversationID: conversationID)
                     } catch {
@@ -221,7 +305,7 @@ struct CodeModeExecutor: Sendable {
                         return .failed(.journal("\(error)"))
                     }
                     if untrusted { provenance.markUntrusted() }
-                    await onRecord(state.settle(entry))
+                    await onRecord(state.settle(entry, approvalID: journal.approvalIDs[id]))
                     do {
                         step = try await session.deliver(ProgramDelivery(callID: id, clock: state.clock, outcome: outcome))
                     } catch {
@@ -234,22 +318,28 @@ struct CodeModeExecutor: Sendable {
         for record in state.cancelRunning() {
             await onRecord(record)
         }
-        if case .suspended = ending {
-            journal.activeMilliseconds += Self.milliseconds(since: attemptStarted)
+        journal.activeMilliseconds += Self.milliseconds(since: attemptStarted)
+        switch ending {
+        case .suspended, .failed(.aborted):
+            // Whoever aborted the run decides whether the program is over or goes on in another process.
             try? await journals.save(journal, conversationID: conversationID)
-        } else {
+        default:
             await journals.remove(conversationID: conversationID, outerCallID: fresh.outerCallID)
         }
         return CodeModeRun(
             ending: ending,
             output: state.output,
             nestedCalls: state.records,
-            untrusted: state.untrusted || provenance.isUntrusted
+            untrusted: state.untrusted || provenance.isUntrusted,
+            activeMilliseconds: journal.activeMilliseconds,
+            attempts: journal.attempts
         )
     }
 
     private enum Event: Sendable {
         case settled(Int, CodeModeNestedCallResult, Int)
+        /// A call the executor answers itself instead of dispatching it.
+        case answered(Int, CodeModeNestedCallRecord.Status, String)
         case deadline
     }
 
@@ -264,6 +354,14 @@ struct CodeModeExecutor: Sendable {
             return "The tools available to the program changed since it started."
         }
         return nil
+    }
+
+    static let interruptedText = "Interrupted: the program stopped while this call was running, so it may or may not have "
+        + "taken effect. Check the current state before making it again."
+
+    private static func startFailure(_ error: Error) -> CodeModeFailure {
+        if case .engine(let message) = failure(error) { return .executorUnavailable(message) }
+        return failure(error)
     }
 
     private static func failure(_ error: Error) -> CodeModeFailure {
@@ -286,7 +384,8 @@ private struct ExecutionState {
     enum CallStatus {
         case queued
         case running
-        case suspended(ToolPark)
+        /// `nil` when the wait was already stored before this attempt.
+        case suspended(ToolPark?)
         case settled
     }
 
@@ -318,11 +417,11 @@ private struct ExecutionState {
         status.values.filter { if case .running = $0 { return true } else { return false } }.count
     }
 
-    var firstSuspended: (String, ToolPark)? {
-        for call in issued {
-            if case .suspended(let park)? = status[call.id] { return (nestedCallID(call.id), park) }
+    var suspended: [NestedToolPark] {
+        issued.compactMap { call in
+            guard case .suspended(let park)? = status[call.id] else { return nil }
+            return NestedToolPark(nestedCallID: nestedCallID(call.id), toolName: call.tool, park: park)
         }
-        return nil
     }
 
     /// Takes in a step's calls and output, enforcing the call and output caps.
@@ -366,16 +465,16 @@ private struct ExecutionState {
         return nil
     }
 
-    mutating func settleReplayed(_ entry: CodeModeJournal.Delivery) -> CodeModeNestedCallRecord {
+    mutating func settleReplayed(_ entry: CodeModeJournal.Delivery, approvalID: String?) -> CodeModeNestedCallRecord {
         replayIndex += 1
         clock = max(clock, entry.clock)
-        var record = settle(entry)
+        var record = settle(entry, approvalID: approvalID)
         record.replayed = true
         records[records.count - 1] = record
         return record
     }
 
-    mutating func settle(_ entry: CodeModeJournal.Delivery) -> CodeModeNestedCallRecord {
+    mutating func settle(_ entry: CodeModeJournal.Delivery, approvalID: String?) -> CodeModeNestedCallRecord {
         status[entry.callID] = .settled
         untrusted = untrusted || entry.untrusted
         let call = issued[entry.callID - 1]
@@ -385,19 +484,18 @@ private struct ExecutionState {
             nestedCallID: nestedCallID(call.id),
             tool: call.tool,
             argumentsJSON: call.argumentsJSON,
-            status: .succeeded,
+            status: entry.status,
             durationMilliseconds: entry.durationMilliseconds,
-            replayed: false
+            replayed: false,
+            untrusted: entry.untrusted,
+            approvalID: approvalID
         )
-        if case .error(let message) = entry.outcome {
-            record.status = .failed
-            record.error = message
-        }
+        if case .error(let message) = entry.outcome { record.error = message }
         records.append(record)
         return record
     }
 
-    mutating func suspend(_ id: Int, park: ToolPark, duration: Int) -> CodeModeNestedCallRecord {
+    mutating func suspend(_ id: Int, park: ToolPark?, duration: Int, approvalID: String? = nil) -> CodeModeNestedCallRecord {
         status[id] = .suspended(park)
         let call = issued[id - 1]
         let record = CodeModeNestedCallRecord(
@@ -408,7 +506,8 @@ private struct ExecutionState {
             argumentsJSON: call.argumentsJSON,
             status: .suspended,
             durationMilliseconds: duration,
-            replayed: false
+            replayed: false,
+            approvalID: approvalID
         )
         records.append(record)
         return record

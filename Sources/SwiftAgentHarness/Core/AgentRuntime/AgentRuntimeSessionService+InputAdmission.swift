@@ -239,7 +239,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             .sorted { $0.parkedAt < $1.parkedAt }
         return RunControlSnapshot(
             recovery: inFlight.deferral.map(ConversationRecoveryState.init),
-            parks: parks.map(ParkSummary.init),
+            parks: ParkSummary.summaries(of: parks),
             runID: inFlight.runId
         )
     }

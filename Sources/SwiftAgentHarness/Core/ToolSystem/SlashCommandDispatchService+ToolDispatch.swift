@@ -645,7 +645,7 @@ extension SlashCommandDispatchService {
         decision: ToolAvailabilityDecision
     ) async throws -> ChatStreamResponse {
         switch outcome {
-        case .completed(let message):
+        case .completed(let message), .completedWithDetails(let message, _):
             let resultProvenance = HarnessRuntimeSession.toolPayloadProvenance(
                 text: message.content,
                 redaction: "resultDigestOnly"

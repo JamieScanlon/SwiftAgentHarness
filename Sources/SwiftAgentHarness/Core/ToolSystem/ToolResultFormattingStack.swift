@@ -88,9 +88,11 @@ enum ToolResultFormattingStack {
         }
         if !skipMetadataTrim {
             // Programs read structured output at runtime; it has its own cap, enforced when it is validated.
-            let structured = stage == .runtime ? ToolResultChannels.structuredOutput(of: working) : nil
-            if structured != nil, case .object(var fields) = metadata {
-                fields[ToolResultChannels.structuredOutputKey] = nil
+            var exempt: [String: JSON] = [:]
+            if stage == .runtime, case .object(var fields) = metadata {
+                for key in ToolResultChannels.separatelyCappedKeys {
+                    exempt[key] = fields.removeValue(forKey: key)
+                }
                 metadata = .object(fields)
             }
             metadata = trimMetadataToByteLimit(
@@ -99,9 +101,8 @@ enum ToolResultFormattingStack {
                 placeholder: stagePolicy.metadataPlaceholder,
                 stage: stage
             )
-            if let structured, case .object(var fields) = metadata {
-                fields[ToolResultChannels.structuredOutputKey] = structured
-                metadata = .object(fields)
+            if !exempt.isEmpty, case .object(let fields) = metadata {
+                metadata = .object(fields.merging(exempt) { _, kept in kept })
             }
         }
         let metadataChanged = !jsonEqual(lhs: metadata, rhs: working.metadata)

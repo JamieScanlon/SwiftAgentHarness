@@ -15,7 +15,16 @@ actor ParkWaiters {
         case open
         case woken(ParkWakeEvent)
         case waiting(CheckedContinuation<ParkWakeEvent, Never>)
+        /// Waited on together with other keys.
+        case waitingAny(UUID)
     }
+
+    private struct Group {
+        var keys: [String]
+        var continuation: CheckedContinuation<(key: String, event: ParkWakeEvent), Never>
+    }
+
+    private var groups: [UUID: Group] = [:]
 
     private var slots: [String: Slot] = [:]
 
@@ -25,6 +34,11 @@ actor ParkWaiters {
 
     func open(_ key: String) {
         slots[key] = .open
+    }
+
+    /// Opens a slot that isn't open yet, keeping a wake one already holds.
+    func openIfNeeded(_ key: String) {
+        if slots[key] == nil { slots[key] = .open }
     }
 
     /// Wakes the wait. `false` when nothing in this process is waiting on `key`: the run holds no runtime.
@@ -38,6 +52,12 @@ actor ParkWaiters {
             slots[key] = .woken(event)
             continuation.resume(returning: event)
             return true
+        case .waitingAny(let id)?:
+            guard let group = groups.removeValue(forKey: id) else { return false }
+            for waited in group.keys { slots[waited] = .open }
+            slots[key] = .woken(event)
+            group.continuation.resume(returning: (key, event))
+            return true
         case .woken?:
             return true
         case nil:
@@ -48,6 +68,22 @@ actor ParkWaiters {
     func wait(_ key: String) async -> ParkWakeEvent {
         if case .woken(let event)? = slots[key] { return event }
         return await withCheckedContinuation { slots[key] = .waiting($0) }
+    }
+
+    /// The first wake on any of `keys`, which must be open. The other keys stay open and keep the wakes they get.
+    func waitAny(_ keys: [String]) async -> (key: String, event: ParkWakeEvent) {
+        var woken: (key: String, event: ParkWakeEvent)?
+        for key in keys {
+            guard case .woken(let event)? = slots[key] else { continue }
+            if event.reason == .cancelled { return (key, event) }
+            if woken == nil { woken = (key, event) }
+        }
+        if let woken { return woken }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            groups[id] = Group(keys: keys, continuation: continuation)
+            for key in keys { slots[key] = .waitingAny(id) }
+        }
     }
 
     func close(_ key: String) {
@@ -79,6 +115,9 @@ extension AgentRuntimeSessionService {
         guard let runID, let toolCallID = call.id else {
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: call.id, content: AgentLoopToolDispatch.parkUnsupportedText))
         }
+        if let nested = park.nested {
+            return await parkProgramAndWait(nested, programCallID: toolCallID, conversationID: conversationID, runID: runID)
+        }
         guard park.hasWakeSource else {
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkWithoutWakeSourceText))
         }
@@ -102,8 +141,17 @@ extension AgentRuntimeSessionService {
         guard let runID, let toolCallID = call.id else { return nil }
         let stored = { [deps] in
             await deps.inputAdmission.parks(conversationID: conversationID).first {
-                $0.runId == runID && $0.kind == .tool && $0.toolCallIds.contains(toolCallID)
+                $0.runId == runID && $0.kind == .tool && $0.nestedCallID == nil && $0.toolCallIds.contains(toolCallID)
             }
+        }
+        let nested = await nestedParks(programCallID: toolCallID, conversationID: conversationID, runID: runID)
+        if !nested.isEmpty {
+            return await parkProgramAndWait(
+                nested.compactMap { park in
+                    park.nestedCallID.map { NestedToolPark(nestedCallID: $0, toolName: park.toolName ?? "", park: nil) }
+                },
+                programCallID: toolCallID, conversationID: conversationID, runID: runID
+            )
         }
         guard await stored() != nil else { return nil }
         let key = ParkWaiters.key(runID: runID, toolCallID: toolCallID)
@@ -124,7 +172,7 @@ extension AgentRuntimeSessionService {
         guard let runID else { return [] }
         return Set(
             await deps.inputAdmission.parks(conversationID: conversationID)
-                .filter { $0.runId == runID && $0.kind == .tool }
+                .filter { $0.runId == runID && ($0.kind == .tool || $0.nestedCallID != nil) }
                 .flatMap(\.toolCallIds)
         )
     }
@@ -158,7 +206,7 @@ extension AgentRuntimeSessionService {
     }
 
     /// The value committed for one of the park's keys since it parked.
-    private func committedSignal(for park: ParkRecord, conversationID: UUID) async -> ToolParkSignal? {
+    func committedSignal(for park: ParkRecord, conversationID: UUID) async -> ToolParkSignal? {
         for key in park.wake.signals {
             if let stored = await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key),
                let valueJSON = stored.valueJSON, stored.at >= park.parkedAt,
@@ -186,7 +234,22 @@ extension AgentRuntimeSessionService {
 
     /// `run_parked` first, then the park record, then the timers for its `until` and deadline.
     private func storeToolPark(_ park: ToolPark, call: ToolCallRequest, conversationID: UUID, runID: UUID) async -> ParkRecord? {
-        guard let toolCallID = call.id else { return nil }
+        guard let toolCallID = call.id,
+              let record = await toolParkRecord(park, toolCallID: toolCallID, toolName: call.name, conversationID: conversationID, runID: runID),
+              await storeParks([record], alreadyStored: [], conversationID: conversationID, runID: runID)
+        else { return nil }
+        return record
+    }
+
+    /// The record of a tool's park. `nil` when the park is sealed and no key can encrypt it.
+    func toolParkRecord(
+        _ park: ToolPark,
+        toolCallID: String,
+        nestedCallID: String? = nil,
+        toolName: String,
+        conversationID: UUID,
+        runID: UUID
+    ) async -> ParkRecord? {
         let parkedAt = deps.restartRecovery.now
         let maxDuration = await parkPolicy(conversationID: conversationID).maxParkDuration
         let deadline = park.until ?? parkedAt.addingTimeInterval(maxDuration)
@@ -209,18 +272,10 @@ extension AgentRuntimeSessionService {
                 return nil
             }
         }
-        do {
-            try await routingPersistRunLifecycleTranscriptMarker(
-                conversationID: conversationID,
-                payload: .parked(runId: runID, toolCallIds: [toolCallID], wake: wake, parkedAt: parkedAt)
-            )
-        } catch {
-            deps.logger?.warning("[Park] run_parked marker failed conversationID=\(conversationID.uuidString): \(error)")
-            return nil
-        }
-        let record = ParkRecord(
+        return ParkRecord(
             runId: runID,
             toolCallIds: [toolCallID],
+            nestedCallID: nestedCallID,
             kind: .tool,
             wake: wake,
             deadline: deadline,
@@ -229,21 +284,41 @@ extension AgentRuntimeSessionService {
             onInput: park.onInput,
             parkedAt: parkedAt,
             approval: nil,
-            toolName: call.name,
+            toolName: toolName,
             signalRules: park.signalRules.isEmpty ? nil : park.signalRules,
             sealed: park.sealed ? true : nil,
             elicitationJSON: elicitationJSON
         )
-        await deps.inputAdmission.addPark(conversationID: conversationID, park: record)
+    }
+
+    /// Stores parks of one call that begin together: the `run_parked` entry first, then the records, then their
+    /// timers. `alreadyStored` are the call's earlier waits, which the entry and the event name too.
+    func storeParks(_ records: [ParkRecord], alreadyStored: [ParkRecord], conversationID: UUID, runID: UUID) async -> Bool {
+        let all = alreadyStored + records
+        guard let toolCallIDs = all.first?.toolCallIds else { return true }
+        let wake = ParkWakeSources(signals: all.flatMap(\.wake.signals), until: all.compactMap(\.wake.until).min())
+        do {
+            try await routingPersistRunLifecycleTranscriptMarker(
+                conversationID: conversationID,
+                payload: .parked(runId: runID, toolCallIds: toolCallIDs, wake: wake, parkedAt: records.first?.parkedAt ?? deps.restartRecovery.now)
+            )
+        } catch {
+            deps.logger?.warning("[Park] run_parked marker failed conversationID=\(conversationID.uuidString): \(error)")
+            return false
+        }
+        await deps.inputAdmission.addParks(conversationID: conversationID, parks: records)
         await releaseRecoveryLane(runID: runID)
-        await setResourceRunStatus(.parked, conversationID: conversationID)
-        await publishRuntimeLifecycleEventIfBound(
-            RuntimeLifecycleEventPayload(name: .runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallID, park: ParkSummary(record))
+        await setResourceRunStatus(all.contains { $0.kind == .approval } ? .awaitingApproval : .parked, conversationID: conversationID)
+        await publishParkEvent(
+            .runParked, conversationID: conversationID, runID: runID, toolCallID: toolCallIDs.first, reason: nil,
+            park: ParkSummary.summaries(of: all).first
         )
-        await presentElicitation(record, conversationID: conversationID)
-        armToolParkTimers(record, conversationID: conversationID)
-        await awaitDeviceResult(record)
-        return record
+        for record in records where record.kind == .tool {
+            await presentElicitation(record, conversationID: conversationID)
+            armToolParkTimers(record, conversationID: conversationID)
+            await awaitDeviceResult(record)
+        }
+        return true
     }
 
     // MARK: - Sealed parks and elicitations
@@ -258,7 +333,7 @@ extension AgentRuntimeSessionService {
         return opened
     }
 
-    private func openedCheckpoint(of park: ParkRecord) -> JSON? {
+    func openedCheckpoint(of park: ParkRecord) -> JSON? {
         park.checkpointJSON.flatMap { openedText($0, of: park) }.map(Self.decodedArguments)
     }
 
@@ -275,7 +350,7 @@ extension AgentRuntimeSessionService {
     }
 
     /// Takes the question down and records how it ended, never what was answered.
-    private func clearElicitation(_ park: ParkRecord, reason: ParkWakeReason, signal: ToolParkSignal? = nil) async {
+    func clearElicitation(_ park: ParkRecord, reason: ParkWakeReason, signal: ToolParkSignal? = nil) async {
         guard park.elicitationJSON != nil, let card = elicitation(of: park), let conversationID = card.conversationID else { return }
         let outcome = ElicitationOutcome(reason: reason, signal: signal?.value)
         await publishElicitationIntent(.elicitationCleared(id: card.id, outcome: outcome), park: park, conversationID: conversationID)
@@ -313,7 +388,7 @@ extension AgentRuntimeSessionService {
 
     /// Wakes a tool park at its `until`, and at its deadline if that comes first or there is no `until`.
     func armToolParkTimers(_ park: ParkRecord, conversationID: UUID) {
-        guard let toolCallID = park.toolCallIds.first else { return }
+        guard let toolCallID = park.waitID else { return }
         if let until = park.wake.until, until <= park.deadline {
             scheduleToolParkWake(park, toolCallID: toolCallID, conversationID: conversationID, at: until, reason: .until)
         } else {
@@ -333,7 +408,7 @@ extension AgentRuntimeSessionService {
             try? await Task.sleep(for: .seconds(delay))
             guard let self else { return }
             guard await self.deps.inputAdmission.parks(conversationID: conversationID).contains(where: {
-                $0.runId == park.runId && $0.toolCallIds.contains(toolCallID) && $0.parkedAt == park.parkedAt
+                $0.runId == park.runId && $0.waitID == toolCallID && $0.parkedAt == park.parkedAt
             }) else { return }
             await self.wakePark(conversationID: conversationID, runID: park.runId, toolCallID: toolCallID, event: ParkWakeEvent(reason: reason))
         }
@@ -349,10 +424,18 @@ extension AgentRuntimeSessionService {
 
     /// The wake a run reopened for a parked tool call carries for it: the signal value committed for one of the
     /// park's keys, and the checkpoint. Stored for the turn loop to take when it reruns the call.
-    func stageResumedWake(_ park: ParkRecord, toolCallID: String, reason: ParkWakeReason, conversationID: UUID) async {
+    func stageResumedWake(_ park: ParkRecord, reason: ParkWakeReason, conversationID: UUID) async {
+        guard let toolCallID = park.toolCallIds.first else { return }
         let signal = reason == .signal ? await committedSignal(for: park, conversationID: conversationID) : nil
         let wakeKey = ParkWaiters.key(runID: park.runId, toolCallID: toolCallID)
-        resumedWakes[wakeKey] = await outcome(of: ParkWakeEvent(reason: reason, signal: signal), park: park, toolCallID: toolCallID)
+        let event = ParkWakeEvent(reason: reason, signal: signal)
+        resumedWakes[wakeKey] = if let nestedCallID = park.nestedCallID {
+            .rerun(CodeToolProvider.wake(
+                nestedCallID, reason: reason, action: await programAction(for: event, park: park, conversationID: conversationID), outerCallID: toolCallID
+            ))
+        } else {
+            await outcome(of: event, park: park, toolCallID: toolCallID)
+        }
     }
 
     func takeResumedWake(conversationID: UUID, runID: UUID?, toolCallID: String?) -> ParkWaitOutcome? {
@@ -366,7 +449,7 @@ extension AgentRuntimeSessionService {
     /// A tool park left by an earlier process: its timers run again, and a signal committed before the process went
     /// away wakes it now.
     func rearmToolPark(_ park: ParkRecord, conversationID: UUID) async {
-        guard let toolCallID = park.toolCallIds.first else { return }
+        guard let toolCallID = park.waitID else { return }
         armToolParkTimers(await underCurrentPolicy(park, conversationID: conversationID), conversationID: conversationID)
         await presentElicitation(park, conversationID: conversationID)
         for key in park.wake.signals {
@@ -457,7 +540,7 @@ extension AgentRuntimeSessionService {
             valueJSON: valueJSON,
             requestId: requestId
         )
-        guard delivered.result == .delivered, delivered.park != nil, let toolCallID = park.toolCallIds.first else {
+        guard delivered.result == .delivered, delivered.park != nil, let toolCallID = park.waitID else {
             return delivered.result
         }
         let event = ParkWakeEvent(reason: .signal, signal: ToolParkSignal(key: key, value: value))
@@ -506,7 +589,7 @@ extension AgentRuntimeSessionService {
         for key in park.wake.signals where key.hasPrefix(DeviceCalls.signalPrefix) {
             await deps.deviceCalls.giveUp(String(key.dropFirst(DeviceCalls.signalPrefix.count)))
         }
-        guard park.kind == .tool, let toolName = park.toolName, let toolCallID = park.toolCallIds.first,
+        guard park.kind == .tool, let toolName = park.toolName, let toolCallID = park.waitID,
               let hook = deps.restartRecovery.parkCancelHook(toolName: toolName)
         else { return }
         let checkpoint = openedCheckpoint(of: park)
@@ -530,7 +613,7 @@ extension AgentRuntimeSessionService {
             $0.runId == inFlight.runId && $0.kind == .tool && $0.onInput == .supersede
         }
         for park in parks {
-            guard let toolCallID = park.toolCallIds.first else { continue }
+            guard let toolCallID = park.waitID else { continue }
             let runID = park.runId
             Task.detached { [weak self] in
                 await self?.wakePark(

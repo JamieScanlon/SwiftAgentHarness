@@ -36,6 +36,8 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
     public var untrustedLinkPolicy: UntrustedLinkPolicy
     /// When the model is offered the `code` tool instead of the full tool catalog.
     public var codeMode: CodeModeConfiguration = CodeModeConfiguration()
+    /// Replaces the bundled code-mode engine, for tests.
+    var codeModeEngine: CodeModeEngineSource?
 
     public static let `default` = AgentHarnessConfiguration(
         strictAgentHarnessPrompts: true,

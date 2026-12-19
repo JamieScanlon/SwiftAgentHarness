@@ -848,6 +848,7 @@ final class ConversationManager {
         if (try? sessionBackend.catalogConversation(id: conversationID)) != nil {
             try harnessSessionPersistence.removeSessionConversation(conversationID: conversationID)
         }
+        try? harnessSessionPersistence.removeStateMetaValue(key: CatalogCodeModeJournalStore.key(for: conversationID))
 
         if !AgentPlanStore.removeConversationDirectory(for: conversationID) {
             logger?.warning("[ConversationManager] Failed to remove \(AgentPlanStore.conversationDirectoryURL(for: conversationID)) after delete")

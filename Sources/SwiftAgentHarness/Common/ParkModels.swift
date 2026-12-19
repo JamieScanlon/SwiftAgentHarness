@@ -65,8 +65,58 @@ public struct ParkSummary: Codable, Sendable, Equatable {
     public var until: Date?
     /// When the wait ends whatever happens.
     public var deadline: Date
+    /// For a program: its nested calls that wait, one entry each. Whichever wakes first wakes the program.
+    public var nested: [Nested]?
 
-    public init(kind: Kind, toolCallIds: [String], signals: [String], until: Date?, deadline: Date) {
+    /// One waiting call of a program.
+    public struct Nested: Codable, Sendable, Equatable {
+        public var toolCallId: String
+        public var tool: String
+        public var kind: Kind
+        public var signals: [String]
+        public var until: Date?
+        public var deadline: Date
+
+        init?(_ park: ParkRecord) {
+            guard let nestedCallID = park.nestedCallID else { return nil }
+            let own = ParkSummary(park)
+            toolCallId = nestedCallID
+            tool = park.toolName ?? park.approval?.toolName ?? ""
+            kind = own.kind
+            signals = own.signals
+            until = own.until
+            deadline = own.deadline
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case toolCallId, tool, kind, signals, until, deadline
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            toolCallId = try container.decode(String.self, forKey: .toolCallId)
+            tool = try container.decode(String.self, forKey: .tool)
+            kind = try container.decode(Kind.self, forKey: .kind)
+            signals = try container.decode([String].self, forKey: .signals)
+            until = try container.decodeIfPresent(Double.self, forKey: .until).map(Date.init(unixMilliseconds:))
+            deadline = Date(unixMilliseconds: try container.decode(Double.self, forKey: .deadline))
+        }
+
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(toolCallId, forKey: .toolCallId)
+            try container.encode(tool, forKey: .tool)
+            try container.encode(kind, forKey: .kind)
+            try container.encode(signals, forKey: .signals)
+            try container.encodeIfPresent(until?.unixMilliseconds, forKey: .until)
+            try container.encode(deadline.unixMilliseconds, forKey: .deadline)
+        }
+    }
+
+    public init(
+        kind: Kind, toolCallIds: [String], signals: [String], until: Date?, deadline: Date, nested: [Nested]? = nil
+    ) {
+        self.nested = nested
         self.kind = kind
         self.toolCallIds = toolCallIds
         self.signals = signals
@@ -83,8 +133,31 @@ public struct ParkSummary: Codable, Sendable, Equatable {
         self.init(kind: kind, toolCallIds: park.toolCallIds, signals: park.wake.signals, until: park.wake.until, deadline: park.deadline)
     }
 
+    /// One summary per parked call: a program's nested waits read as one park that ends at the earliest deadline.
+    static func summaries(of parks: [ParkRecord]) -> [ParkSummary] {
+        var summaries: [ParkSummary] = []
+        var programs: Set<[String]> = []
+        for park in parks {
+            guard park.nestedCallID != nil else {
+                summaries.append(ParkSummary(park))
+                continue
+            }
+            guard programs.insert(park.toolCallIds).inserted else { continue }
+            let nested = parks.filter { $0.nestedCallID != nil && $0.toolCallIds == park.toolCallIds }.compactMap(Nested.init)
+            summaries.append(ParkSummary(
+                kind: nested.contains { $0.kind == .approval } ? .approval : nested[0].kind,
+                toolCallIds: park.toolCallIds,
+                signals: nested.flatMap(\.signals),
+                until: nested.compactMap(\.until).min(),
+                deadline: nested.map(\.deadline).min() ?? park.deadline,
+                nested: nested
+            ))
+        }
+        return summaries
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case kind, toolCallIds, signals, until, deadline
+        case kind, toolCallIds, signals, until, deadline, nested
     }
 
     public init(from decoder: any Decoder) throws {
@@ -94,13 +167,15 @@ public struct ParkSummary: Codable, Sendable, Equatable {
             toolCallIds: try container.decode([String].self, forKey: .toolCallIds),
             signals: try container.decode([String].self, forKey: .signals),
             until: try container.decodeIfPresent(Double.self, forKey: .until).map(Date.init(unixMilliseconds:)),
-            deadline: Date(unixMilliseconds: try container.decode(Double.self, forKey: .deadline))
+            deadline: Date(unixMilliseconds: try container.decode(Double.self, forKey: .deadline)),
+            nested: try container.decodeIfPresent([Nested].self, forKey: .nested)
         )
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(kind, forKey: .kind)
+        try container.encodeIfPresent(nested, forKey: .nested)
         try container.encode(toolCallIds, forKey: .toolCallIds)
         try container.encode(signals, forKey: .signals)
         try container.encodeIfPresent(until?.unixMilliseconds, forKey: .until)
@@ -137,6 +212,9 @@ struct ApprovalParkDetail: Codable, Sendable, Equatable {
 struct ParkRecord: Codable, Sendable, Equatable {
     var runId: UUID
     var toolCallIds: [String]
+    /// For a wait inside a program: the nested call that waits. `toolCallIds` is then the program's call, which is
+    /// parked on every record that names it.
+    var nestedCallID: String?
     var kind: ParkKind
     var wake: ParkWakeSources
     var deadline: Date
@@ -156,6 +234,14 @@ struct ParkRecord: Codable, Sendable, Equatable {
     var sealed: Bool?
     /// The question a person answers to wake the call, encoded.
     var elicitationJSON: String?
+
+    /// The call this record's wait belongs to, which is how its wakes name it.
+    var waitID: String? { nestedCallID ?? toolCallIds.first }
+
+    /// Whether `callID` is the waiting call, or the program it waits in.
+    func covers(_ callID: String) -> Bool {
+        nestedCallID == callID || toolCallIds.contains(callID)
+    }
 
     /// When the wait ends under `policy`. A deadline that came from the longest park allowed follows the limit in
     /// force now; one the call gave is kept.
@@ -180,8 +266,10 @@ struct ParkRecord: Codable, Sendable, Equatable {
 
     static let approvalSignalPrefix = "approval:"
 
-    static func approvalSignalKey(toolCallID: String) -> String {
-        approvalSignalPrefix + toolCallID
+    /// A nested call's id names its program's call too, so its key is `approval:<outer call>:c<nested call>`.
+    static func approvalSignalKey(toolCallID: String, programCallID: String? = nil) -> String {
+        guard let programCallID, toolCallID.hasPrefix(programCallID + ".") else { return approvalSignalPrefix + toolCallID }
+        return approvalSignalPrefix + programCallID + ":" + toolCallID.dropFirst(programCallID.count + 1)
     }
 }
 
@@ -270,6 +358,28 @@ public struct ToolPark: Codable, Sendable {
     /// clears it when the wait ends. When nobody can be asked the call runs again at once, with
     /// ``ToolParkWake/nobodyToAsk`` set.
     public var elicitation: ElicitationCard?
+    /// Set when the wait is for someone's decision about a program's nested call, not a tool's own.
+    var approval: ApprovalWaitDetail?
+    /// The wait is for another card to be answered first, so there is nothing to store yet.
+    var isQueued: Bool?
+    /// A program's park: the nested calls it waits for.
+    var nested: [NestedToolPark]?
+
+    init(nested: [NestedToolPark]) {
+        self.init()
+        self.nested = nested
+    }
+
+    init(approval: ApprovalWaitDetail) {
+        self.init(until: approval.until)
+        self.approval = approval
+    }
+
+    static var queued: ToolPark {
+        var park = ToolPark()
+        park.isQueued = true
+        return park
+    }
 
     public init(
         signals: [String] = [],
@@ -311,6 +421,22 @@ public struct ToolPark: Codable, Sendable {
 
     /// A park with nothing that could wake it except its deadline.
     var hasWakeSource: Bool { !signals.isEmpty || until != nil }
+}
+
+/// An approval wait of a program's nested call, to be stored once the program can't go on without it.
+struct ApprovalWaitDetail: Codable, Sendable {
+    var detail: ApprovalParkDetail
+    var until: Date?
+    var timeoutBehavior: ToolPolicyConfiguration.ApprovalTimeoutBehavior
+    var approvalID: String?
+}
+
+/// A nested call its program waits for.
+struct NestedToolPark: Codable, Sendable {
+    var nestedCallID: String
+    var toolName: String
+    /// `nil` when the wait is stored already.
+    var park: ToolPark?
 }
 
 /// A signal value delivered to a parked call.

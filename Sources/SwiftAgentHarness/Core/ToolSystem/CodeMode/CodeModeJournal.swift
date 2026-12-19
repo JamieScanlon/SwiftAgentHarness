@@ -26,10 +26,34 @@ struct CodeModeJournal: Sendable, Equatable, Codable {
         /// The result came from network or third-party content.
         var untrusted: Bool
         var durationMilliseconds: Int
+        var status: CodeModeNestedCallRecord.Status
+    }
+
+    /// A call the program made whose result the VM hasn't seen.
+    struct Unsettled: Sendable, Equatable, Codable {
+        enum State: String, Sendable, Codable {
+            /// Dispatched. Found in this state on a replay, its effects are unknown.
+            case running
+            /// Waiting on someone's decision; it never ran.
+            case awaitingApproval
+            /// The tool ran and parked itself.
+            case parked
+        }
+
+        var callID: Int
+        var tool: String
+        var argumentsHash: String
+        var state: State
     }
 
     var start: Start
     var deliveries: [Delivery] = []
+    /// Keyed by the VM's call id.
+    var unsettled: [Int: Unsettled] = [:]
+    /// The approvals people were asked for, keyed by the VM's call id.
+    var approvalIDs: [Int: String] = [:]
+    /// How many times the program has been started: once, plus every replay.
+    var attempts: Int = 0
     /// Wall time the program has spent running across attempts; time parked doesn't count.
     var activeMilliseconds: Int = 0
 
@@ -65,63 +89,57 @@ actor InMemoryCodeModeJournalStore: CodeModeJournalStoring {
     }
 }
 
-/// Journals as JSON files under a root directory, one per outer call, replaced atomically on every save.
-struct FileCodeModeJournalStore: CodeModeJournalStoring {
-    let root: URL
+/// Journals in the catalog's `state_meta` table: run state that nothing evicting derived artifacts reaches. A
+/// conversation has one value, holding the journals of its unsettled `code` calls.
+struct CatalogCodeModeJournalStore: CodeModeJournalStoring {
+    let persistence: any HarnessSessionPersistence
 
-    func journal(conversationID: UUID, outerCallID: String) async -> CodeModeJournal? {
-        guard let data = try? Data(contentsOf: url(conversationID, outerCallID)) else { return nil }
-        return try? JSONDecoder().decode(CodeModeJournal.self, from: data)
+    static func key(for conversationID: UUID) -> String {
+        "code_journals.\(conversationID.uuidString.lowercased())"
     }
 
-    func save(_ journal: CodeModeJournal, conversationID: UUID) async throws {
-        let target = url(conversationID, journal.start.outerCallID)
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    func journal(conversationID: UUID, outerCallID: String) -> CodeModeJournal? {
+        (try? journals(conversationID))?[outerCallID]
+    }
+
+    func save(_ journal: CodeModeJournal, conversationID: UUID) throws {
+        var journals = try journals(conversationID)
+        journals[journal.start.outerCallID] = journal
+        try write(journals, conversationID: conversationID)
+    }
+
+    func remove(conversationID: UUID, outerCallID: String) {
+        guard var journals = try? journals(conversationID), journals.removeValue(forKey: outerCallID) != nil else { return }
+        try? write(journals, conversationID: conversationID)
+    }
+
+    private func journals(_ conversationID: UUID) throws -> [String: CodeModeJournal] {
+        guard let raw = try persistence.getStateMetaValue(key: Self.key(for: conversationID)) else { return [:] }
+        return try JSONDecoder().decode([String: CodeModeJournal].self, from: Data(raw.utf8))
+    }
+
+    private func write(_ journals: [String: CodeModeJournal], conversationID: UUID) throws {
+        let key = Self.key(for: conversationID)
+        guard !journals.isEmpty else { return try persistence.removeStateMetaValue(key: key) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(journal).write(to: target, options: .atomic)
-    }
-
-    func remove(conversationID: UUID, outerCallID: String) async {
-        try? FileManager.default.removeItem(at: url(conversationID, outerCallID))
-    }
-
-    private func url(_ conversationID: UUID, _ outerCallID: String) -> URL {
-        let safe = outerCallID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return root
-            .appendingPathComponent(conversationID.uuidString, isDirectory: true)
-            .appendingPathComponent("code-journal", isDirectory: true)
-            .appendingPathComponent(String(safe) + ".json")
+        try persistence.setStateMetaValue(key: key, value: String(decoding: try encoder.encode(journals), as: UTF8.self))
     }
 }
 
-/// Journals kept with the conversation's persisted artifacts, so they work on every persistence backend and are
-/// deleted with the conversation.
+/// The catalog's journals behind the persistence domain, which makes each change one step.
 struct PersistedCodeModeJournalStore: CodeModeJournalStoring {
     let domain: ConversationPersistenceDomain
 
     func journal(conversationID: UUID, outerCallID: String) async -> CodeModeJournal? {
-        guard let data = try? await domain.getEngineArtifact(conversationID: conversationID, key: Self.key(outerCallID)) else {
-            return nil
-        }
-        return try? JSONDecoder().decode(CodeModeJournal.self, from: data)
+        await domain.codeModeJournal(conversationID: conversationID, outerCallID: outerCallID)
     }
 
     func save(_ journal: CodeModeJournal, conversationID: UUID) async throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        try await domain.putEngineArtifact(
-            conversationID: conversationID,
-            key: Self.key(journal.start.outerCallID),
-            data: try encoder.encode(journal)
-        )
+        try await domain.saveCodeModeJournal(journal, conversationID: conversationID)
     }
 
     func remove(conversationID: UUID, outerCallID: String) async {
-        try? await domain.evictEngineArtifacts(conversationID: conversationID, key: Self.key(outerCallID))
-    }
-
-    static func key(_ outerCallID: String) -> String {
-        "code-journal-" + String(outerCallID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
+        await domain.removeCodeModeJournal(conversationID: conversationID, outerCallID: outerCallID)
     }
 }

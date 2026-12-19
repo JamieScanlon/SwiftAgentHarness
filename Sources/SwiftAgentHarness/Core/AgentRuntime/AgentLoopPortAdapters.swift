@@ -519,6 +519,7 @@ enum AgentLoopToolDispatch {
         nestedApproval: NestedToolApproval? = nil,
         nestedObserver: NestedToolCallObserver? = nil,
         claimAllowance: ToolAllowanceClaiming? = nil,
+        programs: ProgramParkHost? = nil,
         provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
@@ -535,7 +536,8 @@ enum AgentLoopToolDispatch {
             tenancyPolicy: tenancyPolicy,
             approval: nestedApproval,
             observer: nestedObserver,
-            claimAllowance: claimAllowance
+            claimAllowance: claimAllowance,
+            programs: programs
         )
         return await NestedToolDispatcher.$current.withValue(nested) {
             await dispatchModelCall(
@@ -685,9 +687,9 @@ enum AgentLoopToolDispatch {
         switch outcome {
         case .completed(let result, _):
             if let park = ToolPark(result: result) { return .parked(park) }
-            return .completed(
-                toolResultMessage(for: result, fallbackToolCallID: call.id).appendingProvenance(match)
-            )
+            let message = toolResultMessage(for: result, fallbackToolCallID: call.id).appendingProvenance(match)
+            if let details = ToolResultDetails(result: result) { return .completedWithDetails(message, details) }
+            return .completed(message)
         case .pending(let handle, _):
             return .pendingHandle(
                 toolResultMessage(toolCallId: call.id, content: "Pending tool handle: \(handle.handleID)")

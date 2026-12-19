@@ -19,6 +19,8 @@ public enum CacheBreakEventReason: String, Sendable, Equatable, Codable {
   case cacheExpiry
   /// Deferred tools were loaded into the model's tool list.
   case deferredToolLoad
+  /// A run started on the direct tool catalog because the code-mode executor didn't start.
+  case codeModeFallback
 }
 
 public enum ProjectionStabilityContract {

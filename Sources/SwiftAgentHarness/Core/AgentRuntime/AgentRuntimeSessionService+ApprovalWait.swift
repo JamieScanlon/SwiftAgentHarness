@@ -39,6 +39,9 @@ struct ToolApprovalWaitRequest: Sendable {
     var modelID: UUID
     var runtimePolicy: ModeProfileRuntimeSlice
     var lifecycleEmitter: AgentRuntimeLifecycleEmitter
+    /// Set for a program's nested call, which doesn't park the run itself: told when the call starts to wait, and its
+    /// program parks once nothing else in it can run.
+    var onWaiting: (@Sendable (ToolPark) async -> Void)?
 }
 
 /// Decides a nested call that needs approval, after waiting for it the way a model call does.
@@ -139,7 +142,10 @@ extension AgentRuntimeSessionService {
                 offersAllowAlways: offersAllowAlways
             )
         }
-        guard await toolApproval.acquireAutomationApprovalSlot(reference) else {
+        let onWaiting = request.onWaiting
+        guard await toolApproval.acquireAutomationApprovalSlot(reference, onQueued: {
+            if let onWaiting { Task { await onWaiting(.queued) } }
+        }) else {
             return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
         }
         // The card this one queued behind may have decided the same operation.
@@ -212,7 +218,22 @@ extension AgentRuntimeSessionService {
         await toolApproval.showOnDevices(
             spec, conversationID: approvalConversationID, runID: request.runID, toolCallID: call.id, requestedAt: Date()
         )
-        if let runID = request.runID {
+        if let onWaiting = request.onWaiting {
+            await onWaiting(ToolPark(approval: ApprovalWaitDetail(
+                detail: ApprovalParkDetail(
+                    approvalConversationId: approvalConversationID,
+                    toolName: toolName,
+                    argumentsJSON: Self.encodedArguments(call.arguments),
+                    route: request.route,
+                    isElevated: request.isElevated,
+                    isHumanOnly: request.isHumanOnly,
+                    placement: placed.placement
+                ),
+                until: spec.timeoutMs.map { deps.restartRecovery.now.addingTimeInterval(TimeInterval($0) / 1000) },
+                timeoutBehavior: spec.timeoutBehavior,
+                approvalID: spec.approvalID
+            )))
+        } else if let runID = request.runID {
             await parkForApproval(
                 conversationID: request.conversationID,
                 runID: runID,
@@ -398,10 +419,11 @@ extension AgentRuntimeSessionService {
             let evaluation = (snapshot.callableSnapshots + snapshot.availabilitySnapshots).first { $0.entry.name == call.name }
             let route = evaluation?.decision.approvalRoute ?? .user
             let conversation = await runtimeConversation(id: conversationID)
-            let (wait, approvalConversationID) = await awaitToolApproval(ToolApprovalWaitRequest(
+            let isProgram = parent.callerKind == .program
+            let request = ToolApprovalWaitRequest(
                 call: call,
                 entry: evaluation?.entry,
-                parkCall: ToolCallRequest(id: parent.toolCallID, name: call.name, arguments: call.arguments),
+                parkCall: isProgram ? call : ToolCallRequest(id: parent.toolCallID, name: call.name, arguments: call.arguments),
                 conversationID: conversationID,
                 runID: runID,
                 route: route,
@@ -412,7 +434,17 @@ extension AgentRuntimeSessionService {
                 modelID: modelID,
                 runtimePolicy: runtimePolicy,
                 lifecycleEmitter: lifecycleEmitter
-            ))
+            )
+            let wait: ToolApprovalWait
+            let approvalConversationID: UUID
+            if isProgram {
+                switch await askAboutNestedCall(request) {
+                case .waiting(let park): return .parked(park)
+                case .settled(let settled, let askedIn): (wait, approvalConversationID) = (settled, askedIn)
+                }
+            } else {
+                (wait, approvalConversationID) = await awaitToolApproval(request)
+            }
             var provenance = ToolDispatchProvenance.decidedNow(observer: Self.provenanceObserver(
                     toolApproval: await self.toolApproval,
                     lifecycleEmitter: lifecycleEmitter,

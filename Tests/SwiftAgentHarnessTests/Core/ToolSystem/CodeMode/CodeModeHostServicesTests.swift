@@ -150,13 +150,14 @@ struct CodeModeHostServicesTests {
         )
     }
 
-    @Test("Journals round-trip through conversation persistence and are removed")
+    @Test("Journals round-trip through the catalog's run state and are removed")
     func persistedJournals() async throws {
         let container = try HarnessTestModelContainer.makeInMemory()
+        let persistence = InMemoryHarnessSessionPersistence()
         let domain = ConversationPersistenceDomain.makeForTesting(
             container: container,
             logger: nil,
-            harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence()
+            harnessSessionPersistenceOverride: persistence
         )
         let store = PersistedCodeModeJournalStore(domain: domain)
         let conversationID = UUID()
@@ -170,7 +171,10 @@ struct CodeModeHostServicesTests {
         let loaded = try #require(await store.journal(conversationID: conversationID, outerCallID: "toolu/01"))
         #expect(loaded.start.start.source == "return 1")
         #expect(loaded.start.start.seed == 7)
+        let key = CatalogCodeModeJournalStore.key(for: conversationID)
+        #expect(try persistence.getStateMetaValue(key: key) != nil)
         await store.remove(conversationID: conversationID, outerCallID: "toolu/01")
         #expect(await store.journal(conversationID: conversationID, outerCallID: "toolu/01") == nil)
+        #expect(try persistence.getStateMetaValue(key: key) == nil, "no empty value is left behind")
     }
 }

@@ -231,12 +231,13 @@ struct CodeModeExecutorTests {
         }
         let executor = CodeModeExecutor(engine: engine, journals: journals)
         let first = await executor.execute(conversationID: conversationID, start: start(), services: RecordingProgramServices(), calls: nested)
-        guard case .suspended(let nestedCallID, let park) = first.ending else {
+        guard case .suspended(let parks) = first.ending, let parkedCall = parks.first else {
             Issue.record("expected suspension, got \(first.ending)")
             return
         }
-        #expect(nestedCallID == "call_1.c2")
-        #expect(park.signals == ["paid"])
+        #expect(parks.map(\.nestedCallID) == ["call_1.c2"])
+        #expect(parkedCall.toolName == "approve_payment")
+        #expect(parkedCall.park?.signals == ["paid"])
         let journal = try #require(await journals.journal(conversationID: conversationID, outerCallID: "call_1"))
         #expect(journal.deliveries.map(\.callID) == [1])
 
@@ -247,7 +248,7 @@ struct CodeModeExecutorTests {
             start: start(),
             services: RecordingProgramServices(),
             calls: nested,
-            resume: CodeModeResume(nestedCallID: "call_1.c2", wake: wake)
+            resume: CodeModeResume(nestedCallID: "call_1.c2", action: .wake(wake))
         )
         guard case .returned("[1, 2]") = second.ending else {
             Issue.record("expected return, got \(second.ending)")
@@ -256,7 +257,119 @@ struct CodeModeExecutorTests {
         #expect(nested.log.withLock { $0.performed } == ["fetch": 1, "approve_payment": 2])
         #expect(nested.log.withLock { $0.wakes } == ["call_1.c2:paid"])
         #expect(second.nestedCalls.first?.replayed == true)
+        #expect(second.attempts == 2)
         #expect(await journals.journal(conversationID: conversationID, outerCallID: "call_1") == nil, "a settled call drops its journal")
+    }
+
+    @Test("Calls that wait at once park together; the one that wakes first goes on and the other isn't dispatched again")
+    func parksTogether() async throws {
+        let journals = InMemoryCodeModeJournalStore()
+        let conversationID = UUID()
+        let nested = RecordingNestedCalls { call in
+            guard let signal = ToolParkWake.current?.signal else { return .suspended(ToolPark(signals: [call.tool])) }
+            return .settled(.value(json: "\"\(signal.key)\""), untrusted: false)
+        }
+        let executor = CodeModeExecutor(engine: fanOut(["a", "b"]), journals: journals)
+        func attempt(_ resume: CodeModeResume?, stillWaiting: Set<String>) async -> CodeModeRun {
+            await executor.execute(
+                conversationID: conversationID, start: start(), services: RecordingProgramServices(), calls: nested,
+                resume: resume, stillWaiting: stillWaiting
+            )
+        }
+        func wake(_ key: String) -> CodeModeResume.Action {
+            .wake(ToolParkWake(reason: .signal, signal: ToolParkSignal(key: key, value: .boolean(true)), checkpoint: nil))
+        }
+        guard case .suspended(let parks) = await attempt(nil, stillWaiting: []).ending else {
+            Issue.record("expected the program to park")
+            return
+        }
+        #expect(parks.map(\.nestedCallID) == ["call_1.c1", "call_1.c2"])
+
+        let second = await attempt(CodeModeResume(nestedCallID: "call_1.c2", action: wake("b")), stillWaiting: ["call_1.c1"])
+        guard case .suspended(let remaining) = second.ending else {
+            Issue.record("expected the program to park again, got \(second.ending)")
+            return
+        }
+        #expect(remaining.map(\.nestedCallID) == ["call_1.c1"])
+        #expect(remaining.first?.park == nil, "its wait is stored already")
+
+        let third = await attempt(CodeModeResume(nestedCallID: "call_1.c1", action: wake("a")), stillWaiting: [])
+        guard case .returned("2") = third.ending else {
+            Issue.record("expected a return, got \(third.ending)")
+            return
+        }
+        #expect(nested.log.withLock { $0.performed } == ["a": 2, "b": 2])
+        #expect(third.attempts == 3)
+    }
+
+    @Test("A call found running on a replay isn't dispatched again; the program is told it may have taken effect")
+    func interruptedOnReplay() async {
+        let journals = InMemoryCodeModeJournalStore()
+        let conversationID = UUID()
+        var journal = CodeModeJournal(start: start())
+        journal.attempts = 1
+        journal.unsettled[1] = CodeModeJournal.Unsettled(callID: 1, tool: "write", argumentsHash: CodeModeJournal.hash("{}"), state: .running)
+        await journals.save(journal, conversationID: conversationID)
+        let nested = RecordingNestedCalls()
+        let run = await CodeModeExecutor(engine: fanOut(["write"]), journals: journals)
+            .execute(conversationID: conversationID, start: start(), services: RecordingProgramServices(), calls: nested)
+        #expect(nested.log.withLock { $0.performed }.isEmpty)
+        #expect(run.nestedCalls.map(\.status) == [.interrupted])
+        #expect(run.nestedCalls.first?.error?.contains("may or may not have taken effect") == true)
+    }
+
+    @Test("A running call is journaled before it is dispatched")
+    func journalsBeforeDispatch() async {
+        let journals = InMemoryCodeModeJournalStore()
+        let conversationID = UUID()
+        let seen = Mutex<CodeModeJournal.Unsettled.State?>(nil)
+        let nested = RecordingNestedCalls { _ in
+            let state = await journals.journal(conversationID: conversationID, outerCallID: "call_1")?.unsettled[1]?.state
+            seen.withLock { $0 = state }
+            return .settled(.value(json: "1"), untrusted: false)
+        }
+        _ = await CodeModeExecutor(engine: fanOut(["write"]), journals: journals)
+            .execute(conversationID: conversationID, start: start(), services: RecordingProgramServices(), calls: nested)
+        #expect(seen.withLock { $0 } == .running)
+    }
+
+    @Test("Time spent parked doesn't count against the deadline; time spent running adds up across attempts")
+    func activeTime() async throws {
+        let journals = InMemoryCodeModeJournalStore()
+        let conversationID = UUID()
+        let nested = RecordingNestedCalls { call in
+            ToolParkWake.current == nil ? .suspended(ToolPark(signals: ["go"])) : .settled(.value(json: "1"), untrusted: false)
+        }
+        var limits = ProgramLimits()
+        limits.timeoutMilliseconds = 120_000
+        let executor = CodeModeExecutor(engine: fanOut(["wait"]), journals: journals)
+        _ = await executor.execute(
+            conversationID: conversationID, start: start(limits: limits), services: RecordingProgramServices(), calls: nested
+        )
+        var journal = try #require(await journals.journal(conversationID: conversationID, outerCallID: "call_1"))
+        let resume = CodeModeResume(nestedCallID: "call_1.c1", action: .wake(ToolParkWake(reason: .until, signal: nil, checkpoint: nil)))
+
+        journal.activeMilliseconds = 120_000
+        await journals.save(journal, conversationID: conversationID)
+        let spent = await executor.execute(
+            conversationID: conversationID, start: start(limits: limits), services: RecordingProgramServices(), calls: nested, resume: resume
+        )
+        guard case .failed(.limit(.deadline)) = spent.ending else {
+            Issue.record("expected the deadline, got \(spent.ending)")
+            return
+        }
+
+        journal.activeMilliseconds = 100
+        journal.start.start.startedAt = Date(timeIntervalSinceNow: -86_400)
+        await journals.save(journal, conversationID: conversationID)
+        let resumed = await executor.execute(
+            conversationID: conversationID, start: start(limits: limits), services: RecordingProgramServices(), calls: nested, resume: resume
+        )
+        guard case .returned = resumed.ending else {
+            Issue.record("expected a return after a day parked, got \(resumed.ending)")
+            return
+        }
+        #expect(resumed.activeMilliseconds >= 100)
     }
 
     @Test("Replay refuses a changed engine, program or tool set")
@@ -287,7 +400,7 @@ struct CodeModeExecutorTests {
         var journal = CodeModeJournal(start: start())
         journal.deliveries = [CodeModeJournal.Delivery(
             sequence: 1, callID: 1, tool: "other", argumentsHash: CodeModeJournal.hash("{}"), clock: Date(),
-            issuedCount: 1, outcome: .value(json: "1"), untrusted: false, durationMilliseconds: 1
+            issuedCount: 1, outcome: .value(json: "1"), untrusted: false, durationMilliseconds: 1, status: .succeeded
         )]
         await journals.save(journal, conversationID: conversationID)
         let run = await CodeModeExecutor(engine: fanOut(["a"]), journals: journals)
@@ -326,7 +439,10 @@ struct CodeModeExecutorTests {
         }
         parked.withLock { $0 = false }
         let laterExecutor = CodeModeExecutor(engine: engine, journals: journals, now: { Date(timeIntervalSince1970: 1_900_000_000) })
-        let second = await laterExecutor.execute(conversationID: conversationID, start: programStart, services: RecordingProgramServices(), calls: nested)
+        let second = await laterExecutor.execute(
+            conversationID: conversationID, start: programStart, services: RecordingProgramServices(), calls: nested,
+            resume: CodeModeResume(nestedCallID: "call_1.c2", action: .wake(ToolParkWake(reason: .signal, signal: nil, checkpoint: nil)))
+        )
         guard case .returned(let json?) = second.ending else {
             Issue.record("expected return, got \(second.ending)")
             return

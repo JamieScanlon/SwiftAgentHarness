@@ -38,14 +38,18 @@ struct NestedToolDispatcher: Sendable {
     let callableEntries: [ToolRegistryEntry]
     /// Callable tools that are deferred: reachable by programs, left out of declarations shown to the model.
     let deferredToolNames: Set<String>
+    /// The runtime's side of programs whose nested calls wait. `nil` where a program can't park.
+    let programs: ProgramParkHost?
 
     init(
         callableEntries: [ToolRegistryEntry] = [],
         deferredToolNames: Set<String> = [],
+        programs: ProgramParkHost? = nil,
         _ dispatch: @escaping @Sendable (ToolCallRequest, ToolCallParent) async -> NestedToolCallOutcome
     ) {
         self.callableEntries = callableEntries
         self.deferredToolNames = deferredToolNames
+        self.programs = programs
         self.dispatchCall = dispatch
     }
 
@@ -107,11 +111,13 @@ extension AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings,
         approval: NestedToolApproval? = nil,
         observer: NestedToolCallObserver? = nil,
-        claimAllowance: ToolAllowanceClaiming? = nil
+        claimAllowance: ToolAllowanceClaiming? = nil,
+        programs: ProgramParkHost? = nil
     ) -> NestedToolDispatcher {
         NestedToolDispatcher(
             callableEntries: snapshot.callableEntries,
-            deferredToolNames: Set(snapshot.deferredSnapshots.map(\.entry.name))
+            deferredToolNames: Set(snapshot.deferredSnapshots.map(\.entry.name)),
+            programs: programs
         ) { call, parent in
             let call = ToolCallRequest(
                 id: call.id ?? "\(parent.toolCallID).\(UUID().uuidString.prefix(8).lowercased())",

@@ -110,6 +110,8 @@ enum HarnessRuntimeOutboundTestDoubles {
             let _ = conversationID
             return unimplemented()
         }
+
+        func recordCacheBreakEvent(conversationID: UUID, reason: CacheBreakEventReason) async { unimplementedVoid() }
     }
 
     private struct UnimplementedLifecycle: ConversationLifecycleServicing {

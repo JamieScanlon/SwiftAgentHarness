@@ -82,11 +82,13 @@ final class RestartRecoveryStore: Sendable {
         parkPolicy: ParkPolicy? = nil,
         tools: [any ToolProvider] = [],
         automations: (any AutomationDefinitionLookup)? = nil,
-        parkKeyProvider: (any SecretStoreKeyProviding)? = nil
+        parkKeyProvider: (any SecretStoreKeyProviding)? = nil,
+        agentHarness: AgentHarnessConfiguration = .default
     ) async throws -> RestartHost {
         let host = HarnessRuntimeSession(
             container: container.container,
             toolPolicy: toolPolicy,
+            agentHarness: agentHarness,
             llmFactory: ScriptedLLMFactory(llm: model ?? llm),
             harnessSessionPersistenceOverride: persistence
         )
@@ -221,6 +223,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
     let toolCallID: String
     /// The tool the parked call names.
     let callToolName: String
+    let callArguments: JSON
     /// Made after the parked call in its batch.
     let followerCallID: String?
     /// Made before the parked call in its batch.
@@ -233,12 +236,19 @@ actor ApprovalScriptedLLM: LLMProtocol {
     private(set) var followerResults: [String] = []
     private(set) var reissueResults: [String] = []
     private var systemTexts: [String] = []
+    private var texts: [String] = []
+    private(set) var requestCount = 0
+    /// The tool names each request offered.
+    private(set) var offeredTools: [[String]] = []
+
+    func sawText(_ text: String) -> Bool { texts.contains { $0.contains(text) } }
 
     func sawSystemText(_ text: String) -> Bool { systemTexts.contains { $0.contains(text) } }
 
     init(
         toolCallID: String = "call_parked_\(UUID().uuidString.prefix(8))",
         callToolName: String = ApprovalScriptedLLM.toolName,
+        callArguments: JSON = .object([:]),
         followerCallID: String? = nil,
         leaderCallID: String? = nil,
         twinCallID: String? = nil,
@@ -246,6 +256,7 @@ actor ApprovalScriptedLLM: LLMProtocol {
     ) {
         self.toolCallID = toolCallID
         self.callToolName = callToolName
+        self.callArguments = callArguments
         self.followerCallID = followerCallID
         self.leaderCallID = leaderCallID
         self.twinCallID = twinCallID
@@ -258,7 +269,9 @@ actor ApprovalScriptedLLM: LLMProtocol {
     nonisolated func getCapabilities() -> [LLMCapability] { [.completion, .tools] }
 
     func send(_ messages: [Message], config: LLMRequestConfig) async throws -> LLMResponse {
-        _ = config
+        requestCount += 1
+        offeredTools.append(config.availableTools.map(\.name))
+        texts += messages.map(\.content)
         systemTexts = messages.filter { $0.role == .system }.map(\.content)
         guard let last = messages.last(where: { $0.role != .system }) else {
             return MessageOutputTestSupport.emptyTurnStopLLMResponse()
@@ -278,9 +291,9 @@ actor ApprovalScriptedLLM: LLMProtocol {
             if let leaderCallID {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: leaderCallID))
             }
-            calls.append(ToolCall(name: callToolName, arguments: .object([:]), id: toolCallID))
+            calls.append(ToolCall(name: callToolName, arguments: callArguments, id: toolCallID))
             if let twinCallID {
-                calls.append(ToolCall(name: callToolName, arguments: .object([:]), id: twinCallID))
+                calls.append(ToolCall(name: callToolName, arguments: callArguments, id: twinCallID))
             }
             if let followerCallID {
                 calls.append(ToolCall(name: Self.freeToolName, arguments: .object([:]), id: followerCallID))

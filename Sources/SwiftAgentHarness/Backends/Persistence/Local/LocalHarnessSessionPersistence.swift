@@ -1119,6 +1119,10 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         try withCatalog { try catalog.upsertStateMeta(key: key, value: value) }
     }
 
+    func removeStateMetaValue(key: String) throws {
+        try withCatalog { try catalog.deleteStateMeta(key: key) }
+    }
+
     func projectLocations() throws -> [ProjectLocationRecord] {
         try withCatalog { try catalog.fetchProjectLocations() }
     }

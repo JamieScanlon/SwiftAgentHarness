@@ -366,6 +366,22 @@ public actor ConversationPersistenceDomain {
         CatalogPendingInputQueueStore(persistence: stack.conversationManager.harnessSessionPersistence)
     }
 
+    private var codeModeJournals: CatalogCodeModeJournalStore {
+        CatalogCodeModeJournalStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
+    func codeModeJournal(conversationID: UUID, outerCallID: String) -> CodeModeJournal? {
+        codeModeJournals.journal(conversationID: conversationID, outerCallID: outerCallID)
+    }
+
+    func saveCodeModeJournal(_ journal: CodeModeJournal, conversationID: UUID) throws {
+        try codeModeJournals.save(journal, conversationID: conversationID)
+    }
+
+    func removeCodeModeJournal(conversationID: UUID, outerCallID: String) {
+        codeModeJournals.remove(conversationID: conversationID, outerCallID: outerCallID)
+    }
+
     func processLifetimeStore() -> CatalogProcessLifetimeStore {
         CatalogProcessLifetimeStore(persistence: stack.conversationManager.harnessSessionPersistence)
     }

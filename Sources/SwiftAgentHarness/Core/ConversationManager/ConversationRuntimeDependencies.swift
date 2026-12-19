@@ -63,7 +63,11 @@ struct ConversationRuntimeDependencies {
     let deferredTools = DeferredToolCatalog()
     /// The code-mode engine and its durable state.
     var codeMode: CodeModeInstallation {
-        .bundled(journals: PersistedCodeModeJournalStore(domain: persistenceDomain), store: persistenceDomain)
+        let journals = PersistedCodeModeJournalStore(domain: persistenceDomain)
+        if let codeModeEngine = agentHarness.codeModeEngine {
+            return CodeModeInstallation(engine: codeModeEngine.load, journals: journals, store: persistenceDomain)
+        }
+        return .bundled(journals: journals, store: persistenceDomain)
     }
     /// Classifier-assisted gating between the rules and the human. `nil` means the layer is off.
     let toolApprovalClassifierGate: ToolApprovalClassifierGate?

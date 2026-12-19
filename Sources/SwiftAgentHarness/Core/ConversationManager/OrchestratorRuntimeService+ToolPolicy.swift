@@ -349,6 +349,7 @@ extension OrchestratorRuntimeService {
 
     /// Code mode for this conversation's model: configuration first, then the model's evaluated suitability.
     func isCodeModeActive(for conversation: ModelConversation) async -> Bool {
+        if await deps.inputAdmission.inFlightRecord(conversationID: conversation.id)?.usesDirectCatalog == true { return false }
         let suitability = await deps.registryEntryProvider?(conversation.model.id)?.codeMode
         return CodeModeActivation.isActive(
             deps.agentHarness.codeMode,

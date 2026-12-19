@@ -23,6 +23,8 @@ struct ToolCallRequest: Sendable {
 
 enum ToolDispatchOutcome: Sendable {
     case completed(Message)
+    /// Completed, with details stored beside the result.
+    case completedWithDetails(Message, ToolResultDetails)
     case pendingHandle(Message)
     case denied(Message)
     /// The harness wrote this result in place of the tool's own; the metadata says what became of the call.
@@ -38,6 +40,7 @@ extension ToolDispatchOutcome {
     var result: (message: Message, metadata: TranscriptEntryMetadata?)? {
         switch self {
         case .completed(let message), .pendingHandle(let message), .denied(let message): (message, nil)
+        case .completedWithDetails(let message, let details): (message, TranscriptEntryMetadata(details: details))
         case .abandoned(let message, let metadata): (message, metadata)
         case .approvalRequired, .parked: nil
         }
@@ -75,6 +78,8 @@ struct AgentLoopPorts: Sendable {
     let skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)?
     /// The owner's devices, for the first model call, or `nil` to add nothing.
     let deviceNote: (@Sendable (_ conversation: ModelConversation) async -> String?)?
+    /// Checks that code mode can work, before a run is offered it. `nil` where code mode isn't wired.
+    let prepareCodeMode: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?, _ isResuming: Bool) async -> CodeModeRunStart)?
     /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
     let steering: (any RuntimeSteeringPort)?
 
@@ -92,6 +97,7 @@ struct AgentLoopPorts: Sendable {
         settlementSink: ModelCompletionSettlementSink? = nil,
         skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
         deviceNote: (@Sendable (_ conversation: ModelConversation) async -> String?)? = nil,
+        prepareCodeMode: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?, _ isResuming: Bool) async -> CodeModeRunStart)? = nil,
         steering: (any RuntimeSteeringPort)? = nil
     ) {
         self.steering = steering
@@ -108,6 +114,7 @@ struct AgentLoopPorts: Sendable {
         self.settlementSink = settlementSink
         self.skillShortlist = skillShortlist
         self.deviceNote = deviceNote
+        self.prepareCodeMode = prepareCodeMode
     }
 }
 

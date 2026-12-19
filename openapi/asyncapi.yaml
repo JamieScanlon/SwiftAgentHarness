@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.5.0
+  version: 1.6.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
@@ -37,7 +37,10 @@ info:
     topic envelopes (`kind: snapshot|event|lagging`), control responses
     (`kind: error`, `kind: dedupe_result`) and device frames.
     An approval's placement names the `agent` when the call hands work to one.
-
+    **1.6.0:** A program (`code`) whose nested calls wait parks once for all of them. `run.parked` and
+    `ConversationStatePayload.parks` then list them under `nested` (`toolCallId`, `tool`, `kind`, `signals`, `until`,
+    `deadline`), and the first to wake wakes the program. A nested approval's signal key is
+    `approval:<program call>:c<n>`. All additive.
 servers:
   production:
     url: "{origin}/ws"

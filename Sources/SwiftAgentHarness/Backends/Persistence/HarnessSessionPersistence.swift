@@ -214,6 +214,7 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     /// catalog ``state_meta`` (`key` / `value` TEXT); installation-wide flags (harness README catalog).
     func getStateMetaValue(key: String) throws -> String?
     func setStateMetaValue(key: String, value: String) throws
+    func removeStateMetaValue(key: String) throws
 
     /// Every known place a project is checked out, across devices.
     func projectLocations() throws -> [ProjectLocationRecord]
@@ -650,6 +651,11 @@ extension HarnessSessionPersistence {
         _ = key
         _ = value
         throw SessionPersistenceError.unsupportedOperation("setStateMetaValue")
+    }
+
+    func removeStateMetaValue(key: String) throws {
+        _ = key
+        throw SessionPersistenceError.unsupportedOperation("removeStateMetaValue")
     }
 
     func projectLocations() throws -> [ProjectLocationRecord] {

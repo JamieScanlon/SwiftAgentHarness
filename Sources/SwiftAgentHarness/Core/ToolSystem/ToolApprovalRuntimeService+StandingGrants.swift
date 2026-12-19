@@ -99,8 +99,8 @@ extension ToolApprovalRuntimeService {
     }
 
     /// Waits until no other approval card of the automation is open. `false` when the wait was cancelled.
-    func acquireAutomationApprovalSlot(_ reference: AutomationReference) async -> Bool {
-        await automationApprovalSlots.acquire(reference)
+    func acquireAutomationApprovalSlot(_ reference: AutomationReference, onQueued: @escaping @Sendable () -> Void) async -> Bool {
+        await automationApprovalSlots.acquire(reference, onQueued: onQueued)
     }
 
     func releaseAutomationApprovalSlot(_ reference: AutomationReference) async {

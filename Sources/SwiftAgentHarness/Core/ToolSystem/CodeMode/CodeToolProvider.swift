@@ -5,8 +5,8 @@ import Synchronization
 
 /// Everything the `code` tool needs that outlives one call.
 struct CodeModeInstallation: Sendable {
-    /// The engine, or why it couldn't start. Code mode never falls back to the full catalog when it is missing.
-    let engine: @Sendable () -> Result<any ProgramEngine, ProgramEngineError>
+    /// The engine, or why it couldn't start.
+    let engine: @Sendable () async -> Result<any ProgramEngine, ProgramEngineError>
     let journals: any CodeModeJournalStoring
     let store: any CodeModeStorePersisting
     var limits = ProgramLimits()
@@ -16,14 +16,23 @@ struct CodeModeInstallation: Sendable {
     }
 }
 
-/// The bundled engine, parsed on first use and kept for the life of the process.
+/// Where a harness gets its code-mode engine when it doesn't use the bundled one. Equal only to itself.
+struct CodeModeEngineSource: Sendable, Equatable {
+    private let id = UUID()
+    let load: @Sendable () async -> Result<any ProgramEngine, ProgramEngineError>
+
+    static func == (lhs: CodeModeEngineSource, rhs: CodeModeEngineSource) -> Bool { lhs.id == rhs.id }
+}
+
+/// The bundled engine, parsed on first use and kept for the life of the process. A failure isn't kept, so the next
+/// use tries again.
 final class BundledProgramEngine: Sendable {
     static let shared = BundledProgramEngine()
     private let loaded = Mutex<Result<any ProgramEngine, ProgramEngineError>?>(nil)
 
     func load() -> Result<any ProgramEngine, ProgramEngineError> {
         loaded.withLock { loaded in
-            if let loaded { return loaded }
+            if case .success? = loaded { return loaded! }
             let result: Result<any ProgramEngine, ProgramEngineError>
             do {
                 result = .success(try QuickJSWasmProgramEngine.bundled())
@@ -45,6 +54,7 @@ struct CodeToolProvider: ToolProvider {
     static let resultMetadataKey = "codeMode"
     static let checkpointKey = "codeMode"
     static let approximateBytesPerToken = 4
+    static let executorUnavailableCode = "executor_unavailable"
 
     /// The fixed part of the description; the TypeScript declarations section is appended per turn.
     static let baseDescription = """
@@ -111,11 +121,12 @@ struct CodeToolProvider: ToolProvider {
             return Self.failure("code can only run inside an agent turn.", toolCallId: toolCall.id)
         }
         let engine: any ProgramEngine
-        switch installation.engine() {
+        switch await installation.engine() {
         case .success(let loaded):
             engine = loaded
         case .failure(let error):
-            return Self.failure("Code mode is on for this model, but its executor couldn't start: \(error).", toolCallId: toolCall.id)
+            await dispatcher.programs?.recordExecutorStart(false)
+            return Self.failure(Self.failureText(.executorUnavailable(CodeModeExecutorCheck.message(error))), toolCallId: toolCall.id)
         }
         let outerCallID = toolCall.id ?? "code-\(UUID().uuidString.prefix(8).lowercased())"
         let catalog = CodeModeCatalog(
@@ -146,47 +157,93 @@ struct CodeToolProvider: ToolProvider {
             services: services,
             calls: calls,
             resume: Self.resume(from: ToolParkWake.current),
+            stillWaiting: await dispatcher.programs?.waitingCalls(outerCallID) ?? [],
             provenance: provenance
         )
-        if case .suspended(let nestedCallID, let park) = run.ending {
-            return Self.outerPark(park, nestedCallID: nestedCallID).toolResult(toolCallId: toolCall.id)
+        if case .suspended(let parks) = run.ending {
+            return ToolPark(nested: parks).toolResult(toolCallId: toolCall.id)
         }
+        // Calls the program left waiting have nobody to wake any more.
+        let isOver = await dispatcher.programs?.close(outerCallID) ?? true
+        if isOver, case .failed(.aborted) = run.ending {
+            await installation.journals.remove(conversationID: conversationID, outerCallID: outerCallID)
+        }
+        if case .failed(.executorUnavailable) = run.ending {
+            await dispatcher.programs?.recordExecutorStart(false)
+        } else {
+            await dispatcher.programs?.recordExecutorStart(true)
+        }
+        var storeWrites: [String] = []
         if case .returned = run.ending {
             do {
-                try await installation.store.commitStore(services.pendingWrites, outerCallID: outerCallID, conversationID: conversationID)
+                let writes = services.pendingWrites
+                try await installation.store.commitStore(writes, outerCallID: outerCallID, conversationID: conversationID)
+                storeWrites = Array(writes.keys)
             } catch {
                 return Self.assemble(
                     run,
                     title: Self.title(arguments),
                     toolCallId: toolCall.id,
                     maxOutputTokens: start.start.limits.maxOutputTokens,
+                    engine: engine.fingerprint,
                     storeError: "\(error)"
                 )
             }
         }
-        return Self.assemble(run, title: Self.title(arguments), toolCallId: toolCall.id, maxOutputTokens: start.start.limits.maxOutputTokens)
+        return Self.assemble(
+            run,
+            title: Self.title(arguments),
+            toolCallId: toolCall.id,
+            maxOutputTokens: start.start.limits.maxOutputTokens,
+            engine: engine.fingerprint,
+            storeWrites: storeWrites
+        )
     }
 
     // MARK: - Parking
 
-    /// The outer call parks on the nested call's park; the checkpoint remembers which nested call to wake.
-    static func outerPark(_ nested: ToolPark, nestedCallID: String) -> ToolPark {
-        var outer = nested
-        var checkpoint: [String: JSON] = ["nestedCallID": .string(nestedCallID)]
-        if let inner = nested.checkpoint { checkpoint["checkpoint"] = inner }
-        outer.checkpoint = .object([checkpointKey: .object(checkpoint)])
-        return outer
+    /// The wake of a `code` call: which nested call woke it, and what that call gets.
+    static func wake(
+        _ nestedCallID: String, reason: ParkWakeReason, action: CodeModeResume.Action, outerCallID: String
+    ) -> ToolParkWake {
+        var fields: [String: JSON] = ["nestedCallID": .string(nestedCallID)]
+        var signal: ToolParkSignal?
+        var nobodyToAsk = false
+        switch action {
+        case .wake(let wake):
+            fields["action"] = .string("wake")
+            fields["checkpoint"] = wake.checkpoint
+            signal = wake.signal
+            nobodyToAsk = wake.nobodyToAsk
+        case .decided:
+            fields["action"] = .string("decided")
+        case .fail(let text):
+            fields["action"] = .string("fail")
+            fields["error"] = .string(text)
+        }
+        return ToolParkWake(
+            reason: reason, signal: signal, checkpoint: .object([checkpointKey: .object(fields)]),
+            nobodyToAsk: nobodyToAsk, toolCallID: outerCallID
+        )
     }
 
-    /// The wake meant for the parked nested call, unwrapped from the outer call's checkpoint.
+    /// What ``wake(_:reason:action:outerCallID:)`` wrapped, for the program that runs again.
     static func resume(from wake: ToolParkWake?) -> CodeModeResume? {
         guard let wake, case .object(let root)? = wake.checkpoint, case .object(let fields)? = root[checkpointKey],
-              case .string(let nestedCallID)? = fields["nestedCallID"]
+              case .string(let nestedCallID)? = fields["nestedCallID"], case .string(let action)? = fields["action"]
         else { return nil }
-        return CodeModeResume(
-            nestedCallID: nestedCallID,
-            wake: ToolParkWake(reason: wake.reason, signal: wake.signal, checkpoint: fields["checkpoint"], nobodyToAsk: wake.nobodyToAsk, toolCallID: nestedCallID)
-        )
+        switch action {
+        case "decided":
+            return CodeModeResume(nestedCallID: nestedCallID, action: .decided)
+        case "fail":
+            guard case .string(let text)? = fields["error"] else { return nil }
+            return CodeModeResume(nestedCallID: nestedCallID, action: .fail(text))
+        default:
+            return CodeModeResume(nestedCallID: nestedCallID, action: .wake(ToolParkWake(
+                reason: wake.reason, signal: wake.signal, checkpoint: fields["checkpoint"],
+                nobodyToAsk: wake.nobodyToAsk, toolCallID: nestedCallID
+            )))
+        }
     }
 
     // MARK: - The result
@@ -198,6 +255,8 @@ struct CodeToolProvider: ToolProvider {
         title: String?,
         toolCallId: String?,
         maxOutputTokens: Int? = nil,
+        engine: String = "",
+        storeWrites: [String] = [],
         storeError: String? = nil
     ) -> ToolResult {
         var parts: [ToolResultContentPart] = []
@@ -265,6 +324,9 @@ struct CodeToolProvider: ToolProvider {
         ) {
             root.merge(spill) { _, new in new }
         }
+        root[ToolResultDetails.metadataKey] = ToolResultDetails(
+            codeReceipt: CodeReceipt(run: run, engine: engine, storeWrites: storeWrites, storeFailed: storeError != nil)
+        ).metadataValue
         return ToolResult(
             success: success,
             parts: parts,
@@ -292,6 +354,8 @@ struct CodeToolProvider: ToolProvider {
         case .limit(.nestedCalls): return "The program made more tool calls than allowed in one run."
         case .aborted: return "The program was cancelled."
         case .engine(let message): return "The code-mode engine failed: \(message)"
+        case .executorUnavailable(let message):
+            return "\(executorUnavailableCode): the code-mode executor couldn't start, so the program didn't run. \(message)"
         case .divergence(let message): return "The program couldn't resume: \(message)"
         case .journal(let message): return "The program's journal couldn't be written: \(message)"
         }
@@ -374,9 +438,9 @@ struct CodeModeNestedCalls: CodeModeNestedCalling {
             if reason.hasPrefix("Unknown tool:") {
                 return .settled(.error(catalog.unknownToolMessage(call.tool)), untrusted: false)
             }
-            return .settled(.error(reason), untrusted: false)
+            return .denied(reason)
         case .approvalRequired(let toolName, _):
-            return .settled(.error("\(toolName) needs approval, and the approval wasn't granted."), untrusted: false)
+            return .denied("\(toolName) needs approval, and the approval wasn't granted.")
         case .parked(let park):
             return .suspended(park)
         }

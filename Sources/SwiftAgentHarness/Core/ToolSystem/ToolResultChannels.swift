@@ -68,6 +68,9 @@ enum ToolResultChannels {
         ToolResult(success: true, content: content, metadata: .object([structuredOutputKey: structuredOutput]), toolCallId: toolCallId)
     }
 
+    /// Fields that keep their own caps, so trimming a result's other metadata leaves them alone.
+    static let separatelyCappedKeys = [structuredOutputKey, ToolResultDetails.metadataKey]
+
     // MARK: - Enforcement
 
     /// Checks a result against the tool's `outputSchema`. Undeclared tools pass through; a declared tool's
@@ -95,9 +98,13 @@ enum ToolResultChannels {
         toolName: String
     ) async -> ToolResult {
         let before = structuredOutput(of: result)
-        let after = await hook(result)
+        var after = await hook(result)
+        guard after.content != result.content || after.parts != result.parts else { return after }
+        // The details describe what the hook just took out.
+        if case .object(var fields) = after.metadata, fields.removeValue(forKey: ToolResultDetails.metadataKey) != nil {
+            after = after.replacingMetadata(.object(fields))
+        }
         guard let before,
-              after.content != result.content || after.parts != result.parts,
               let unchanged = structuredOutput(of: after),
               JSONSchemaValidator.equal(unchanged, before)
         else { return after }
