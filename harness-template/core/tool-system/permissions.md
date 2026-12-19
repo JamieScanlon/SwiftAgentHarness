@@ -93,6 +93,25 @@ Escalation is the controlled inverse of the deny rules, and every path is *scope
 
 Every ask carries a **timeout and a timeout behavior** (deny is the right default; a queue that waits forever is a hung turn). **An open ask is a park, not a blocked dispatch.** The gate parks the call on an approval signal whose deadline is the ask's timeout ([runs § Parked runs](../conversation-manager/runs.md#parked-runs-durable-waits)). The pending approval then survives a process restart: the prompt is re-published at startup instead of the run being orphaned. Only principals with approval authority over the call may signal the decision, and the approval binding below is checked again when the call wakes, because the world may have changed while it waited. **Approval ids must be durable.** A card already delivered to a channel or a phone carries the approval's id in its buttons or callback, and that id has to resolve to the park's signal key after a restart. An id that lived only in an in-memory registry turns every outstanding card into a dead button. Separately, an **unreachable-UI fallback** decides what happens when nobody can be asked at all — headless runs, dead surface: *deny*, *allowlist-only*, or *allow*, defaulting to deny. Ask frequency is its own knob (*off* / *on-miss* — prompt only when no allowlist rule matched / *always*), and a durable allow-always grant does not suppress prompts when the effective mode is *always*. Convenience trust — e.g. auto-allowlisting the binaries shipped by installed skills — is fine as an explicit opt-in inside one trust boundary, never as a silent default.
 
+### Risk class: who may answer an ask
+
+The band (allow / ask / deny) says *whether* a call needs a person. The **risk class** says *how much* is at stake when it does, so the harness can decide who may answer:
+
+```ts
+type RiskClass = "read" | "write" | "execute" | "elevated"   // ordered: read < write < execute < elevated
+```
+
+| Class | Meaning | Examples |
+|---|---|---|
+| `read` | Looks at things and changes nothing outside the harness's own state | `read_file`, `grep`, a web search |
+| `write` | Changes files or state that the call itself names, so the effect can be listed before it runs | `write_file`, editing a calendar event, a fill on a bound origin |
+| `execute` | Runs code or commands, or hands work to an agent that can act, so the effect can't be listed beforehand | shell, code mode, delegation to an ACP or A2A agent |
+| `elevated` | Crosses a boundary the sandbox enforces | an exec through the elevation escape path |
+
+- **Declared per call, not per tool.** The registry entry supplies `riskClass(input)`, like the other capability predicates ([schema-and-registration](./schema-and-registration.md)). The builder's fail-closed default is `execute`. The elevation path sets `elevated` itself, whatever the tool declared.
+- **It decides who may answer, not whether to ask.** Policy still produces the band. The risk class is compared with the answering device's grants: its ceiling and the level above which a fresh local verification is required ([placement-and-devices § A device is an identity](../placement-and-devices.md#a-device-is-an-identity-not-a-user)). A standing grant or the reviewer may decide an ask only up to the class the grant or reviewer configuration names.
+- **Human-only classes stay separate.** Card fills and `secrets.delete` (below) are human-only whatever their risk class. Risk class adds a constraint; it never removes one.
+
 ### Secrets and fills
 
 The [secrets](../../backends/secrets/README.md) backend's model-facing actions follow ordinary tool policy, with these defaults:

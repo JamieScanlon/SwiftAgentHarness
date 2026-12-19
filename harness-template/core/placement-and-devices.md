@@ -56,27 +56,40 @@ type DeviceRecord = {
 
 type DeviceGrants = {
   hostCapabilities: boolean           // may this device register tools / models / display targets?
-  approvalCeiling: RiskClass          // highest risk class this device may approve on its own
+  approvalCeiling?: RiskClass         // highest risk class this device may approve; absent = may not approve
   stepUpAbove?: RiskClass             // above this, approval needs local user verification on the device
   surfaceOnly?: boolean               // e.g. a watch: render and notify, never approve or host
 }
 ```
 
+`RiskClass` is the ordered `read < write < execute < elevated` scale defined in [permissions § Risk class](./tool-system/permissions.md#risk-class-who-may-answer-an-ask). Grants are set at enrollment from a per-class default, which the confirming device may narrow but never widen beyond its own grants:
+
+| Device class | `hostCapabilities` | `approvalCeiling` | `stepUpAbove` | Why |
+|---|---|---|---|---|
+| `desktop`, `laptop` | yes | `elevated` | `execute` | A machine the owner works at. Elevated approvals need a fresh local verification. |
+| `phone`, `tablet` | yes | `execute` | `write` | Easy to answer, easy to lose. Running code needs local verification; escaping the sandbox is never approved from here. |
+| `watch` | no (`surfaceOnly`) | none | n/a | Glanceable. It renders and notifies, and a tap is too easy to make by accident. |
+| `server` | yes | none | n/a | Nobody sits at it, so it hosts capabilities but never answers an approval. |
+
+These are defaults, not limits on what an owner may configure.
+
 - **Enrollment** starts from a device that is already trusted. It shows a short-lived pairing code or QR; the new device presents it with its public key; the trusted device confirms. Never enroll on credentials alone, because a leaked password would then mint a permanent device.
+- **The first device bootstraps from the Gateway host.** Before any device exists, the root of trust is local access to the machine running the Gateway: its embedded surface, or a one-time enrollment code that the Gateway prints to its own console or writes to a file readable only by its OS user. The code is single-use and short-lived. The bootstrap path closes once one device is enrolled, and reopens only by an operator action on the Gateway host (the recovery path when every device is lost). It is never reachable over the network.
 - **Revocation is per device** and immediate. It ends the device's sessions (see [runs § Requester authority](./conversation-manager/runs.md#requester-authority-captured-at-open-checked-at-resume), "device removed"). It refuses the device's pending signals, which includes approvals in flight from it. It closes the device's capabilities in every Pool, and its in-flight hosted calls resolve as described [below](#device-hosted-calls-at-most-once-across-disconnects). A lost phone costs one revocation, not a password change and a re-login on everything else.
 - **Revocation also stops work the device started.** A run records the authority it was requested under, and a continuation, a parked-run wake or a restart resume re-checks it ([runs § Requester authority](./conversation-manager/runs.md#requester-authority-captured-at-open-checked-at-resume)). A long job started from a phone that is then revoked is refused at its next resume point, and its queued inputs are withdrawn. This is the right default for a *lost* device. For planned retirement (replacing a phone), the surface should list the device's open and parked runs before revoking, so the user can let them finish or restart them from another device. Revocation does not move a run to a different device's authority.
-- **Approval authority is per device.** The [permission gate](./tool-system/permissions.md) already asks whether a principal has approval authority over a call. Add the device to that question. A phone can approve reads and routine writes. A destructive shell command can require a device whose grant covers it, or step-up verification (biometric or passcode) on the device that answers. The decision envelope records which device approved, so the trail answers "approved from where".
+- **Approval authority is per device.** The [permission gate](./tool-system/permissions.md) already asks whether a principal has approval authority over a call. Add the device to that question: compare the call's risk class with the answering device's `approvalCeiling` and `stepUpAbove`. The decision envelope records which device approved, so the trail answers "approved from where".
+- **A step-up proof covers one answer.** Above `stepUpAbove`, the device verifies the user locally (biometric or passcode) and signs `{approvalId, decision, nonce}` with its device key, where the nonce came with the approval card. The proof is single-use, bound to that approval and decision, and valid for at most **5 minutes** after the local verification. A verification never carries over to a second approval, however close in time.
 
 ### Presence and attention
 
 Two new resources, each served with reconcile-and-watch like any other:
 
 - **`devices/registry`** (state): the enrolled devices with presence (`online`, `backgrounded`, `offline` plus `lastSeenAt`) and a summary of the capabilities each currently offers. Device presence is derived from the Communication Layer's existing client-presence map ([interface § Liveness](../surfaces/interface/README.md)): each live connection is a client instance, and a device is online when any of its instances is. There is one presence mechanism, viewed at two grains, not two mechanisms.
-- **`attention`** (state): which device the user is most plausibly on. Surfaces report foreground/background transitions, idle time, and coarse platform signals (screen locked, focus mode). The Gateway derives the current attended device, with decay, so a laptop left open overnight stops counting.
+- **`attention`** (state): which device the user is most plausibly on. Surfaces report foreground/background transitions, idle time, and coarse platform signals (screen locked, focus mode). The Gateway derives the current attended device, with decay, so a laptop left open overnight stops counting. Default decay: a device stops being attended **5 minutes** after its last reported interaction, and at once when it reports locked or backgrounded. When no device is attended, routing treats all eligible devices alike.
 
 Attention is a **routing hint**:
 
-- **Approvals** go to the attended device first. After a short delay with no answer, they fan out to every device whose grant can decide them. All of them carry the same durable approval id, so the first valid answer wins and the others go stale cleanly ([approval UX](../surfaces/interface/approval-ux.md)).
+- **Approvals** go to the attended device first. After **15 seconds** (default) with no answer, they fan out to every device whose grant can decide them. The exclusive window is skipped when the attended device's grant can't decide this approval, or when nothing is attended. All of them carry the same durable approval id, so the first valid answer wins and the others go stale cleanly ([approval UX](../surfaces/interface/approval-ux.md)).
 - **Notifications** for completed background work, parked-run wakes and trigger results follow attention instead of buzzing every device.
 - **Output shape.** The attended device's class reaches the model as a per-turn context resource ([§ Stable declarations](#stable-declarations-typed-unavailability)), so a reply read on a watch can be short.
 
@@ -110,7 +123,7 @@ type HostUnavailable = {
   kind: "host_unavailable"
   deviceId: string
   lastSeenAt?: number
-  dispatched: false          // the call never reached the device; nothing ran
+  dispatched: false          // the Gateway never sent the call to the device; nothing ran
   retryable: true
 }
 ```
@@ -123,7 +136,7 @@ This is the one genuinely new correctness problem. The Gateway sends `run_shell`
 
 The protocol has three parts.
 
-**1. The device journals before it acts.** On receiving `invoke {callId, tool, args, deadline}`, the device durably records `received(callId)` *before* executing, and `completed(callId, result)` *before* replying. The `callId` is the conversation's `tool_use` id, so it is stable across retries and restarts. Journal entries are kept until the Gateway acknowledges that the result is committed to the log, and no longer.
+**1. The device journals before it acts.** On receiving `invoke {callId, tool, args, deadline}`, the device durably records `received(callId)`, then sends `ack(callId)`, then executes. It records `completed(callId, result)` *before* replying. Because receipt is journaled before anything else, an empty journal entry after reconnect proves the call never arrived. The `callId` is the conversation's `tool_use` id, so it is stable across retries and restarts. Journal entries are kept until the Gateway acknowledges that the result is committed to the log, and no longer.
 
 **2. The Gateway parks the call across the gap.** If the connection drops while a device call is in flight, the call [parks](./conversation-manager/runs.md#parked-runs-durable-waits). It waits on signal key `device-result:{callId}`, with a deadline from the tool's `hostGrace` (seconds for interactive tools, longer for long jobs). The run holds nothing while parked, survives a Gateway restart like any park, and honors `onInput` so a new user message can supersede a wait that isn't worth keeping.
 
@@ -138,7 +151,14 @@ The protocol has three parts.
 
 The device accepts new `invoke`s only after `reconcile` completes, so old and new calls never interleave.
 
-If the grace deadline passes with no reconnect, the call resolves as one of two **different** results. If the Gateway never got a delivery acknowledgment, it is `host_unavailable` with `dispatched: false`: nothing ran, so retrying is safe. If the device acknowledged receipt, it is `interrupted` with `outcomeUnknown: true`: something may have happened. The model must see the difference, because "check before retrying" and "just retry" are different next steps for a `git push`.
+If the grace deadline passes with no reconnect, the call resolves as one of two **different** results, decided by what the Gateway *knows*:
+
+- **`host_unavailable` with `dispatched: false`** only when the Gateway never sent the invoke: the device had no live connection at dispatch time, or the write failed before it left the Gateway. Nothing ran, so retrying is safe.
+- **`interrupted` with `outcomeUnknown: true`** in every other case. That includes an invoke that was sent but never acknowledged: the device may have received it, journaled it, run it and sent an acknowledgment that was lost as the connection dropped. A missing acknowledgment is not evidence that nothing ran. Only the device's journal is, and it isn't reachable until reconnect.
+
+The model must see the difference, because "check before retrying" and "just retry" are different next steps for a `git push`.
+
+**A late reconcile still reports.** If the device reconnects after the call already resolved as `outcomeUnknown`, the journal now knows the answer. The Gateway doesn't rewrite the committed `tool_result`. It appends a late-outcome entry to the conversation ("call X, reported as unknown, did complete: …" or "never arrived"), which is projected to the model on its next turn and shown to the user, and acknowledges the journal entry so the device can drop it.
 
 The rules for tool authors are the ones [parked runs](./conversation-manager/runs.md#parked-runs-durable-waits) already set: memoize an idempotency key for external work before starting it, declare `replay: "safe"` only when a rerun finds the same work, and provide `cancel`.
 

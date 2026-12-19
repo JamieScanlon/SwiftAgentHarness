@@ -297,6 +297,7 @@ Every connection and every control-plane request authenticates as one of a small
 A **session** is a server-side record: `{sessionId, principal, deviceId, createdAt, lastSeenAt, revokedAt?}`. Its bearer token is short-lived and refreshed with the device key. A single-device deployment can mint sessions from a local login and treat the machine as the one implicit device.
 
 - **Identity is resolved server-side from the credential.** Principal, device and trust level are never read from a request body, a header the proxy forgot to strip, or a topic string the client composed.
+- **No anonymous callers on a network listener.** Every connection presents one of the credential kinds above. The embedded transport authenticates as `embedded`. A listener bound only to loopback may accept a local credential instead (the peer's OS user, or a token file readable only by the owner's OS user), minting a session for the implicit local device. A compatibility mode that accepts unauthenticated local callers is a migration aid: off by default for new installs, never available on a non-loopback bind, logged on every use. A revoked device must not be able to fall back to it.
 - **Authenticate once per connection, authorize per subscription** (below), never per message.
 - **Revocation is pushed, not polled.** Revoking a session, a device (all its sessions), an API key or a channel binding closes every live connection authenticated by it with a typed `revoked` close reason, and refuses signals it sends afterwards. "Trust the connection thereafter" holds only until the credential behind the connection is revoked.
 - **Expired is not revoked.** A client whose token expired re-authenticates and resumes from its seq cursor. Requester-authority checks treat an expired session as still valid and a revoked one as refused.
@@ -347,12 +348,12 @@ type CommLayer = {
 
 type DeviceInvokeResult =
   | { kind: "result"; callId: string; value: unknown }
-  | { kind: "host_unavailable"; callId: string; dispatched: false; lastSeenAt?: number }
-  | { kind: "interrupted"; callId: string; outcomeUnknown: true }   // acknowledged, then the connection dropped
+  | { kind: "host_unavailable"; callId: string; dispatched: false; lastSeenAt?: number }   // never sent
+  | { kind: "interrupted"; callId: string; outcomeUnknown: true }   // sent, and no result came back
 ```
 
 - **`invoke` is the only outbound path to a device.** The `device:{id}` adapters under the Tool System, Model Pool and Sub-Agent Pool are backends that call it. None of them holds a socket.
-- **The Communication Layer correlates; it does not retry.** It reports `dispatched: false` when the device was not connected, and `outcomeUnknown` when the connection dropped after the device acknowledged the call. Parking across the gap, the device-side journal and the reconnect `reconcile` handshake are specified in [placement § Device-hosted calls](../placement-and-devices.md#device-hosted-calls-at-most-once-across-disconnects).
+- **The Communication Layer correlates; it does not retry.** It reports `dispatched: false` only when it never sent the call (the device had no live connection, or the write failed locally). A call that was sent and produced no result is `outcomeUnknown`, acknowledged or not, because an acknowledgment can be lost with the connection. Parking across the gap, the device-side journal and the reconnect `reconcile` handshake are specified in [placement § Device-hosted calls](../placement-and-devices.md#device-hosted-calls-at-most-once-across-disconnects).
 - **Replies are not inputs.** Anything a device sends on its own initiative still arrives through the normal inbound path, as a request or a trust-classed input envelope. `invoke` results are correlated replies and are never admitted as conversation input.
 - **Capability manifests are requests.** A device publishes its manifest through an ordinary RPC, authorized by its session and its enrollment grants.
 
