@@ -342,7 +342,8 @@ extension ConversationPersistenceDomain {
         interactionMode: InteractionMode,
         modeProfileID: String? = nil,
         ownerAccountID: UUID? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> ModelConversation {
@@ -355,7 +356,8 @@ extension ConversationPersistenceDomain {
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
             ownerAccountID: ownerAccountID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -570,6 +572,14 @@ extension ConversationPersistenceDomain {
         )
     }
 
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        try stack.conversationManager.harnessSessionPersistence.projectLocations()
+    }
+
+    func assignProject(projectID: String?, deviceID: String, root: String) throws -> ProjectsService.Assignment {
+        try stack.conversationManager.assignProject(projectID: projectID, deviceID: deviceID, root: root)
+    }
+
     func bumpControlPlaneRevision(conversationID: UUID) throws {
         try stack.conversationManager.bumpControlPlaneRevision(conversationID: conversationID)
     }
@@ -612,18 +622,22 @@ extension ConversationPersistenceDomain {
         )
     }
 
-    func recordHarnessPersistenceCwd(conversationID: UUID, cwd: String) throws -> ModelConversation {
-        try stack.conversationManager.recordHarnessPersistenceCwd(conversationID: conversationID, cwd: cwd)
+    @discardableResult
+    func recordWorkspace(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        initiatedBy: String
+    ) throws -> ModelConversation {
+        try stack.recordWorkspace(conversationID: conversationID, workspace: workspace, initiatedBy: initiatedBy)
     }
 
-    func resolveHarnessPersistenceCwdForSideEffects(
-        conversationID: UUID,
-        policy: HarnessWorkspacePolicy
-    ) throws -> String {
-        try stack.conversationManager.resolveHarnessPersistenceCwdForSideEffects(
-            conversationID: conversationID,
-            policy: policy
-        )
+    /// The conversation's workspace with its project id filled in.
+    func attachedWorkspace(conversationID: UUID) throws -> WorkspaceRef? {
+        try stack.conversationManager.ensureWorkspaceAttached(conversationID: conversationID)
+    }
+
+    func resolveGatewayWorkspaceRoot(conversationID: UUID, policy: HarnessWorkspacePolicy) throws -> String {
+        try stack.resolveGatewayWorkspaceRoot(conversationID: conversationID, policy: policy)
     }
 
     func createIsolatedSubAgent(

@@ -9,7 +9,7 @@ extension SlashCommandDispatchService {
             )
         }
         guard let conv = await deps.persistenceDomain.modelConversation(id: conversationID),
-              let cwd = conv.harnessPersistenceCwd else {
+              let workspace = try await deps.persistenceDomain.attachedWorkspace(conversationID: conversationID) else {
             return try await deliverSyntheticSlashAssistantResponse(
                 conversationID: conversationID,
                 content: "No workspace directory is set for this conversation."
@@ -17,7 +17,7 @@ extension SlashCommandDispatchService {
         }
         let context = try memoryService.makeSessionContext(
             conversationID: conversationID,
-            cwd: cwd,
+            workspace: workspace,
             ownerAccountID: conv.ownerAccountID
         )
         if await memoryService.currentSnapshotGeneration(conversationID: conversationID) == 0 {
@@ -55,10 +55,16 @@ extension SlashCommandDispatchService {
 
     func runSlashInitCommand(conversationID: UUID) async throws -> ChatStreamResponse {
         guard let conv = await deps.persistenceDomain.modelConversation(id: conversationID),
-              let cwd = conv.harnessPersistenceCwd else {
+              let workspace = conv.workspace else {
             return try await deliverSyntheticSlashAssistantResponse(
                 conversationID: conversationID,
                 content: "No workspace directory is set for this conversation."
+            )
+        }
+        guard let cwd = workspace.gatewayRoot else {
+            return try await deliverSyntheticSlashAssistantResponse(
+                conversationID: conversationID,
+                content: "This conversation's files are on another device. Ask the agent to create AGENTS.md there."
             )
         }
         let agentsPath = (cwd as NSString).appendingPathComponent("AGENTS.md")

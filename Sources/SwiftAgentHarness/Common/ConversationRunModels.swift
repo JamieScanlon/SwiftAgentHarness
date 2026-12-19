@@ -337,6 +337,7 @@ public struct CancelConversationRunConflictBody: Codable, Sendable, Equatable {
 /// JSON body for `409` when a second append targets a conversation that already has an active run.
 public struct ConversationRunConflictBody: Codable, Sendable, Equatable {
     public static let errorCode = "run_in_progress"
+    public static let workspaceChangeRunInProgressCode = "workspace_change_run_in_progress"
     public static let modeChangeRunInProgressCode = "mode_change_run_in_progress"
     public static let modelOrPromptChangeRunInProgressCode = "model_or_prompt_change_run_in_progress"
 
@@ -346,6 +347,13 @@ public struct ConversationRunConflictBody: Codable, Sendable, Equatable {
 
     public init(conversationID: UUID, activeRunID: UUID) {
         self.code = Self.errorCode
+        self.conversationID = conversationID
+        self.activeRunID = activeRunID
+    }
+
+    /// `409` when a patch moves the conversation to another workspace while a run is active.
+    public init(workspaceChangeBlocked conversationID: UUID, activeRunID: UUID) {
+        self.code = Self.workspaceChangeRunInProgressCode
         self.conversationID = conversationID
         self.activeRunID = activeRunID
     }

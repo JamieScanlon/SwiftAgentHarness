@@ -270,12 +270,12 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         )
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime]
-        let cwd = try withCatalog { try catalog.fetchCatalogConversation(id: conversationID)?.cwd }
+        let workspace = try withCatalog { try catalog.fetchCatalogConversation(id: conversationID)?.workspace }
         let header = SessionJSONLHeader(
             version: SessionJSONLTranscriptFormat.currentWriteHeaderVersion,
             id: conversationID.uuidString,
             timestamp: iso.string(from: Date()),
-            cwd: cwd
+            workspace: workspace
         )
         try SessionJSONLTranscriptWriter.rewriteTranscript(
             fileURL: jsonlURL,
@@ -1119,6 +1119,14 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         try withCatalog { try catalog.upsertStateMeta(key: key, value: value) }
     }
 
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        try withCatalog { try catalog.fetchProjectLocations() }
+    }
+
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws {
+        try withCatalog { try catalog.upsertProjectLocation(location) }
+    }
+
     // MARK: - README SessionBackend
 
     func createConversation(_ params: SessionConversationCreationParams) throws -> SessionCatalogRecord {
@@ -1247,14 +1255,14 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         switch patch.interactionModeRaw { case .unchanged: break; case .set(let v): record.interactionModeRaw = v }
         switch patch.modeProfileID { case .unchanged: break; case .set(let v): record.modeProfileID = v }
         switch patch.source { case .unchanged: break; case .set(let v): record.source = v }
-        switch patch.trustClass { case .unchanged: break; case .set(let v): record.trustClass = v }
+        switch patch.originTrust { case .unchanged: break; case .set(let v): record.originTrust = v }
         switch patch.parentConversationID { case .unchanged: break; case .set(let v): record.parentConversationID = v }
         switch patch.forkAnchorEntryID { case .unchanged: break; case .set(let v): record.forkAnchorEntryID = v }
         switch patch.headEntryId { case .unchanged: break; case .set(let v): record.headEntryId = v }
         switch patch.userID { case .unchanged: break; case .set(let v): record.userID = v }
         switch patch.lifecycleStateRaw { case .unchanged: break; case .set(let v): record.lifecycleStateRaw = v }
         switch patch.title { case .unchanged: break; case .set(let v): record.title = SessionTitleResolution.normalizedStoredTitle(v) }
-        switch patch.cwd { case .unchanged: break; case .set(let v): record.cwd = v }
+        switch patch.workspace { case .unchanged: break; case .set(let v): record.workspace = v }
         switch patch.endedAt { case .unchanged: break; case .set(let v): record.endedAt = v }
         switch patch.endReason { case .unchanged: break; case .set(let v): record.endReason = v }
         switch patch.toolCallCount { case .unchanged: break; case .set(let v): record.toolCallCount = v }

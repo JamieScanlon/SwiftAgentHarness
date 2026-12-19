@@ -144,7 +144,8 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) async throws -> UUID {
@@ -161,7 +162,8 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
             interactionMode: effectiveInteractionMode,
             modeProfileID: modeProfileID,
             ownerAccountID: APISessionContext.authenticatedOwnerAccountID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -199,6 +201,15 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 conversationID: conversationID,
                 expectedRevision: patch.expectedRevision,
                 currentRevision: current.controlPlaneRevision
+            )
+        }
+
+        let requestedWorkspace = try patch.requestedWorkspace?.normalizedForRequest()
+        if let requestedWorkspace, !requestedWorkspace.isSameLocation(as: current.workspace),
+           let activeRunID = await activeStreamingRunID(for: conversationID) {
+            throw ConversationServiceError.conversationWorkspaceChangeRunInProgress(
+                conversationID: conversationID,
+                activeRunID: activeRunID
             )
         }
 
@@ -266,11 +277,15 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 )
             }
         }
-        if let cwd = patch.cwd {
-            _ = try await deps.persistenceDomain.recordHarnessPersistenceCwd(
+        if let requestedWorkspace {
+            try await deps.persistenceDomain.recordWorkspace(
                 conversationID: conversationID,
-                cwd: cwd
+                workspace: requestedWorkspace,
+                initiatedBy: "patch"
             )
+            if !requestedWorkspace.isSameLocation(as: current.workspace) {
+                await orchestratorRuntime.invalidateOrchestrator(for: conversationID)
+            }
         }
         await messaging.refreshProjectedConversationMessages(conversationID: conversationID, baseMessagesOverride: nil)
         if !skipControlPlaneRevisionBump {

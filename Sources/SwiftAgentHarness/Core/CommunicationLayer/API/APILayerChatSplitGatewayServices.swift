@@ -57,9 +57,9 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         try await mapConversationNotFound { try await backend.apiGenerateFullSystemPrompt(conversationID: conversationID, withUserSystemPrompt: userSystemPrompt) }
     }
 
-    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, cwd: String?) async throws -> UUID {
+    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, workspace: WorkspaceRef?) async throws -> UUID {
         try await mapConversationNotFound {
-            try await backend.apiCreateConversation(with: selectedModel, userSystemPrompt: userSystemPrompt, topic: topic, description: description, metadata: metadata, interactionMode: interactionMode, modeProfileID: modeProfileID, cwd: cwd)
+            try await backend.apiCreateConversation(with: selectedModel, userSystemPrompt: userSystemPrompt, topic: topic, description: description, metadata: metadata, interactionMode: interactionMode, modeProfileID: modeProfileID, workspace: workspace)
         }
     }
 
@@ -128,6 +128,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
 
     func apiSecrets() async -> SecretsService? {
         await backend.apiSecrets()
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        await backend.apiProjects()
     }
 
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {

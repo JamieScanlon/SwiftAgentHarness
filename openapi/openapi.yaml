@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.41.0
+  version: 1.42.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -106,6 +106,8 @@ info:
     **v1.40.0:** Restart recovery and parked runs (harness `runs.md`). Request ids: **`requestId`** in the body of **`POST /conversations/{id}/messages`** (and the new run-control routes) is the body spelling of **`Idempotency-Key`**; both sent and different is **400** `RequestIdMismatch`. Ids are stored in the catalog with the effect, so a retry across a restart gets the original answer. **`/messages`** adds **503** `ShuttingDown` (with **`Retry-After`**) while the process drains, and **403** `RequesterNotAuthorized` for a `continue` whose chain opener lost authority. **`ConversationRunInfo`** adds **`continueCause`** (`request` | `restart`), **`crashRestarts`** and **`recovery`** (`ConversationRunRecovery`). New: **`POST /conversations/{id}/runs/{runId}/signals/{key}`** (deliver a signal to a parked call), **`POST /conversations/{id}/pause`** and **`POST /conversations/{id}/resume`**. Parked and paused runs can be cancelled. WebSocket: `run.recovered`, `run.parked` (with a **`park`** summary) and `run.woken` lifecycle events; **`ConversationStatePayload.recovery`** and **`parks`**; `resourceRunStatus` `recovering` and `parked`.
 
     **v1.41.0:** Questions from MCP servers (elicitation). **`GET /conversations/{id}/elicitations`** lists those waiting for a person; answer one by signalling its **`id`** with **`POST /conversations/{id}/runs/{runId}/signals/{key}`**. The call waits parked, so a question outlives a restart.
+
+    **v1.42.0:** Workspaces name a device as well as a path. Create and patch payloads take **`workspace`** (`{deviceId?, root}`); **`cwd`** still works and names a path on the Gateway. A conversation created without one has none, where it used to get the server's own directory. Changing it during a run answers **409** `workspace_change_run_in_progress`. New: **`GET /projects`** lists projects and where each is checked out, and **`PUT /projects/location`** moves one checkout to another project or a new one.
 
 servers:
   - url: "{origin}/api"
@@ -2124,6 +2126,73 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [Conversations]
+      summary: List projects and where each is checked out
+      description: |
+        Checkouts and worktrees of one project share an id, and with it their memory. The id is the project's primary
+        remote, else its first commit, else one the Gateway made up. Most recently used first.
+      responses:
+        "200":
+          description: Known projects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /projects/location:
+    put:
+      operationId: assignProjectLocation
+      tags: [Conversations]
+      summary: Put one checkout under another project, or a new one
+      description: |
+        Keeps two projects that share a remote apart, or joins two that don't. Conversations in that checkout move
+        with it. Memory stays with the project that had it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              properties:
+                deviceId:
+                  type: string
+                  description: Defaults to the Gateway.
+                root:
+                  type: string
+                  description: Any path inside the checkout.
+                projectId:
+                  type: string
+                  description: Omit for a new project.
+      responses:
+        "200":
+          description: Where the checkout belongs now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignment"
+        "400":
+          description: No usable root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
   /approvals/grants:
     get:
       operationId: listStandingGrants
@@ -3764,6 +3833,81 @@ components:
           description: Must match server `controlPlaneRevision` or receive 409 `revision_mismatch`.
         routingToolPolicy:
           $ref: "#/components/schemas/ConversationExplicitToolPolicy"
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
+
+    WorkspaceRequest:
+      type: object
+      required: [root]
+      properties:
+        deviceId:
+          type: string
+          description: The device the files are on. Defaults to `gateway`.
+        root:
+          type: string
+          description: An absolute path on that device.
+
+    WorkspaceRef:
+      type: object
+      required: [deviceId, root]
+      properties:
+        deviceId:
+          type: string
+        root:
+          type: string
+        projectId:
+          type: string
+          description: Shared by every checkout of the project. Set by the server.
+
+    ProjectListResponse:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, locations]
+            properties:
+              id:
+                type: string
+              locations:
+                type: array
+                items:
+                  type: object
+                  required: [deviceId, root, source, lastSeenAt]
+                  properties:
+                    deviceId:
+                      type: string
+                    root:
+                      type: string
+                    source:
+                      type: string
+                      enum: [remote, root-commit, minted, device, user]
+                      description: How the id was decided.
+                    lastSeenAt:
+                      type: string
+                      format: date-time
+
+    ProjectAssignment:
+      type: object
+      required: [projectId, deviceId, root, updatedConversationIds]
+      properties:
+        projectId:
+          type: string
+        deviceId:
+          type: string
+        root:
+          type: string
+        updatedConversationIds:
+          type: array
+          items:
+            type: string
+            format: uuid
 
     ConversationExplicitToolPolicy:
       type: object
@@ -5266,6 +5410,12 @@ components:
           type: string
         modeProfileID:
           type: string
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
 
     UpdateToolOverridesRequest:
       type: object

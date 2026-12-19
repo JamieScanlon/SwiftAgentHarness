@@ -941,7 +941,7 @@ public actor OrchestratorRuntimeService {
         }
         let workspaceRoot: String?
         if let conv = activeConversation {
-            workspaceRoot = try? await deps.persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
+            workspaceRoot = try? await deps.persistenceDomain.resolveGatewayWorkspaceRoot(
                 conversationID: conv.id,
                 policy: deps.workspacePolicy
             )
@@ -949,13 +949,18 @@ public actor OrchestratorRuntimeService {
             workspaceRoot = nil
         }
         if let workspaceRoot {
+            var workspace = WorkspaceRef.gateway(root: workspaceRoot)
+            if let conv = activeConversation,
+               let attached = try? await deps.persistenceDomain.attachedWorkspace(conversationID: conv.id) {
+                workspace = attached
+            }
             let memoryService = (deps.contextEngine as? DefaultContextEngine)?.memoryService
             var memoryDirectory: URL?
             var userMemoryDirectory: URL?
             if let memoryService, let conv = activeConversation,
                let context = try? memoryService.makeSessionContext(
                    conversationID: conv.id,
-                   cwd: workspaceRoot,
+                   workspace: workspace,
                    ownerAccountID: conv.ownerAccountID
                ) {
                 memoryDirectory = context.memoryDirectory
@@ -1057,11 +1062,7 @@ public actor OrchestratorRuntimeService {
             let workshopConfig = deps.configurationSet.skillWorkshop
             if workshopConfig.enabled,
                let skillsPath = deps.configurationSet.promptAssembly.skillsFolderPath {
-                let gitRoot = GitRootResolver.canonicalGitRoot(for: workspaceRoot)
-                let workspaceKey = AgentMemoryPathResolver.sanitizedProjectKey(
-                    canonicalGitRoot: gitRoot,
-                    cwd: workspaceRoot
-                )
+                let workspaceKey = workspace.projectDirectoryKey
                 let skillsRoot = URL(fileURLWithPath: skillsPath)
                 let store = SkillWorkshopProposalStore(workspaceKey: workspaceKey, config: workshopConfig)
                 let workshopService = SkillWorkshopService(

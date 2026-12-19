@@ -78,7 +78,7 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     /// Projected transcript for ``conversationID``.
     func apiListMessagesThrowing(conversationID: UUID) async throws -> [Message]
     func apiGenerateFullSystemPrompt(conversationID: UUID?, withUserSystemPrompt userSystemPrompt: String?) async throws -> String
-    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, cwd: String?) async throws -> UUID
+    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, workspace: WorkspaceRef?) async throws -> UUID
     func apiUpdateConversationMetadata(conversationID: UUID, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode?, modeProfileID: String?) async throws
     func apiUpdateConversationModelAndUserPrompt(conversationID: UUID, model: Model?, userSystemPrompt: String?) async throws
     func apiListAvailableTools() async throws -> [AvailableToolInfo]
@@ -96,6 +96,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiComputerUseControl() async -> ComputerUseControlService?
     /// The secrets backend, for answering masked credential prompts; nil when the host has none.
     func apiSecrets() async -> SecretsService?
+    /// The projects conversations work in; nil when this boundary has no session store.
+    func apiProjects() async -> ProjectsService?
     /// A blob this conversation references: an attachment, a message image, or an image on a pending approval card.
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
     func apiPushCompletionAnnouncement(
@@ -223,7 +225,7 @@ extension APILayerConversationManaging {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: nil,
-            cwd: nil
+            workspace: nil
         )
     }
 
@@ -617,9 +619,9 @@ extension APILayerConversationManaging {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?
+        workspace: WorkspaceRef?
     ) async throws -> UUID {
-        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, cwd)
+        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, workspace)
         throw APILayerConversationAPIError.unsupported
     }
 
@@ -669,6 +671,10 @@ extension APILayerConversationManaging {
     }
 
     func apiSecrets() async -> SecretsService? {
+        nil
+    }
+
+    func apiProjects() async -> ProjectsService? {
         nil
     }
 

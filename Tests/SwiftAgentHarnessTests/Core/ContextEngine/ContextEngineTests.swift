@@ -246,7 +246,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let baseMessages = [Message(id: UUID(), role: .system, content: "system", timestamp: Date(), toolCalls: [])]
         let policy = ContextEngineProjectionPolicyInput(
             systemPromptAssemblyPolicy: ContextEngineSystemPromptAssemblyPolicyInput(
@@ -319,7 +319,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let context = try service.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await service.bootstrapSession(context: context)
         let largeBody = String(repeating: "x", count: 10_000)
@@ -417,7 +417,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let context = try service.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await service.bootstrapSession(context: context)
         try """
@@ -786,7 +786,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "seed prompt"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let policy = ContextEngineProjectionPolicyInput(
             systemPromptAssemblyPolicy: ContextEngineSystemPromptAssemblyPolicyInput(
                 resolvedModeProfile: ResolvedModeProfile(
@@ -1081,7 +1081,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let longBody = String(repeating: "token ", count: 8000)
@@ -1167,7 +1167,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         await memoryService.registerActiveMemoryCapability(
@@ -1259,7 +1259,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let longBody = String(repeating: "token ", count: 8000)
@@ -1346,7 +1346,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1441,7 +1441,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1535,7 +1535,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1622,7 +1622,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1714,7 +1714,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1838,7 +1838,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let messages = Self.longTranscriptForFlushTests()
@@ -1927,7 +1927,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -2049,7 +2049,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 

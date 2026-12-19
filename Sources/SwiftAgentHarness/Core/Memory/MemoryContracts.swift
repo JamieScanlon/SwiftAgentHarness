@@ -9,7 +9,8 @@ enum MemoryChatType: String, Sendable, Codable, Equatable {
 
 struct MemorySessionContext: Sendable, Equatable {
     let conversationID: UUID
-    let cwd: String
+    /// The workspace this was built for. Its files are on this machine only when ``WorkspaceRef/isOnGateway`` is true.
+    let workspace: WorkspaceRef
     let canonicalGitRoot: String?
     let memoryDirectory: URL
     let userMemoryDirectory: URL
@@ -19,7 +20,7 @@ struct MemorySessionContext: Sendable, Equatable {
 
     init(
         conversationID: UUID,
-        cwd: String,
+        workspace: WorkspaceRef,
         canonicalGitRoot: String?,
         memoryDirectory: URL,
         userMemoryDirectory: URL? = nil,
@@ -28,7 +29,7 @@ struct MemorySessionContext: Sendable, Equatable {
         ownerAccountID: UUID? = nil
     ) {
         self.conversationID = conversationID
-        self.cwd = cwd
+        self.workspace = workspace
         self.canonicalGitRoot = canonicalGitRoot
         self.memoryDirectory = memoryDirectory
         if let userMemoryDirectory {

@@ -63,6 +63,11 @@ public actor DefaultMemoryService: MemoryServicing {
         return blocks
     }
 
+    /// The workspace the conversation's memory and instructions were last loaded for.
+    func sessionWorkspace(conversationID: UUID) async -> WorkspaceRef? {
+        await capabilityRegistry.activeCapability().runtime.sessionContext(for: conversationID)?.workspace
+    }
+
     func systemPromptBlocks(conversationID: UUID) async -> MemorySystemPromptBlocks? {
         await capabilityRegistry.activeCapability().runtime.systemPromptBlocks(conversationID: conversationID)
     }
@@ -481,10 +486,22 @@ public actor DefaultMemoryService: MemoryServicing {
         ownerAccountID: UUID? = nil,
         chatType: MemoryChatType = .direct
     ) throws -> MemorySessionContext {
-        let gitRoot = GitRootResolver.canonicalGitRoot(for: cwd)
+        try makeSessionContext(
+            conversationID: conversationID,
+            workspace: .gateway(root: cwd),
+            ownerAccountID: ownerAccountID,
+            chatType: chatType
+        )
+    }
+
+    nonisolated func makeSessionContext(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        ownerAccountID: UUID? = nil,
+        chatType: MemoryChatType = .direct
+    ) throws -> MemorySessionContext {
         let memoryDir = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: gitRoot,
-            cwd: cwd,
+            projectKey: workspace.projectDirectoryKey,
             ownerAccountID: ownerAccountID,
             tenancyPolicy: tenancyPolicy
         )
@@ -494,8 +511,8 @@ public actor DefaultMemoryService: MemoryServicing {
         )
         return MemorySessionContext(
             conversationID: conversationID,
-            cwd: cwd,
-            canonicalGitRoot: gitRoot,
+            workspace: workspace,
+            canonicalGitRoot: workspace.gatewayRoot.flatMap { GitRootResolver.canonicalGitRoot(for: $0) },
             memoryDirectory: memoryDir,
             userMemoryDirectory: userMemoryDir,
             chatType: chatType,
@@ -509,7 +526,7 @@ public actor DefaultMemoryService: MemoryServicing {
         recalled: String
     ) async throws -> MemorySystemPromptBlocks {
         let project = ProjectInstructionLoader.load(
-            cwd: context.cwd,
+            cwd: context.workspace.gatewayRoot,
             canonicalGitRoot: context.canonicalGitRoot,
             managedPath: config.managedInstructionsPath,
             userConfigDir: userConfigDir

@@ -17,7 +17,7 @@ struct HarnessWorkspaceResolverTests {
             messages: [],
             systemPrompt: "sys"
         )
-        conversation.harnessPersistenceCwd = cwd
+        conversation.workspace = cwd.map { .gateway(root: $0) }
         return conversation
     }
 
@@ -48,11 +48,27 @@ struct HarnessWorkspaceResolverTests {
         #expect(HarnessWorkspaceResolver.resolveForPromptContext(conversation: conversation) == nil)
     }
 
-    @Test("normalized cwd trims whitespace and rejects empty")
-    func normalizedCwdTrims() {
-        #expect(HarnessWorkspaceResolver.normalizedCwd("  /a/b  ") == "/a/b")
-        #expect(HarnessWorkspaceResolver.normalizedCwd("   ") == nil)
-        #expect(HarnessWorkspaceResolver.normalizedCwd(nil) == nil)
+    @Test("a workspace is trimmed, and needs both a device and a root")
+    func workspaceNormalizes() {
+        #expect(WorkspaceRef.gateway(root: "  /a/b  ", projectId: " ").normalized() == .gateway(root: "/a/b"))
+        #expect(WorkspaceRef.gateway(root: "   ").normalized() == nil)
+        #expect(WorkspaceRef(deviceId: "", root: "/a").normalized() == nil)
+    }
+
+    @Test("files on another device are never looked for on this one, even with the ambient fallback on")
+    func otherDevice() {
+        var conversation = makeConversation(cwd: nil)
+        conversation.workspace = WorkspaceRef(deviceId: "laptop", root: "/")
+        #expect(HarnessWorkspaceResolver.resolveForPromptContext(conversation: conversation) == nil)
+        #expect(throws: ConversationServiceError.workspaceOnAnotherDevice(
+            conversationID: conversation.id,
+            deviceID: "laptop"
+        )) {
+            _ = try HarnessWorkspaceResolver.resolveForSideEffects(
+                conversation: conversation,
+                policy: HarnessWorkspacePolicy(allowAmbientWorkspaceFallback: true)
+            )
+        }
     }
 
     @Test("sanctioned ambient resolves when policy allows fallback")

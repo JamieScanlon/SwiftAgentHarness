@@ -56,6 +56,27 @@ extension ConversationManager {
         return Set(loads.filter { $0.sequence <= anchorSequence }.flatMap(\.names))
     }
 
+    /// The workspace the parent had at the split anchor. `nil` when the parent's workspace never changed, or had not
+    /// been set by then, in which case its current one applies.
+    func inheritedWorkspaceForSplitAnchor(parentConversationID: UUID, anchorMessageID: UUID) -> WorkspaceRef? {
+        guard let transcript = try? harnessSessionPersistence.readTranscriptEntries(conversationID: parentConversationID, request: .full),
+              let anchorSequence = try? harnessSessionPersistence.transcriptEntry(
+                  conversationID: parentConversationID,
+                  messageID: anchorMessageID
+              ).sequence
+        else { return nil }
+        let changes = transcript.compactMap { entry -> (sequence: Int, payload: WorkspaceChangedEventPayload)? in
+            guard entry.type == .conversationJournal,
+                  let envelope = try? SessionTranscriptJournalEnvelopeCodec.decode(entry.payloadJSON),
+                  envelope.kind == ConversationEventKind.workspaceChanged.rawValue,
+                  let payload = ConversationEventCodec.decode(WorkspaceChangedEventPayload.self, from: envelope.innerPayloadJSON)
+            else { return nil }
+            return (entry.sequence, payload)
+        }
+        if let latest = changes.last(where: { $0.sequence <= anchorSequence }) { return latest.payload.to }
+        return changes.first?.payload.from
+    }
+
     func resolveInheritedModeSnapshotForSplitAnchor(
         parentConversationID: UUID,
         anchorMessageID: UUID,

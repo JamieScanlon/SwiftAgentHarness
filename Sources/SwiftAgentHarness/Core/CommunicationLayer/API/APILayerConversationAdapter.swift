@@ -19,6 +19,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
     private let subAgentCompletion: any SubAgentCompletionIngressServicing
     private let computerUse: ComputerUseInstallation?
     private let secrets: SecretsService?
+    private let projects: ProjectsService?
 
     init(
         catalog: any ConversationCatalogServicing,
@@ -31,8 +32,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing,
         subAgentCompletion: any SubAgentCompletionIngressServicing,
         computerUse: ComputerUseInstallation? = nil,
-        secrets: SecretsService? = nil
+        secrets: SecretsService? = nil,
+        projects: ProjectsService? = nil
     ) {
+        self.projects = projects
         self.secrets = secrets
         self.catalog = catalog
         self.controlPlane = controlPlane
@@ -174,7 +177,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?
+        workspace: WorkspaceRef?
     ) async throws -> UUID {
         try await controlPlane.createConversation(
             with: selectedModel,
@@ -184,7 +187,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )
@@ -264,6 +268,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
 
     func apiSecrets() async -> SecretsService? {
         secrets
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        projects
     }
 
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {

@@ -40,7 +40,8 @@ protocol ConversationControlPlaneServicing: Sendable {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel,
         lineageKind: ConversationLineageKind,
         origin: ConversationOrigin
     ) async throws -> UUID
@@ -79,7 +80,7 @@ extension ConversationControlPlaneServicing {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String? = nil
+        workspace: WorkspaceRef? = nil
     ) async throws -> UUID {
         try await createConversation(
             with: selectedModel,
@@ -89,7 +90,8 @@ extension ConversationControlPlaneServicing {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )

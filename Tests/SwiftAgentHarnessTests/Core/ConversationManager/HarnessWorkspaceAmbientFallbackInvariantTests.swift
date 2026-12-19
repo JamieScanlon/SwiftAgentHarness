@@ -15,20 +15,16 @@ struct HarnessWorkspaceAmbientFallbackInvariantTests {
 
     private static let sourcesRoot = repositoryRoot.appendingPathComponent("Sources/SwiftAgentHarness")
 
+    /// Each of these uses the process's directory only when the host's policy allows it.
     private static let allowedRelativePaths: Set<String> = [
+        "Core/ContextEngine/DefaultContextEngine.swift",
+        "Core/ConversationManager/HarnessRuntimeSession.swift",
         "Core/ConversationManager/HarnessWorkspaceResolver.swift",
-        "Core/ConversationManager/ConversationManager.swift",
-        "Core/Memory/MemoryCLI.swift",
-        "Backends/ExecutionEnvironments/ExecutablePathResolver.swift",
     ]
 
-    @Test("production sources do not use harnessPersistenceCwd ambient fallback outside allowlist")
-    func harnessPersistenceCwdAmbientFallbackInventory() throws {
-        let violations = try Self.findViolations(pattern: "harnessPersistenceCwd ?? FileManager.default.currentDirectoryPath")
-        #expect(violations.isEmpty)
-        if !violations.isEmpty {
-            Issue.record("Unexpected ambient cwd fallback sites: \(violations.joined(separator: ", "))")
-        }
+    @Test("the process's own directory is only looked up behind the workspace policy")
+    func ambientLookupInventory() throws {
+        #expect(try Self.findViolations(pattern: "ambientIfKnown(") == [])
     }
 
     private static func findViolations(pattern: String) throws -> [String] {

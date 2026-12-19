@@ -974,21 +974,23 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
 
     private func ensureMemoryBootstrapped(conversation: ModelConversation, policy: HarnessWorkspacePolicy) async {
         guard let memoryService else { return }
-        let generation = await memoryService.currentSnapshotGeneration(conversationID: conversation.id)
-        guard generation == 0 else { return }
-        let cwd: String
-        if let recorded = HarnessWorkspaceResolver.recordedCwd(on: conversation) {
-            cwd = recorded
+        let workspace: WorkspaceRef
+        if let recorded = conversation.workspace {
+            workspace = recorded
         } else if policy.allowAmbientWorkspaceFallback,
                   let ambient = HarnessWorkspaceResolver.ambientIfKnown() {
-            cwd = ambient
+            workspace = .gateway(root: ambient)
         } else {
             return
+        }
+        if await memoryService.currentSnapshotGeneration(conversationID: conversation.id) != 0 {
+            let loaded = await memoryService.sessionWorkspace(conversationID: conversation.id)
+            guard let loaded, workspace != loaded else { return }
         }
         do {
             let context = try memoryService.makeSessionContext(
                 conversationID: conversation.id,
-                cwd: cwd,
+                workspace: workspace,
                 ownerAccountID: conversation.ownerAccountID
             )
             _ = try await memoryService.bootstrapSession(context: context)

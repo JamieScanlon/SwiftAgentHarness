@@ -43,7 +43,7 @@ struct APILayerConversationAdapterTests {
             metadata: nil,
             interactionMode: .chat,
             modeProfileID: nil,
-            cwd: nil
+            workspace: nil
         )
 
         let created = await adapter.apiGetConversation(id: conversationID)
@@ -89,7 +89,7 @@ struct APILayerConversationAdapterTests {
             metadata: nil,
             interactionMode: .chat,
             modeProfileID: nil,
-            cwd: nil
+            workspace: nil
         )
 
         _ = try await adapter.apiListAvailableTools(conversationID: conversationID)

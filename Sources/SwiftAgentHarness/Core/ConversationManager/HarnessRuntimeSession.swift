@@ -122,6 +122,7 @@ public actor HarnessRuntimeSession {
     /// Conversation-plane persistence (**Strategy A** — ``ConversationPersistenceDomain``).
     internal let persistenceDomain: ConversationPersistenceDomain
     var conversationDomainServices: ConversationDomainServiceBundle { services.conversationDomainServices }
+    var projectsService: ProjectsService { services.projectsService }
     /// Optional fan-out for `conversation/{id}/events` checkpoint envelopes (wired from ``CommunicationLayer`` at startup).
     internal var conversationTopicPublisher: (any ConversationTopicPublishing)?
     /// Optional fan-out for `subagent/{conversationId}/{path}/{events|state}` lifecycle publications.
@@ -1048,7 +1049,8 @@ public actor HarnessRuntimeSession {
         metadata: JSON? = nil,
         interactionMode: InteractionMode = .chat,
         modeProfileID: String? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) async throws -> UUID {
@@ -1060,7 +1062,8 @@ public actor HarnessRuntimeSession {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )

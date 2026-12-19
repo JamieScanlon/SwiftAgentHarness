@@ -471,6 +471,20 @@
     },
     {
       "method": "GET",
+      "path": "/api/projects",
+      "tenancy_guard": "createMutation",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerProjectsModule.swift",
+      "handler_anchor": "projectsPath.get {"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/projects/location",
+      "tenancy_guard": "createMutation",
+      "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerProjectsModule.swift",
+      "handler_anchor": "projectsPath.put(\"location\")"
+    },
+    {
+      "method": "GET",
       "path": "/api/approvals/grants",
       "tenancy_guard": "collectionScope",
       "source_file": "Sources/SwiftAgentHarness/Core/CommunicationLayer/API/APILayerStandingGrantsModule.swift",

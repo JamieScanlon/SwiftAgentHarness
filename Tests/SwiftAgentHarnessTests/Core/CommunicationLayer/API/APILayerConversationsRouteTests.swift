@@ -121,11 +121,114 @@ struct APILayerConversationsRouteTests {
 
             let createdID = try #require(UUID(uuidString: createdConversationID))
             let conversation = try #require(await runtimeSession.modelConversation(id: createdID))
-            #expect(conversation.harnessPersistenceCwd == "/trusted/rest/root")
+            #expect(conversation.workspace?.root == "/trusted/rest/root")
         }
     }
 
-    @Test("POST /api/conversations without cwd still succeeds and uses the default")
+    @Test("POST /api/conversations takes a workspace by device and root")
+    func conversationCreateTakesWorkspace() async throws {
+        let container = try APILayerRESTRouteTestSupport.makeContainer()
+        let runtimeSession = APILayerRESTRouteTestSupport.makeChatManager(container: container)
+        let model = APILayerRESTRouteTestSupport.makeTestModel()
+        let modelProvider = APILayerRESTStubModelProvider(models: [model])
+        let api = APILayer(port: 0)
+
+        try await withApp { app in
+            await api.configureRoutesForTesting(app: app, runtimeSession: runtimeSession, modelProvider: modelProvider)
+            let prefix = #"{"modelRef":"\#(model.id.uuidString)","#
+            var createdID: UUID?
+            try await app.testing().test(.POST, "/api/conversations", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(string: prefix + #""cwd":"/ignored","workspace":{"root":"/named/root","projectId":"claimed"}}"#)
+            }, afterResponse: { res async throws in
+                #expect(res.status == .ok)
+                let body = try JSONSerialization.jsonObject(with: Data(res.body.readableBytesView)) as? [String: Any]
+                createdID = (body?["conversationID"] as? String).flatMap(UUID.init(uuidString:))
+            })
+            let id = try #require(createdID)
+            let conversation = try #require(await runtimeSession.modelConversation(id: id))
+            #expect(conversation.workspace?.root == "/named/root")
+            #expect(conversation.workspace?.isOnGateway == true)
+            #expect(conversation.workspace?.projectId != "claimed")
+
+            for root in ["", "relative"] {
+                try await app.testing().test(.POST, "/api/conversations", beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = .init(string: prefix + #""workspace":{"root":"\#(root)"}}"#)
+                }, afterResponse: { res async in
+                    #expect(res.status == .badRequest)
+                })
+            }
+        }
+    }
+
+    @Test("PATCH /api/conversations/:id refuses a relative workspace and keeps the old one")
+    func patchRefusesRelativeWorkspace() async throws {
+        let container = try APILayerRESTRouteTestSupport.makeContainer()
+        let runtimeSession = APILayerRESTRouteTestSupport.makeChatManager(container: container)
+        let model = APILayerRESTRouteTestSupport.makeTestModel()
+        let id = try await runtimeSession.createConversation(with: model, userSystemPrompt: "sys", workspace: .gateway(root: "/kept"))
+        let revision = try #require(await runtimeSession.modelConversation(id: id)).controlPlaneRevision
+        let api = APILayer(port: 0)
+        try await withApp { app in
+            await api.configureRoutesForTesting(app: app, runtimeSession: runtimeSession, modelProvider: APILayerRESTStubModelProvider(models: [model]))
+            try await app.testing().test(.PATCH, "/api/conversations/\(id)", beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = .init(string: #"{"expectedRevision":\#(revision),"workspace":{"root":"relative"}}"#)
+            }, afterResponse: { res async in
+                #expect(res.status == .badRequest)
+                #expect(res.body.string.contains("absolute path"))
+            })
+        }
+        #expect(await runtimeSession.modelConversation(id: id)?.workspace?.root == "/kept")
+    }
+
+    @Test("Projects can be listed, split and joined again, and their conversations follow")
+    func projectRoutes() async throws {
+        let container = try APILayerRESTRouteTestSupport.makeContainer()
+        let runtimeSession = APILayerRESTRouteTestSupport.makeChatManager(container: container)
+        let model = APILayerRESTRouteTestSupport.makeTestModel()
+        let root = "/projects-route/\(UUID().uuidString)"
+        let other = WorkspaceRef(deviceId: "laptop", root: root, projectId: "example.test/app")
+        let here = try await runtimeSession.createConversation(with: model, userSystemPrompt: "sys", workspace: .gateway(root: root))
+        let there = try await runtimeSession.createConversation(with: model, userSystemPrompt: "sys", workspace: other)
+        let minted = try #require(await runtimeSession.modelConversation(id: here)?.workspace?.projectId)
+        let api = APILayer(port: 0)
+        try await withApp { app in
+            await api.configureRoutesForTesting(app: app, runtimeSession: runtimeSession, modelProvider: APILayerRESTStubModelProvider(models: [model]))
+            func assign(_ body: String) async throws -> ProjectsService.Assignment? {
+                var assignment: ProjectsService.Assignment?
+                try await app.testing().test(.PUT, "/api/projects/location", beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = .init(string: body)
+                }, afterResponse: { res async in
+                    if res.status == .ok { assignment = try? JSONDecoder().decode(ProjectsService.Assignment.self, from: Data(res.body.readableBytesView)) }
+                    else { #expect(res.status == .badRequest) }
+                })
+                return assignment
+            }
+            try await app.testing().test(.GET, "/api/projects", afterResponse: { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains(minted))
+                #expect(res.body.string.contains("laptop"))
+            })
+
+            let joined = try await assign(#"{"root":"\#(root)","projectId":"example.test/app"}"#)
+            #expect(joined?.projectId == "example.test/app")
+            #expect(joined?.updatedConversationIds == [here])
+            #expect(await runtimeSession.modelConversation(id: here)?.workspace?.projectId == "example.test/app")
+
+            let split = try await assign(#"{"deviceId":"laptop","root":"\#(root)"}"#)
+            #expect(split?.updatedConversationIds == [there])
+            #expect(await runtimeSession.modelConversation(id: there)?.workspace?.projectId == split?.projectId)
+            #expect(await runtimeSession.modelConversation(id: here)?.workspace?.projectId == "example.test/app")
+
+            #expect(try await assign(#"{"root":"relative"}"#) == nil)
+            #expect(try await assign("{}") == nil)
+        }
+    }
+
+    @Test("POST /api/conversations without a workspace succeeds and assumes none")
     func conversationCreateWithoutCwdSucceeds() async throws {
         let container = try APILayerRESTRouteTestSupport.makeContainer()
         let runtimeSession = APILayerRESTRouteTestSupport.makeChatManager(container: container)
@@ -151,7 +254,7 @@ struct APILayerConversationsRouteTests {
 
             let createdID = try #require(UUID(uuidString: createdConversationID))
             let conversation = try #require(await runtimeSession.modelConversation(id: createdID))
-            #expect(conversation.harnessPersistenceCwd != "/trusted/rest/root")
+            #expect(conversation.workspace == nil)
         }
     }
 

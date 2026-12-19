@@ -11,6 +11,7 @@ public struct HarnessRuntimeGraph {
     let subAgentCompletion: any SubAgentCompletionIngressServicing
     var computerUse: ComputerUseInstallation?
     var secrets: SecretsService?
+    var projects: ProjectsService?
 }
 
 /// Explicit gateway service instances built without a monolithic host owner.
@@ -27,6 +28,7 @@ public struct HarnessServiceGraph {
     let runtime: any APILayerChatRuntimeManaging
     var computerUse: ComputerUseInstallation?
     var secrets: SecretsService?
+    var projects: ProjectsService?
 
     var conversationAdapter: APILayerConversationAdapter {
         APILayerConversationAdapter(
@@ -40,7 +42,8 @@ public struct HarnessServiceGraph {
             subAgentLifecycle: subAgentLifecycle,
             subAgentCompletion: subAgentCompletion,
             computerUse: computerUse,
-            secrets: secrets
+            secrets: secrets,
+            projects: projects
         )
     }
 
@@ -78,7 +81,8 @@ public enum SplitGatewayServiceFactory {
                 conversationReplay: runtimeGraph.conversationReplay
             ),
             computerUse: runtimeGraph.computerUse,
-            secrets: runtimeGraph.secrets
+            secrets: runtimeGraph.secrets,
+            projects: runtimeGraph.projects
         )
     }
 
@@ -122,7 +126,8 @@ public enum SplitGatewayServiceFactory {
             subAgentCompletionHost: subAgentCompletionHost,
             subAgentCompletion: subAgentCompletion,
             computerUse: services.subAgentSpawnService.deps.computerUse,
-            secrets: services.subAgentSpawnService.deps.secrets
+            secrets: services.subAgentSpawnService.deps.secrets,
+            projects: services.projectsService
         )
     }
 
@@ -142,7 +147,8 @@ public enum SplitGatewayServiceFactory {
             subAgentCompletionHost: subAgentCompletionHost,
             subAgentCompletion: subAgentCompletion,
             computerUse: host.runtimeDependencies.computerUse,
-            secrets: host.runtimeDependencies.secrets
+            secrets: host.runtimeDependencies.secrets,
+            projects: await host.projectsService
         )
     }
 

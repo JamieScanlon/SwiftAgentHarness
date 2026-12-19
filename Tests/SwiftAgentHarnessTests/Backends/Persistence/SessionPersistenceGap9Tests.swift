@@ -31,7 +31,7 @@ struct SessionPersistenceGap9Tests {
         #expect(parsed.entries[0].type == .message)
     }
 
-    @Test func parseTranscriptV2HeaderWithCwd() throws {
+    @Test func parseTranscriptV2HeaderWithARetiredField() throws {
         let cid = UUID()
         let header =
             #"{"cwd":"/tmp/demo","id":"\#(cid.uuidString)","timestamp":"2020-01-02T00:00:00Z","type":"session","version":2}"#
@@ -39,7 +39,7 @@ struct SessionPersistenceGap9Tests {
         let text = header + "\n" + body
         let parsed = try SessionJSONLTranscriptReader.parseTranscript(from: text)
         #expect(parsed.header.version == 2)
-        #expect(parsed.header.cwd == "/tmp/demo")
+        #expect(parsed.header.id == cid.uuidString)
         #expect(parsed.entries.count == 1)
     }
 

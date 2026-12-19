@@ -20,7 +20,7 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
         guard let conversation = await deps.persistenceDomain.modelConversation(id: request.parentConversationID) else {
             return DefaultACPClientDelegate(autoApprovePermissions: false)
         }
-        guard let workspaceRoot = try? await deps.persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
+        guard let workspaceRoot = try? await deps.persistenceDomain.resolveGatewayWorkspaceRoot(
             conversationID: conversation.id,
             policy: deps.workspacePolicy
         ) else {
@@ -35,7 +35,8 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
         if let memoryService,
            let context = try? memoryService.makeSessionContext(
             conversationID: conversation.id,
-            cwd: workspaceRoot,
+            workspace: await deps.persistenceDomain.modelConversation(id: conversation.id)?.workspace
+                ?? .gateway(root: workspaceRoot),
             ownerAccountID: conversation.ownerAccountID
            ) {
             memoryDirectory = context.memoryDirectory

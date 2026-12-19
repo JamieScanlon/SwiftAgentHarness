@@ -15,10 +15,10 @@ struct SubAgentModeProfileConversationPrunerTests {
         SessionConversationCreationParams(
             agentId: SessionPersistenceLayout.defaultAgentId,
             source: "test",
-            trustClass: "user",
+            originTrust: .userDirect,
             parentConversationID: parent,
             forkAnchorMessageID: nil,
-            cwd: nil,
+            workspace: nil,
             modelName: "test-model",
             interactionModeRaw: InteractionMode.agent.rawValue,
             modeProfileID: modeProfileID,

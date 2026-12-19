@@ -37,7 +37,7 @@ struct SlashCommandActiveMemoryTests {
             let conversationID = try await manager.createConversation(
                 with: model,
                 userSystemPrompt: "sys",
-                cwd: workRoot.path
+                workspace: .gateway(root: workRoot.path)
             )
             let control = ActiveMemoryControlStore(rootDirectory: controlRoot)
             try await body(manager, conversationID, control)

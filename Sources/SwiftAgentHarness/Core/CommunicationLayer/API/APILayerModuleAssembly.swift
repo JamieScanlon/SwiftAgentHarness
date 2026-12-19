@@ -12,6 +12,7 @@ enum APILayerModuleAssembly {
             APILayerStandingGrantsModule(),
             APILayerComputerUseModule(),
             APILayerSecretsModule(),
+            APILayerProjectsModule(),
         ]
     }
 }

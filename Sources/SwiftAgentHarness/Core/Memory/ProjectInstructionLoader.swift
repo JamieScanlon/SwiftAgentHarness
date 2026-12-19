@@ -11,7 +11,7 @@ enum ProjectInstructionLoader {
     }
 
     static func load(
-        cwd: String,
+        cwd: String?,
         canonicalGitRoot: String?,
         managedPath: String?,
         userConfigDir: URL,

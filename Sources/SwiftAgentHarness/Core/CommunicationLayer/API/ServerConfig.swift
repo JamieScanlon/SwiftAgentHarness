@@ -104,7 +104,7 @@ public struct ServerConfig {
     public var engineArtifactMaxUploadBytes: Int = 16_777_216
     /// Optional override for Application Support directory naming and related on-disk layout.
     public var hostLayout: HarnessHostLayout? = nil
-    /// When true, CLI/embedded hosts may resolve sanctioned ambient workspace and backfill ``ModelConversation/harnessPersistenceCwd`` once.
+    /// When true, CLI/embedded hosts may resolve sanctioned ambient workspace and record it as ``ModelConversation/workspace`` once.
     public var allowAmbientWorkspaceFallback: Bool = false
 
     public init(

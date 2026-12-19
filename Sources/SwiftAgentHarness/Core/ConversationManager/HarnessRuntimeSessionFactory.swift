@@ -31,6 +31,14 @@ public enum HarnessRuntimeSessionFactory {
         let sessionProjectionRuntimeService: SessionProjectionRuntimeService
         let orchestratorSessionRuntimeService: OrchestratorSessionRuntimeService
         public let channelRegistryHolder: ChannelRegistryHolder
+
+        var projectsService: ProjectsService {
+            let runtime = orchestratorRuntimeService
+            return ProjectsService(
+                persistenceDomain: runtime.deps.persistenceDomain,
+                invalidateOrchestrator: { await runtime.invalidateOrchestrator(for: $0) }
+            )
+        }
     }
 
     static func makeForTesting(

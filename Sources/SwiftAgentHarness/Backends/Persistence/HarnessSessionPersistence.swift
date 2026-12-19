@@ -215,6 +215,11 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     func getStateMetaValue(key: String) throws -> String?
     func setStateMetaValue(key: String, value: String) throws
 
+    /// Every known place a project is checked out, across devices.
+    func projectLocations() throws -> [ProjectLocationRecord]
+    /// Records a location, replacing what was known about the same device and root.
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws
+
     /// README `agent_dir`.
     func sessionAgentDirectory(agentId: String) throws -> URL
 
@@ -627,6 +632,15 @@ extension HarnessSessionPersistence {
         _ = key
         _ = value
         throw SessionPersistenceError.unsupportedOperation("setStateMetaValue")
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        throw SessionPersistenceError.unsupportedOperation("projectLocations")
+    }
+
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws {
+        _ = location
+        throw SessionPersistenceError.unsupportedOperation("recordProjectLocation")
     }
 
     func sessionAgentDirectory(agentId: String) throws -> URL {

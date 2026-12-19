@@ -1915,6 +1915,8 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 var headers = HTTPHeaders()
                 headers.add(name: .contentType, value: "application/json")
                 return Response(status: .ok, headers: headers, body: .init(data: data))
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
             } catch {
                 if let conflict = APILayer.restConflictResponse(for: error) {
                     return conflict
@@ -2047,6 +2049,16 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 return APILayerRESTErrorResponse.error(status: .badRequest, message: "Model not found: \(rawRef)")
             }
 
+            let workspace: WorkspaceRef?
+            do {
+                let requested = convoRequest.workspace ?? convoRequest.cwd.flatMap { path in
+                    path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : WorkspaceRequest(root: path)
+                }
+                workspace = try requested?.normalizedForRequest()
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
+            }
+
             let newConversationID = try await dependencies.conversation.apiCreateConversation(
                 with: model,
                 userSystemPrompt: convoRequest.userSystemPrompt ?? "",
@@ -2055,7 +2067,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 metadata: convoRequest.metadata,
                 interactionMode: interactionMode,
                 modeProfileID: modeProfileID,
-                cwd: convoRequest.cwd
+                workspace: workspace
             )
             await dependencies.notifyConversationStateChanged(newConversationID)
             await dependencies.notifyConversationsRegistryChanged(.added, newConversationID)

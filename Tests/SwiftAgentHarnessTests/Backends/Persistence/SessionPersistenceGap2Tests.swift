@@ -24,7 +24,7 @@ struct SessionPersistenceGap2Tests {
             interactionModeRaw: InteractionMode.chat.rawValue,
         )
         recA.source = "cli"
-        recA.cwd = "/tmp/gap2-a"
+        recA.workspace = .gateway(root: "/tmp/gap2-a")
         recA.lifecycleStateRaw = ConversationLifecycleState.active.rawValue
         try local.bootstrapEmptyConversation(recA)
 
@@ -39,7 +39,7 @@ struct SessionPersistenceGap2Tests {
             interactionModeRaw: InteractionMode.chat.rawValue,
         )
         recB.source = "cli"
-        recB.cwd = "/tmp/gap2-other"
+        recB.workspace = .gateway(root: "/tmp/gap2-other")
         recB.lifecycleStateRaw = ConversationLifecycleState.active.rawValue
         try local.bootstrapEmptyConversation(recB)
 
@@ -54,14 +54,14 @@ struct SessionPersistenceGap2Tests {
             interactionModeRaw: InteractionMode.chat.rawValue,
         )
         recC.source = "api"
-        recC.cwd = "/tmp/gap2-a"
+        recC.workspace = .gateway(root: "/tmp/gap2-a")
         recC.lifecycleStateRaw = ConversationLifecycleState.active.rawValue
         try local.bootstrapEmptyConversation(recC)
 
         let filter = SessionConversationListFilter(
             agentId: nil,
             source: "cli",
-            cwd: "/tmp/gap2-a",
+            workspace: .gateway(root: "/tmp/gap2-a"),
             lifecycleState: ConversationLifecycleState.active.rawValue,
             since: base.addingTimeInterval(15)
         )
@@ -81,10 +81,10 @@ struct SessionPersistenceGap2Tests {
         let params = SessionConversationCreationParams(
             agentId: SessionPersistenceLayout.defaultAgentId,
             source: "cli",
-            trustClass: "user",
+            originTrust: .userDirect,
             parentConversationID: nil,
             forkAnchorMessageID: nil,
-            cwd: "/tmp/create",
+            workspace: .gateway(root: "/tmp/create"),
             modelName: "m",
             interactionModeRaw: InteractionMode.chat.rawValue,
             title: "T",
@@ -97,9 +97,9 @@ struct SessionPersistenceGap2Tests {
         )
         let created = try mem.createConversation(params)
         let roundTrip = try mem.catalogConversation(id: created.id)
-        #expect(roundTrip?.cwd == "/tmp/create")
+        #expect(roundTrip?.workspace == .gateway(root: "/tmp/create"))
         #expect(roundTrip?.source == "cli")
-        #expect(roundTrip?.trustClass == "user")
+        #expect(roundTrip?.originTrust == .userDirect)
         #expect(roundTrip?.lifecycleStateRaw == ConversationLifecycleState.active.rawValue)
     }
 
@@ -108,10 +108,10 @@ struct SessionPersistenceGap2Tests {
         let params = SessionConversationCreationParams(
             agentId: SessionPersistenceLayout.defaultAgentId,
             source: "   ",
-            trustClass: "user",
+            originTrust: .userDirect,
             parentConversationID: nil,
             forkAnchorMessageID: nil,
-            cwd: "/tmp/create",
+            workspace: .gateway(root: "/tmp/create"),
             modelName: "m",
             interactionModeRaw: InteractionMode.chat.rawValue,
             title: "T",
@@ -132,10 +132,10 @@ struct SessionPersistenceGap2Tests {
         let params = SessionConversationCreationParams(
             agentId: SessionPersistenceLayout.defaultAgentId,
             source: "cli",
-            trustClass: nil,
+            originTrust: nil,
             parentConversationID: nil,
             forkAnchorMessageID: nil,
-            cwd: "/tmp/create",
+            workspace: .gateway(root: "/tmp/create"),
             modelName: "m",
             interactionModeRaw: InteractionMode.chat.rawValue,
             title: "T",
@@ -148,7 +148,7 @@ struct SessionPersistenceGap2Tests {
         )
         let created = try mem.createConversation(params)
         let roundTrip = try #require(try mem.catalogConversation(id: created.id))
-        #expect(roundTrip.trustClass == "user")
+        #expect(roundTrip.originTrust == .userDirect)
         #expect(roundTrip.lifecycleStateRaw == ConversationLifecycleState.active.rawValue)
     }
 
@@ -169,7 +169,7 @@ struct SessionPersistenceGap2Tests {
         try mem.bootstrapEmptyConversation(r1)
 
         let page = try mem.listConversations(
-            SessionConversationListFilter(agentId: nil, source: "z", cwd: nil, lifecycleState: nil, since: nil),
+            SessionConversationListFilter(agentId: nil, source: "z", workspace: nil, lifecycleState: nil, since: nil),
             limit: 5,
             cursor: nil
         )
@@ -196,7 +196,7 @@ struct SessionPersistenceGap2Tests {
         try local.bootstrapEmptyConversation(record)
         try mem.bootstrapEmptyConversation(record)
 
-        let filter = SessionConversationListFilter(agentId: "other-agent", source: nil, cwd: nil, lifecycleState: nil, since: nil)
+        let filter = SessionConversationListFilter(agentId: "other-agent", source: nil, workspace: nil, lifecycleState: nil, since: nil)
         let localPage = try local.listConversations(filter, limit: 10, cursor: nil)
         let memPage = try mem.listConversations(filter, limit: 10, cursor: nil)
         #expect(localPage.records.isEmpty)
@@ -232,7 +232,7 @@ struct SessionPersistenceGap2Tests {
         try mem.bootstrapEmptyConversation(first)
         try mem.bootstrapEmptyConversation(second)
 
-        let filter = SessionConversationListFilter(agentId: nil, source: "cli", cwd: nil, lifecycleState: nil, since: nil)
+        let filter = SessionConversationListFilter(agentId: nil, source: "cli", workspace: nil, lifecycleState: nil, since: nil)
         let page = try mem.listConversations(filter, limit: 1, cursor: "not|a|cursor")
         #expect(page.records.count == 1)
         #expect(page.records[0].id == first.id)

@@ -95,7 +95,7 @@ struct SessionCatalogSchemaV16Tests {
         )
 
         let catalog = try SQLiteSessionCatalog(fileURL: url)
-        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == 18)
+        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
 
         let now = Date(timeIntervalSince1970: 70_000)
         let record = SessionCatalogRecord(

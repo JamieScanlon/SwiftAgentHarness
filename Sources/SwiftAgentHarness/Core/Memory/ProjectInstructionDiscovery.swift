@@ -22,8 +22,9 @@ enum ProjectInstructionDiscovery {
     static let instructionFramingHeader =
         "*Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.*"
 
+    /// - Parameter cwd: Where to start looking for project files, or `nil` when the workspace isn't on this machine.
     static func discoverFiles(
-        cwd: String,
+        cwd: String?,
         canonicalGitRoot: String?,
         managedPath: String?,
         userConfigDir: URL,
@@ -39,11 +40,13 @@ enum ProjectInstructionDiscovery {
                 files.append(ProjectInstructionFile(path: userPath, layer: .user, isLocal: false))
             }
         }
-        files.append(contentsOf: walkProjectLayers(
-            cwd: cwd,
-            canonicalGitRoot: canonicalGitRoot,
-            fileManager: fileManager
-        ))
+        if let cwd {
+            files.append(contentsOf: walkProjectLayers(
+                cwd: cwd,
+                canonicalGitRoot: canonicalGitRoot,
+                fileManager: fileManager
+            ))
+        }
         return files.sorted { lhs, rhs in
             if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
             return lhs.path < rhs.path

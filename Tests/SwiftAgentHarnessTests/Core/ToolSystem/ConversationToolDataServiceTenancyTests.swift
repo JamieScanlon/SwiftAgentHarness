@@ -385,7 +385,8 @@ private final class TenancyStubControlPlane: ConversationControlPlaneServicing, 
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel,
         lineageKind: ConversationLineageKind,
         origin: ConversationOrigin
     ) async throws -> UUID { UUID() }

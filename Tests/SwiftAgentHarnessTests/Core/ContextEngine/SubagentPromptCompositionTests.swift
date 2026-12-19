@@ -164,7 +164,7 @@ struct SubagentPromptCompositionTests {
             into: nil
         )
         var conversation = baseConversation(metadata: metadata, lineageKind: ConversationLineageKind.subAgent)
-        conversation.harnessPersistenceCwd = root.path
+        conversation.workspace = .gateway(root: root.path)
         let memoryService = DefaultMemoryService(
             config: .default,
             userConfigDir: root.appendingPathComponent("user", isDirectory: true)
