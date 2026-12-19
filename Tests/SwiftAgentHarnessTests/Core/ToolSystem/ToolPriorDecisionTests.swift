@@ -34,6 +34,23 @@ struct ToolPriorDecisionMatcherTests {
         )
     }
 
+    @Test("A standing grant decides nothing above the class it names")
+    func grantCeiling() {
+        let call = bashCall("git status")
+        func covered(_ ceiling: RiskClass, _ call: ToolCallRequest, isElevated: Bool = false) -> Bool {
+            ToolPriorDecisionMatcher.match(
+                call: call, entry: priorDecisionEntry("bash"),
+                decisions: ToolPriorDecisions(standingGrants: [
+                    ToolStandingGrantMatchCandidate(binding: .from(call: call), citation: grant, riskCeiling: ceiling),
+                ]),
+                groupIndex: .empty, options: .init(isElevated: isElevated)
+            ) != nil
+        }
+        #expect(covered(.read, call) && covered(.execute, call))
+        #expect(!covered(.execute, call, isElevated: true), "policy has moved the tool out of the sandbox since")
+        #expect(!covered(.read, bashCall("npm test")) && covered(.execute, bashCall("npm test")))
+    }
+
     @Test("When several decisions cover a call, the first in the fixed order is named")
     func fixedOrder() {
         let call = bashCall("npm test")

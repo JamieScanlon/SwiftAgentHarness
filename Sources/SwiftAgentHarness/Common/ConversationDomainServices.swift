@@ -40,7 +40,8 @@ protocol ConversationControlPlaneServicing: Sendable {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel,
         lineageKind: ConversationLineageKind,
         origin: ConversationOrigin
     ) async throws -> UUID
@@ -79,7 +80,7 @@ extension ConversationControlPlaneServicing {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String? = nil
+        workspace: WorkspaceRef? = nil
     ) async throws -> UUID {
         try await createConversation(
             with: selectedModel,
@@ -89,7 +90,8 @@ extension ConversationControlPlaneServicing {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )
@@ -206,7 +208,8 @@ protocol ConversationToolModePolicyServicing: Sendable {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
     func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
@@ -245,7 +248,8 @@ protocol ConversationToolModePolicyOwning: Sendable {
         durable: Bool,
         arguments: JSON?,
         decidedBy: ApprovalDeciderIdentity?,
-        expiresAt: Date?
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
     func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
     func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
@@ -307,7 +311,8 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         durable: Bool,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await owner.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -320,7 +325,8 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
             durable: durable,
             arguments: arguments,
             decidedBy: decidedBy,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            approvalID: approvalID
         )
     }
 

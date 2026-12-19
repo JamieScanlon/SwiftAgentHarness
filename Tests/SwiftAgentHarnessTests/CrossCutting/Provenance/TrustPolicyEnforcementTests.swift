@@ -21,7 +21,7 @@ struct TrustPolicyEnforcementTests {
             .init(
                 enableTools: true,
                 enableAgents: true,
-                inputTrustRaw: MessageInputTrust.automation.rawValue
+                inputTrustRaw: TrustLevel.userDeferred.rawValue
             )
         )
         #expect(applied.enableTools == false)
@@ -129,7 +129,7 @@ struct TrustPolicyEnforcementTests {
             content: "automated old",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.scripted.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let assistant = Message(id: UUID(), role: .assistant, content: "ack", timestamp: Date(), toolCalls: [])
         let latestLowTrustUser = Message(
@@ -138,14 +138,14 @@ struct TrustPolicyEnforcementTests {
             content: "latest",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.automation.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let adjusted = await runtimeSession.contextMessagesApplyingTrustPolicy(
             [firstLowTrustUser, assistant, latestLowTrustUser],
             configuration: .init(
                 enableTools: true,
                 enableAgents: true,
-                inputTrustRaw: MessageInputTrust.scripted.rawValue
+                inputTrustRaw: TrustLevel.userDeferred.rawValue
             )
         )
         #expect(adjusted.contains(where: { $0.id == assistant.id }))
@@ -170,16 +170,16 @@ struct TrustPolicyEnforcementTests {
         try stack.conversationManager.mergeAttachmentsCatalog(
             conversationID: conversation.id,
             resources: [resource],
-            attachmentTrustRaw: "  \(AttachmentInputTrust.automation.rawValue) "
+            attachmentTrustRaw: "  \(TrustLevel.unknownParty.rawValue) "
         )
         let reloaded = try #require(stack.conversationManager.modelConversation(id: conversation.id))
         #expect(reloaded.attachmentsCatalog.count == 1)
-        #expect(reloaded.attachmentsCatalog[0].trustRaw == AttachmentInputTrust.automation.rawValue)
-        #expect(reloaded.attachmentsCatalog[0].typedTrust == .automation)
+        #expect(reloaded.attachmentsCatalog[0].trustRaw == TrustLevel.unknownParty.rawValue)
+        #expect(reloaded.attachmentsCatalog[0].trust == .unknownParty)
         let record = try #require(try stack.conversationManager.sessionBackend.catalogConversation(id: conversation.id))
         let catalog = SessionCatalogResourceCodec.decode(record.resourceJSON)
         #expect(catalog?.attachmentsCatalog?.count == 1)
-        #expect(catalog?.attachmentsCatalog?.first?.trustRaw == AttachmentInputTrust.automation.rawValue)
+        #expect(catalog?.attachmentsCatalog?.first?.trustRaw == TrustLevel.unknownParty.rawValue)
     }
 
     @Test("trust policy overrides apply only for known values")
@@ -208,7 +208,7 @@ struct TrustPolicyEnforcementTests {
             name: "snapshot.png",
             mimeType: "image/png",
             byteSize: 10_000,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let lowTrustDoc = ConversationAttachmentDescriptor(
             id: UUID(),
@@ -216,7 +216,7 @@ struct TrustPolicyEnforcementTests {
             name: "scripted.txt",
             mimeType: "text/plain",
             byteSize: 99_999_999,
-            trustRaw: AttachmentInputTrust.scripted.rawValue
+            trustRaw: TrustLevel.unknownParty.rawValue
         )
         let unknownPartySmall = ConversationAttachmentDescriptor(
             id: UUID(),

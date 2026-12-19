@@ -23,7 +23,8 @@ struct PendingInputWire: Codable, Sendable, Equatable {
     var delivery: InputDelivery
     var targetRunId: UUID?
     var content: PendingInputContent?
-    var trustClass: String
+    /// The input's `TrustLevel`; absent for a direct API caller.
+    var trust: String?
     var principal: String
     var runOptions: PendingInputRunOptions?
     var idempotencyKey: String?
@@ -38,7 +39,7 @@ struct PendingInputWire: Codable, Sendable, Equatable {
         delivery = input.delivery
         targetRunId = input.targetRunId
         content = revealContent ? input.content : nil
-        trustClass = input.submitter.inputTrustRaw ?? "user"
+        trust = input.submitter.inputTrustRaw
         principal = input.submitter.principal
         runOptions = input.runOptions
         idempotencyKey = revealContent ? input.idempotencyKey : nil
@@ -64,6 +65,20 @@ private extension String {
 /// HTTP mapping for input admission: principal and origin resolution, idempotency, errors, and the `/inputs` routes.
 enum APIInputAdmissionHTTP {
     static let idempotencyKeyHeader = "Idempotency-Key"
+
+    /// How far to trust an input, decided by how it arrived: an in-process caller says, an authenticated owner is the
+    /// owner typing, and any other direct caller has no level (it ranks as a user).
+    ///
+    /// A network caller's own claim can only lower that. Someone relaying another person's words can say so; nobody
+    /// can raise themselves.
+    static func trust(claimed raw: String?, source: InProcessInputSource?) -> TrustLevel? {
+        if let source { return source.trust }
+        let arrived: TrustLevel? = APISessionContext.device == nil && APISessionContext.authenticatedOwnerAccountID == nil
+            ? nil
+            : .userDirect
+        guard let claim = TrustLevel.decoding(stored: raw), claim.risk > TrustLevel.userDirect.risk else { return arrived }
+        return claim
+    }
 
     /// The submitting principal. An authenticated account wins; otherwise the channel sender, else the local caller.
     static func principal(originSenderID: String?) -> String {
@@ -102,9 +117,12 @@ enum APIInputAdmissionHTTP {
         // cannot see the human who actually spoke — the self-restriction is how that fact survives
         // the hop. Any other caller setting it merely restricts itself.
         if originSenderIsNonOwner == true { return false }
-        guard let senderPrincipal = APISessionContext.authenticatedOwnerAccountID,
+        let device = APISessionContext.device
+        guard device != nil || APISessionContext.authenticatedOwnerAccountID != nil,
               let conversation = await dependencies.conversation.apiGetConversation(id: conversationID)
         else { return nil }
+        if let device { return device.owns(conversationOwnedBy: conversation.ownerAccountID) }
+        guard let senderPrincipal = APISessionContext.authenticatedOwnerAccountID else { return nil }
         return ConversationOwnerResolution.isOwner(
             conversationOwnerAccountID: conversation.ownerAccountID,
             authenticatedOwnerAccountID: senderPrincipal
@@ -143,18 +161,21 @@ enum APIInputAdmissionHTTP {
         return header ?? body
     }
 
-    /// The grant an HTTP input arrived under: the authenticated account's session, the channel binding that mapped a
-    /// channel sender, the trigger for a trigger fire, or the embedded host for an unauthenticated loopback caller.
-    static func authSource(originSenderID: String?, originSurface: String?, origin: InputOrigin) -> InputAuthSource {
+    /// The grant an input arrived under: the authenticated account's session, else what an in-process caller names
+    /// (its automation, trigger, or the channel binding that mapped the sender), else the embedded host.
+    static func authSource(source: InProcessInputSource?, origin: InputOrigin) -> InputAuthSource {
+        if let automation = source?.automation { return automation.authSource }
+        if let device = APISessionContext.device { return .deviceSession(device.sessionId) }
         if let account = APISessionContext.authenticatedOwnerAccountID {
             return InputAuthSource(kind: .session, ref: account.uuidString.lowercased())
         }
+        guard let source else { return .embeddedHost }
+        let surface = source.surface?.trimmingCharacters(in: .whitespacesAndNewlines)
         if origin == .trigger {
-            return InputAuthSource(kind: .trigger, ref: originSurface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown")
+            return InputAuthSource(kind: .trigger, ref: surface ?? "unknown")
         }
-        if let sender = originSenderID?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty, sender != "*" {
-            let surface = originSurface?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "channel"
-            return InputAuthSource(kind: .channelBinding, ref: "\(surface):\(sender)")
+        if let sender = source.senderID?.trimmingCharacters(in: .whitespacesAndNewlines), !sender.isEmpty, sender != "*" {
+            return InputAuthSource(kind: .channelBinding, ref: "\(surface ?? "channel"):\(sender)")
         }
         return .embeddedHost
     }

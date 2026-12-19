@@ -144,7 +144,8 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) async throws -> UUID {
@@ -152,6 +153,10 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
             modeProfileID: modeProfileID,
             fallbackInteractionMode: interactionMode
         ) ?? interactionMode
+        let ownerAccountID = APISessionContext.authenticatedOwnerAccountID
+        if let workspace {
+            try await deps.deviceWorkspaces.admit(workspace, principal: InputSubmitter.ownerPrincipal(accountID: ownerAccountID))
+        }
         let newConversation = try await deps.persistenceDomain.createConversation(
             with: selectedModel,
             userSystemPrompt: userSystemPrompt,
@@ -160,11 +165,15 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
             metadata: metadata,
             interactionMode: effectiveInteractionMode,
             modeProfileID: modeProfileID,
-            ownerAccountID: APISessionContext.authenticatedOwnerAccountID,
-            cwd: cwd,
+            ownerAccountID: ownerAccountID,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
+        if workspace?.isOnGateway == false {
+            _ = try? await deps.persistenceDomain.attachedWorkspace(conversationID: newConversation.id)
+        }
         try? await orchestrator.adoptPersistedNewConversationSelection(newConversation)
         return newConversation.id
     }
@@ -199,6 +208,20 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 conversationID: conversationID,
                 expectedRevision: patch.expectedRevision,
                 currentRevision: current.controlPlaneRevision
+            )
+        }
+
+        let requestedWorkspace = try patch.requestedWorkspace?.normalizedForRequest()
+        if let requestedWorkspace {
+            try await deps.deviceWorkspaces.admit(
+                requestedWorkspace, principal: InputSubmitter.ownerPrincipal(accountID: current.ownerAccountID)
+            )
+        }
+        if let requestedWorkspace, !requestedWorkspace.isSameLocation(as: current.workspace),
+           let activeRunID = await activeStreamingRunID(for: conversationID) {
+            throw ConversationServiceError.conversationWorkspaceChangeRunInProgress(
+                conversationID: conversationID,
+                activeRunID: activeRunID
             )
         }
 
@@ -266,11 +289,18 @@ actor ConversationControlPlaneServiceImpl: ConversationControlPlaneServicing {
                 )
             }
         }
-        if let cwd = patch.cwd {
-            _ = try await deps.persistenceDomain.recordHarnessPersistenceCwd(
+        if let requestedWorkspace {
+            try await deps.persistenceDomain.recordWorkspace(
                 conversationID: conversationID,
-                cwd: cwd
+                workspace: requestedWorkspace,
+                initiatedBy: "patch"
             )
+            if !requestedWorkspace.isOnGateway {
+                _ = try? await deps.persistenceDomain.attachedWorkspace(conversationID: conversationID)
+            }
+            if !requestedWorkspace.isSameLocation(as: current.workspace) {
+                await orchestratorRuntime.invalidateOrchestrator(for: conversationID)
+            }
         }
         await messaging.refreshProjectedConversationMessages(conversationID: conversationID, baseMessagesOverride: nil)
         if !skipControlPlaneRevisionBump {

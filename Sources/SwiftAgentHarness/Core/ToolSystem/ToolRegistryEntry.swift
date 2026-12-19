@@ -9,6 +9,8 @@ struct ToolRegistryEntry: Sendable {
         case mcp
         case a2a
         case acp
+        /// Runs on one of the owner's devices, over its session.
+        case device
         case unknown
     }
 
@@ -49,6 +51,7 @@ struct ToolRegistryEntry: Sendable {
         case ssh
         case mcp
         case a2a
+        case device
         case unknown
     }
 
@@ -88,6 +91,10 @@ struct ToolRegistryEntry: Sendable {
     let maxResultSizeBeforeSpill: Int?
     /// When true, oversized results are not spilled (self-bounding read tools).
     let spillExempt: Bool
+    /// The machine the tool runs on.
+    let host: ToolHost
+    /// How much a call can change, when the tool says.
+    let risk: RiskClass?
     /// Keywords `tool_search` matches besides the name and description.
     let searchHint: String?
     /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
@@ -127,9 +134,13 @@ struct ToolRegistryEntry: Sendable {
         searchHint: String? = nil,
         callers: Set<ToolCaller>? = nil,
         loading: ToolLoading? = nil,
-        outputSchema: JSON? = nil
+        outputSchema: JSON? = nil,
+        host: ToolHost = .gateway,
+        risk: RiskClass? = nil
     ) {
         self.definition = definition
+        self.host = host
+        self.risk = risk
         self.outputSchema = outputSchema
         self.searchHint = searchHint
         self.declaredLoading = loading
@@ -188,6 +199,8 @@ struct ToolRegistryEntry: Sendable {
             transportKind = .mcp
         case .a2a:
             transportKind = .a2a
+        case .device:
+            transportKind = .device
         case .unknown:
             transportKind = .unknown
         }
@@ -215,8 +228,9 @@ struct ToolRegistryEntry: Sendable {
     }
 
     init(descriptor: RegisteredToolDescriptor) {
-        let source: ToolListingSource
-        let transportKind: TransportKind
+        var source: ToolListingSource
+        var transportKind: TransportKind
+        let host = ToolHost(policyTags: descriptor.policyTags) ?? .gateway
         switch descriptor.source {
         case .local:
             source = .local
@@ -234,6 +248,7 @@ struct ToolRegistryEntry: Sendable {
             source = .unknown
             transportKind = .unknown
         }
+        if case .device = host { (source, transportKind) = (.device, .device) }
         let effectClass: EffectClass
         switch descriptor.effectClass {
         case .readOnly:
@@ -299,9 +314,14 @@ struct ToolRegistryEntry: Sendable {
             searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
             callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
             loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags),
-            outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags)
+            outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags),
+            host: host,
+            risk: RiskClass(policyTags: descriptor.policyTags)
         )
     }
+
+    /// The entry stands for an agent on one of the owner's devices, not for a tool there.
+    var isDeviceAgent: Bool { SubAgentTransportKind(rawOrAlias: executionEnvironment.adapterID) == .device }
 
     func withExecutionEnvironment(
         _ executionEnvironment: ExecutionEnvironmentDescriptor
@@ -345,8 +365,30 @@ struct ToolRegistryEntry: Sendable {
             searchHint: searchHint,
             callers: callers,
             loading: declaredLoading,
-            outputSchema: outputSchema
+            outputSchema: outputSchema,
+            host: host,
+            risk: risk
         )
+    }
+
+    /// How much a call with these arguments can change, leaving elevation aside. A tool that doesn't say may do
+    /// anything inside the sandbox.
+    func riskClass(for arguments: JSON) -> RiskClass {
+        if ToolRegistryResultFormattingPolicy.isDelegateTool(entry: self) {
+            let declared = risk ?? .execute
+            return switch SubAgentTransportKind.resolve(for: self) {
+            case .inProcess, .device: declared
+            case .a2a, .acpStdio, .customEndpoint, .unknown: max(declared, .execute)
+            }
+        }
+        if let risk { return risk }
+        return ToolCallCapabilityClassifier.callIsReadOnly(entry: self, arguments: arguments) ? .read : .execute
+    }
+
+    /// Whether every call counts as read-only when the mode asks about side effects. A polymorphic tool's calls are
+    /// judged one by one instead.
+    var isReadOnlyForTurnApproval: Bool {
+        ToolCallCapabilityClassifier.isPolymorphic(name) || effectClass == .readOnly || risk == .read
     }
 
     private static func normalizedAliases(_ aliases: [String]) -> [String] {
@@ -417,6 +459,12 @@ struct ToolRegistryEntry: Sendable {
             return ExecutionEnvironmentDescriptor(
                 kind: .mcp,
                 adapterID: SubAgentTransportKind.acpStdio.rawValue,
+                isolationLevel: .remoteManaged
+            )
+        case .device:
+            return ExecutionEnvironmentDescriptor(
+                kind: .device,
+                adapterID: "tool-env.device.default",
                 isolationLevel: .remoteManaged
             )
         case .unknown:

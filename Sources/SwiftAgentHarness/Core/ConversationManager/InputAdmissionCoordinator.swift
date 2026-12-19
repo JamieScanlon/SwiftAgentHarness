@@ -1128,6 +1128,22 @@ actor InputAdmissionCoordinator {
         }
     }
 
+    /// Withdraws what a revoked grant left in the queue. Inputs a run has already taken are past withdrawing.
+    func withdrawRevoked(conversationID: UUID, where isRevoked: @Sendable (InputAuthSource) -> Bool) async {
+        var record = loadRecord(conversationID)
+        let withdrawn = record.inputs.filter { input in
+            guard input.state != .pinned, input.deliveringToRunId == nil, let source = input.submitter.authSource else { return false }
+            return isRevoked(source)
+        }
+        guard !withdrawn.isEmpty else { return }
+        let ids = Set(withdrawn.map(\.inputId))
+        record.inputs.removeAll { ids.contains($0.inputId) }
+        saveRecord(record)
+        for input in withdrawn {
+            await publish(InputQueueEvent(kind: .withdrawn, conversationID: conversationID, input: input, withdrawReason: .authorityRevoked))
+        }
+    }
+
     func withdraw(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
         var record = loadRecord(conversationID)
         guard let index = record.inputs.firstIndex(where: { $0.inputId == inputID }) else {

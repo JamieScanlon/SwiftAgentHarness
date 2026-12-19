@@ -1,6 +1,6 @@
 import Foundation
 
-/// Controls when sanctioned ambient workspace discovery may backfill ``ModelConversation/harnessPersistenceCwd``.
+/// Controls when sanctioned ambient workspace discovery may backfill ``ModelConversation/workspace``.
 public struct HarnessWorkspacePolicy: Sendable, Equatable {
     public var allowAmbientWorkspaceFallback: Bool
 
@@ -11,45 +11,40 @@ public struct HarnessWorkspacePolicy: Sendable, Equatable {
     }
 }
 
-/// Resolves conversation workspace roots without silent ambient fallbacks at use time.
+/// Resolves the parts of a conversation's workspace that code on the Gateway may touch.
+///
+/// A workspace on another device has no path here, so everything in this type treats it as absent rather than
+/// looking for the same path on the Gateway's disk.
 enum HarnessWorkspaceResolver {
-    static func normalizedCwd(_ cwd: String?) -> String? {
-        guard let trimmed = cwd?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return nil
-        }
-        return trimmed
-    }
-
-    /// Sanctioned ambient chain used at conversation creation and opt-in CLI hosts.
+    /// The process's own directory, for hosts that opt in to using it.
     static func ambientIfKnown(fileManager: FileManager = .default) -> String? {
-        if let v = ProcessInfo.processInfo.environment["SAH_SESSION_CWD"], !v.isEmpty {
-            return normalizedCwd(v)
-        }
-        if let v = ProcessInfo.processInfo.environment["PWD"], !v.isEmpty {
-            return normalizedCwd(v)
-        }
-        let cur = fileManager.currentDirectoryPath
-        if cur.isEmpty || cur == "/" { return nil }
-        return normalizedCwd(cur)
+        let environment = ProcessInfo.processInfo.environment
+        let current = fileManager.currentDirectoryPath
+        return [environment["SAH_SESSION_CWD"], environment["PWD"], current == "/" ? nil : current]
+            .lazy
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
     }
 
-    static func recordedCwd(on conversation: ModelConversation) -> String? {
-        normalizedCwd(conversation.harnessPersistenceCwd)
-    }
-
-    /// Read-only prompt assembly: recorded workspace only; never ambient.
+    /// Read-only prompt assembly: the recorded workspace only, never the ambient one.
     static func resolveForPromptContext(conversation: ModelConversation) -> String? {
-        recordedCwd(on: conversation)
+        conversation.workspace?.gatewayRoot
     }
 
-    /// Side-effecting paths: recorded cwd, or sanctioned ambient when policy allows.
+    /// Side-effecting paths: the recorded workspace, or the sanctioned ambient one when policy allows.
     static func resolveForSideEffects(
         conversation: ModelConversation,
         policy: HarnessWorkspacePolicy,
         fileManager: FileManager = .default
     ) throws -> String {
-        if let recorded = recordedCwd(on: conversation) {
-            return recorded
+        if let workspace = conversation.workspace {
+            guard let root = workspace.gatewayRoot else {
+                throw ConversationServiceError.workspaceOnAnotherDevice(
+                    conversationID: conversation.id,
+                    deviceID: workspace.deviceId
+                )
+            }
+            return root
         }
         guard policy.allowAmbientWorkspaceFallback,
               let ambient = ambientIfKnown(fileManager: fileManager) else {

@@ -18,6 +18,8 @@ public struct InProcessLocalAgentToolProvider: ToolProvider, ToolDescriptorHinti
     public static let runInBackgroundParameterName = "run_in_background"
 
     private let definitions: [LocalAgentDefinition]
+    /// The agents whose every tool only reads, so handing them work can't change anything either.
+    private let readOnlyAgents: Set<String>
     private let logger: Logger?
 
     public var name: String { "InProcessLocalAgents" }
@@ -28,13 +30,19 @@ public struct InProcessLocalAgentToolProvider: ToolProvider, ToolDescriptorHinti
             hints[definition.toolName] = ToolDescriptorHints(
                 effectClass: .mutating,
                 parallelHint: .parallelizable,
-                policyTags: Self.policyTags(for: definition)
+                policyTags: policyTags(of: definition)
             )
         }
         return hints
     }
 
     public init(definitions: [LocalAgentDefinition], logger: Logger? = nil) {
+        self.init(definitions: definitions, readOnlyAgents: [], logger: logger)
+    }
+
+    /// - Parameter readOnlyAgents: Names of delegate tools from ``hasOnlyReadingTools(_:profile:)``.
+    init(definitions: [LocalAgentDefinition], readOnlyAgents: Set<String>, logger: Logger? = nil) {
+        self.readOnlyAgents = readOnlyAgents
         self.definitions = definitions.sorted { $0.toolName < $1.toolName }
         self.logger = logger ?? SwiftAgentKitLogging.logger(
             for: .custom(subsystem: "SwiftAgentHarness", component: "InProcessLocalAgentToolProvider")
@@ -79,7 +87,24 @@ file path, constraint, and success criterion it needs.
 
     public func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
         guard let local = definitions.first(where: { $0.toolName == definition.name }) else { return [] }
-        return Self.policyTags(for: local)
+        return policyTags(of: local)
+    }
+
+    private func policyTags(of definition: LocalAgentDefinition) -> [ToolPolicyTag] {
+        Self.policyTags(for: definition) + (readOnlyAgents.contains(definition.toolName) ? [RiskClass.read.policyTag] : [])
+    }
+
+    private static let readingTools: Set<String> = Set(
+        WorkspaceFilesystemToolProvider.descriptorHints
+            .filter { $0.value.effectClass == .readOnly && !ToolCallCapabilityClassifier.isPolymorphic($0.key) }
+            .map { ToolNamePolicyNormalization.canonical($0.key) } + ["read_attachment"]
+    )
+
+    /// Whether the agent runs with nothing but tools that read. A group, a wildcard or a name this doesn't know counts
+    /// as more than reading.
+    static func hasOnlyReadingTools(_ definition: LocalAgentDefinition, profile: ModeProfileToolsSlice) -> Bool {
+        guard let allowed = definition.toolsAllow ?? profile.allow, !allowed.isEmpty else { return false }
+        return allowed.allSatisfy { readingTools.contains(ToolNamePolicyNormalization.canonical($0)) }
     }
 
     public func executeTool(_ toolCall: ToolCall) async throws -> ToolResult {

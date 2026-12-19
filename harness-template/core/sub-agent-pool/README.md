@@ -246,8 +246,9 @@ The Pool exposes its delegates to the model through ordinary tool calls. On agen
 
 When the model calls this tool, the Tool System recognizes it as a delegate-class tool and routes the call to the Sub-Agent Pool's `invoke(...)` rather than executing in-process. From the model's perspective the call returns a result like any tool; under the hood the Pool runs the full delegate lifecycle, streams events to the parent's UI, and returns the final result (or summary) when complete.
 
-Two design notes:
+Three design notes:
 
+- **Delegating is itself a gated call.** Handing work to an agent sends the task and its context somewhere and lets that agent act, so the delegate tool goes through the permission gate like any other tool, before the Pool invokes anything. Default bands by transport: **in-process** delegates follow the parent's policy for the capability tier they run with; **ACP-stdio** delegates spawn a local process that can run code, so they classify as `execute` and default to *ask*; **A2A** delegates send data off the harness, so they classify as `execute` and default to *ask*, with the approval card naming the remote agent, its endpoint and what is being sent. *Allow always* scopes to that one agent entry. This gate is separate from, and earlier than, [permission routing back to parent](#permission-routing-back-to-parent), which covers what the delegate asks for once it is running.
 - **Synchronous vs push-based delivery.** The simple shape is synchronous: the tool call awaits until the delegate finishes. Works for fast delegations, fails for ones that take minutes. The push-based pattern is the right answer for long-running: the tool returns a run id immediately, then on completion the runtime *announces* a summary back to the parent chat with a stable idempotency key. Adopt push-based for `longRunning: true` agents; synchronous for short ones.
 - **One delegate tool per agent, or one delegate tool with an `agent` parameter?** Both work. One-per-agent gives the model better discoverability and lets the description per agent be specific; one-tool-with-parameter is more compact and easier when the agent registry is large. Default to one-per-agent for ≤10 delegates; switch to one-tool-with-parameter when the registry is bigger.
 
@@ -317,7 +318,7 @@ This is the most architecturally heavy form of pluggability available in this la
 
 This is heavy machinery; only invest if you have a real need (cross-product runtime federation, embedded vendor agents, explicitly multi-vendor deployments). For a coding-agent CLI, native is fine.
 
-The `AgentHarness` plugin slot registers an executor that owns model loop / native thread state / native compaction / native tool execution while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch. See [agent-orchestration.md → "AgentHarness"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
+The swappable-executor plugin slot registers an executor that owns model loop / native thread state / native compaction / native tool execution while the host harness still owns channels, transcripts, sandbox policy, and tool dispatch. See [agent-orchestration.md → "Swappable executor"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
 
 Practical detail (the runtime-ownership matrix, selection-rule edge cases, fallback semantics) lives in [agent-orchestration.md → "Agent harness as a swappable executor"](./agent-orchestration.md#agent-harness-as-a-swappable-executor-advanced).
 

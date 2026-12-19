@@ -459,7 +459,7 @@ struct ApprovalReviewerOverruleTests {
         let service = await manager.services.toolApprovalRuntimeService
         let call = ToolCallRequest(id: "c1", name: "bash", arguments: .object(["command": .string("rm -rf build")]))
         let decision = await service.reviewFlaggedCall(
-            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false,
+            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("tidy up")]
         )
         guard case .deny? = decision else {

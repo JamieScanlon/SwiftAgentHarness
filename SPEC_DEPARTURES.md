@@ -29,6 +29,7 @@ Spec pages are named relative to `harness-template/`. Numbered lists are numbere
 - [Secrets](#secrets)
 - [MCP client](#mcp-client)
 - [Triggers](#triggers)
+- [Placement and devices](#placement-and-devices)
 
 ## Agent Runtime
 
@@ -66,22 +67,16 @@ sub-agent-pool sections it links to.
    always `true`. The harness has no admission-time capability probe for the run's model, so an image steer is
    not refused there. Image handling falls back to the attachment pipeline at delivery.
 
-5. **Trust vocabulary.** The spec orders `owner > user > channel-trusted > channel-untrusted` and leaves out
-   `trigger`. Swift maps its persisted trust strings onto that order in `InputTrustRank.resolve`:
-   - an affirmative ownership verdict is `owner`
-   - absent, `direct_user_entry`, `user-direct` and `system` are `user`
-   - `known-party` is `channel-trusted`
-   - `unknown-party` and any unrecognized value are `channel-untrusted`
-   - `automation`, `scripted` and `user-deferred` are trigger-class
-
-   There is no `delegate` rank. Sub-agent runs aren't admission targets here.
+5. **A body may lower trust.** The spec never reads trust from a request body. Swift ignores any claim of more trust,
+   but honours `inputTrust` when it lowers the caller's own (`user-deferred`, `known-party`, `unknown-party`), so a
+   client that relays someone else's words can say so. `InputTrustRank.resolve` ranks the stored level as the spec
+   does, and an unrecognized value ranks lowest.
 
 6. **Principal.** A principal is `account:<uuid>` for an authenticated owner account, `sender:<id>` for a
-   channel sender, and otherwise the local caller (`local`).
+   channel sender named by an in-process channel dispatch, and otherwise the local caller (`local`).
 
-7. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's
-   `content`) and `inputTrust` (the spec's `trustClass`). `GET /inputs` reports `trustClass` as the persisted raw
-   trust string, or `user` when it is absent. `runOptions.model` is a model slug.
+7. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's `content`).
+   `GET /inputs` reports `trust`, absent for a direct API caller. `runOptions.model` is a model slug.
 
 8. **Unknown chain opener.** A run's chain opener is remembered in memory and in the durable queue record (the
    last 16 runs per conversation). If it's unknown, for example for a run from before this feature or one that
@@ -130,9 +125,9 @@ communication-layer and triggers sections it links to.
    property the spec asks the header for.
 2. **No lease.** The host is single-process, so startup recovery doesn't take a lease on the in-flight record. A
    record whose `processEpoch` is the current process's is never treated as an orphan.
-3. **The default authority checker holds.** Swift has no API-key or session revocation store yet. The default
-   `RequesterAuthorityChecking` re-resolves the owner verdict and checks conversation lifecycle and delegation
-   chains; hosts with a real directory install their own checker through
+3. **API keys and channel bindings have no revocation store.** Device sessions are checked against their records. For
+   the other credentials the default `RequesterAuthorityChecking` re-resolves the owner verdict and checks conversation
+   lifecycle and delegation chains; hosts with a real directory install their own checker through
    `HarnessRuntimeSession.setRequesterAuthorityChecker(_:)`.
 4. **Gates check lifecycle only.** Before `run.recovered{continued}` is published, recovery checks the
    conversation lifecycle. Budgets, cost ceilings and model availability are checked when the continuation opens;
@@ -417,6 +412,8 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
   embedded hosts share no files. The spec asks a host whose pending approvals survive a restart to persist this state
   with them; such a host must pass `FileApprovalReviewerStateStore()` (JSON per conversation under
   `~/.swiftAgentHarness/approvals/reviewer`).
+- **Elevated calls never get a standing grant, and the reviewer never decides one.** The spec lets a grant or the
+  reviewer go up to the class it names, `elevated` included, and also lists elevation as human-only. Human-only wins.
 - **Standing grants are in memory unless the host says otherwise.** The spec now allows a grant ledger of its own.
   `StandingGrantLedger` keeps it over `StandingGrantStoring`; a host that wants grants to outlive the process passes
   `FileStandingGrantStore` (`~/.swiftAgentHarness/approvals/standing-grants.json`).
@@ -432,9 +429,6 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
 
 ### Gaps
 
-- **Delegate tool calls skip the dispatch preflight.** Sub-agent spawn and delegate calls are routed to the
-  sub-agent pool rather than through `AgentLoopPortAdapters.preflightOutcome`, so they get the pool's own approval
-  handling but no provenance note. They are not reviewer-eligible today either way.
 - **Some human-only names are placeholders.** `ApprovalHumanOnlyClasses.builtInToolNames` includes permission-settings
   and card tool names that no bundled tool uses. A tool that does that work under another name must carry the
   `human-only` registry tag. `fill_credential` isn't in the class, because it also fills logins; its card fills always
@@ -523,7 +517,7 @@ is silent or ambiguous, and gaps worth revisiting. How to set decision models up
 | Topic | Behavior |
 |---|---|
 | Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident concern would also land in the act band. The gate therefore requires `clear` as well as `act`, and evaluates concerns against the separate `denyPolicy`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
-| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`direct_user_entry`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
+| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`system`, `user-direct`, `known-party`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
 | Gatekeeper wire contract | `approvalResolutionKind` and `approvalSource` gain `classifier`, and the lifecycle `source` is `runtime.approvalClassifier`. |
 | Model routing scope | Only the per-turn `main` model and `decide` rank stages are routed. `compactor`, `background-small`, and `subagent` aren't resolved through role bindings in this codebase. Cache warmth is approximated by "has history on the current model", because the Pool has no per-model cache telemetry. |
 | Route receipt schema | `openapi/schemas/ws/route-receipt-wire.schema.json`. The generated Python enum was updated by hand. The bundled TUI doesn't render receipts yet. |
@@ -672,3 +666,103 @@ Spec: `surfaces/triggers/`.
 - Session-scoped rows die with the process but are not dropped on conversation reset (no lifecycle hook is wired).
 - `schedule_update`'s approval gate is a hard refusal rather than an approval prompt, pending the phase-3 tool
   consolidation.
+
+## Placement and devices
+
+Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
+
+### Departures
+
+1. **The Gateway's device id.** The machine running the Gateway is always the device `gateway`. It isn't enrolled and
+   has no key. The spec doesn't say what a workspace on the Gateway's own disk names.
+2. **`DeviceRecord.principal`.** A device record carries the principal it signs in as. The spec puts the principal only
+   on the session, which leaves nothing to say whose device it is before the first sign-in.
+3. **Two key types.** `publicKey` is `ed25519:…` or `p256:…`, because a Secure Enclave only holds P-256 keys.
+4. **Tokens don't survive a Gateway restart.** Sessions are stored and tokens aren't, so after a restart a device signs
+   in again with its key. A lapsed token answers `DeviceTokenExpired`; only a revoked one answers `DeviceRevoked`.
+5. **A local token stands for the local owner, not for a device session.** The spec has a loopback credential mint a
+   session for "the implicit local device". A caller with the token file's token counts as the Gateway's own device
+   without a session record. The peer's OS user isn't checked: a token file is the only local credential.
+6. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
+   account token alone isn't enough. Listing and revoking work with an account token, so a lost phone can be cut off
+   from anywhere.
+7. **Presence is new here.** The spec derives device presence from an existing client-presence map. Swift had none, so
+   the map of live connections in `DeviceConnections` is that map. A WebSocket ping every 30 seconds takes the place of
+   a TTL. Connections without a device session aren't in it.
+8. **State topics don't replay.** `devices/registry` and `attention` answer a subscribe with the current value whatever
+   `since` says. Only the latest value matters.
+9. **Closing a socket cancels the run only for callers without a device.** The older behaviour stays for clients that
+   don't sign in with a device key. A device's connection can drop and come back while its runs carry on.
+10. **Device call ids.** The spec uses the `tool_use` id. Some models reuse those within a conversation, so Swift's id is
+    `conversation/run/tool_use id/random`. It stays the same across reconnects and restarts.
+11. **Offers travel over the socket.** The spec publishes the capability manifest through an ordinary RPC. Swift sends it
+    in the `device_host` frame, checked against the same session and grants, because the offer and "this connection
+    takes calls" belong together. A device has one hosting connection; the latest wins.
+12. **A long device call parks even while its device stays connected,** shortly before the tool-call time limit would end
+    it. The spec parks only on a drop.
+13. **A step-up proof also signs when it was made.** The spec signs approval, decision and nonce, and limits the proof to
+    five minutes after the local verification. Only the device knows when that was, so the time is signed along.
+14. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
+    one of them or inside one. The device checks again on every call.
+15. **Elevated commands go to one chosen machine.** `toolPolicy.elevated.path` is `gateway` (the default) or
+    `device:<id>`, for all sandbox backends together; the spec allows a choice per backend. The device must offer to run
+    commands. A command the sandbox denied isn't sent to another machine by itself: the model has to ask for that. In a
+    device's workspace there is no elevation unless a path to a device is set.
+16. **The address on an agent's card is the one its agent card gives.** SwiftAgentKit keeps the configured server address
+    to itself. A remote agent could name another address than the one the work goes to.
+17. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
+    same across devices and restarts. The same call asked about twice in one run has one id.
+18. **What an answer covers.** Rules and standing grants for file and shell tools hold only for the machine they were
+    given for. Rules given before devices existed hold for the Gateway.
+19. **Slash commands can't carry a verification,** so a device that has to verify the person first is refused there and
+    has to answer from its card.
+20. **Trust of device events.** An event from an enrolled device is `known-party`, or `unknown-party` when the device says
+    the text comes from a stranger. Like a scheduled trigger's text, it isn't the owner's own words, so it never counts as
+    `user-direct`. Devices that may only show things can't send events.
+21. **Display hosts still get the old initiator names.** A lease's initiator is `{trust, ownerVerdict}` here, and travels
+    to a display host as `operator`, `non-owner` or `trigger`, because hosts already in use know only those.
+22. **Displays use channels, not calls.** The spec sends display actions to a device as `invoke` requests. Swift opens a
+    channel on the same connection and speaks the display-host protocol over it, as with any other display host. Display
+    actions therefore aren't in the device's call journal. A lease survives a short drop; a batch that was running when
+    the connection dropped fails, without saying how far it got, and isn't sent again.
+23. **Agents on devices don't report progress.** The device answers once, with the final report, so an agent on a device
+    has no idle timeout. The host grace (ten minutes) and the offering's own timeout bound it. The call isn't a park: a
+    Gateway restart ends it as `interrupted`.
+24. **Models on devices don't stream.** The whole answer arrives at once. A model is offered only while its device is
+    connected, unlike a tool, because the spec has models follow presence.
+25. **A conversation on a device's model is never moved to another model.** When the device is away the call fails, rather
+    than falling back to a vendor's model, which would send a private conversation somewhere its owner didn't choose.
+    For the same reason a device's copy of a model isn't merged with a vendor's copy.
+26. **Which hosts are local.** `ModelManager(localHosts:)` says whether the Gateway's own models, and which devices' models,
+    satisfy `local-only`. By default all do. A model on a host that isn't local has no locality, so a role that asks for
+    one refuses it.
+27. **What counts as news.** A notification goes out for the end of a run that a trigger or a finished background task
+    started, and when a run carries on after waiting at least a minute for something other than a person or a dropped
+    device. The end of a run the owner started by hand isn't announced. Notifications aren't stored: with no device
+    connected they go to the host's push hook, and without a hook they are lost.
+28. **Device health is counted in memory.** Availability, drops and latency start afresh with each Gateway process.
+29. **Events without a device.** `deviceId` is missing from an event about a device tool that the device no longer
+    offers, because only the offer ties the tool's name to a device. Everything else names a device or `gateway`.
+30. **The outbox doesn't send in strict order.** Answers to approvals go ahead of messages, because a message may wait for
+    the run an answer unblocks. Messages of one conversation keep their order; a busy conversation doesn't hold up others.
+    A message goes out with `If-Match: *`, so it is added after whatever was said since, and its request id keeps it
+    from being posted twice.
+31. **A device keeps the last full state of a conversation, not its events.** It resumes from the last transcript
+    sequence it saw. Progress of a running turn isn't kept.
+32. **The Gateway's own process can still start a pairing** once devices exist, and so can a caller with the local token.
+    The spec closes the bootstrap path after the first device. Pairing isn't that path: it still needs a new device to
+    present the code.
+33. **First-device codes are made when the server starts,** and work only for a direct connection from the same machine.
+    A request that came through a proxy is refused, since its real origin can't be known. After
+    `DeviceService.reopenEnrollment()` the server has to start again to show a new code.
+
+### Gaps
+
+1. **No compaction hooks.** The spec adds the workspace to `before_compaction` and `after_compaction`. Swift has no plugin
+   hook system for them to run in.
+2. **No `sessionPatch`.** The spec renames its `permissionMode` to `mode`. Swift's slash commands have no such field.
+3. **Remotes that name a disk path, and shallow clones,** don't identify a project, because neither says the same thing on
+   another machine. Such a checkout gets an id of its own.
+4. **Agents' tasks don't report late after a Gateway crash.** A tool call that was with a device when the Gateway stopped
+   gets its late report when the device is back. A task handed to an agent on a device ends as `interrupted`, and what
+   the agent did isn't reported.

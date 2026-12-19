@@ -19,6 +19,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
     private let subAgentCompletion: any SubAgentCompletionIngressServicing
     private let computerUse: ComputerUseInstallation?
     private let secrets: SecretsService?
+    private let projects: ProjectsService?
+    private let devices: DevicesAPIService?
 
     init(
         catalog: any ConversationCatalogServicing,
@@ -31,8 +33,12 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing,
         subAgentCompletion: any SubAgentCompletionIngressServicing,
         computerUse: ComputerUseInstallation? = nil,
-        secrets: SecretsService? = nil
+        secrets: SecretsService? = nil,
+        projects: ProjectsService? = nil,
+        devices: DevicesAPIService? = nil
     ) {
+        self.devices = devices
+        self.projects = projects
         self.secrets = secrets
         self.catalog = catalog
         self.controlPlane = controlPlane
@@ -174,7 +180,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?
+        workspace: WorkspaceRef?
     ) async throws -> UUID {
         try await controlPlane.createConversation(
             with: selectedModel,
@@ -184,7 +190,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )
@@ -266,6 +273,14 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         secrets
     }
 
+    func apiDevices() async -> DevicesAPIService? {
+        devices
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        projects
+    }
+
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
         if let blob = await catalog.conversationBlob(conversationID: conversationID, blobID: blobID) { return blob }
         return await apiComputerUseControl()?.runBlob(conversationID: conversationID, blobID: blobID)
@@ -296,7 +311,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         durable: Bool,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         guard await catalog.getConversation(id: conversationID) != nil else {
             throw APILayerConversationRouteError.conversationNotFound
@@ -312,7 +328,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             durable: durable,
             arguments: arguments,
             decidedBy: decidedBy,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            approvalID: approvalID
         )
     }
 

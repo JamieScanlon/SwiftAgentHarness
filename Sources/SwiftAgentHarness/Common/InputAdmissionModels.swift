@@ -64,31 +64,16 @@ public enum InputTrustRank: Int, Codable, Sendable, Comparable, Equatable {
 
     /// Resolves the rank for an input, or `nil` for trigger-class input.
     ///
-    /// An affirmative ownership verdict (`senderIsOwner == true`) ranks as `owner`. Otherwise the persisted trust
-    /// vocabulary decides: an absent raw value is a direct API caller (`user`), automation and deferred origins are
-    /// trigger-class, and unrecognized values rank lowest.
+    /// An affirmative ownership verdict (`senderIsOwner == true`) ranks as `owner`. Otherwise the trust level decides:
+    /// no level is a direct API caller (`user`), deferred input is trigger-class, and unrecognized values rank lowest.
     public static func resolve(inputTrustRaw: String?, senderIsOwner: Bool?, origin: InputOrigin) -> InputTrustRank? {
-        if origin == .trigger { return nil }
-        let raw = MessageInputTrustCodec.sanitizedInputTrustRaw(inputTrustRaw)?.lowercased()
-        switch raw {
-        case MessageInputTrust.automation.rawValue,
-             MessageInputTrust.scripted.rawValue,
-             CommEnvelopeOriginTrust.userDeferred.rawValue:
-            return nil
-        default:
-            break
-        }
+        let trust = TrustLevel.decoding(stored: inputTrustRaw)
+        if origin == .trigger || trust == .userDeferred { return nil }
         if senderIsOwner == true { return .owner }
-        switch raw {
-        case nil,
-             MessageInputTrust.directUserEntry.rawValue,
-             CommEnvelopeOriginTrust.userDirect.rawValue,
-             CommEnvelopeOriginTrust.system.rawValue:
-            return .user
-        case CommEnvelopeOriginTrust.knownParty.rawValue:
-            return .channelTrusted
-        default:
-            return .channelUntrusted
+        return switch trust {
+        case nil, .userDirect, .system: .user
+        case .knownParty: .channelTrusted
+        case .userDeferred, .unknownParty: .channelUntrusted
         }
     }
 }
@@ -258,6 +243,11 @@ public struct InputSubmitter: Codable, Sendable, Equatable {
     }
 
     public static let localPrincipal = "local"
+
+    /// The owner of a conversation, by its account, or the local user where there are no accounts.
+    static func ownerPrincipal(accountID: UUID?) -> String {
+        accountID.map { "account:\($0.uuidString.lowercased())" } ?? localPrincipal
+    }
 
     public var trustRank: InputTrustRank? {
         InputTrustRank.resolve(inputTrustRaw: inputTrustRaw, senderIsOwner: senderIsOwner, origin: origin)

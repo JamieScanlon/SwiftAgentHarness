@@ -6,7 +6,7 @@ import Vapor
 import VaporTesting
 @testable import SwiftAgentHarness
 
-private actor InputRouteRecorder {
+actor InputRouteRecorder {
     var commands: [AppendInputCommand] = []
     var cancels: [(InputSubmitter?, CancelPendingInputs)] = []
     var withdrawRequesters: [InputSubmitter] = []
@@ -23,7 +23,7 @@ private actor InputRouteRecorder {
 }
 
 /// Answers `appendInput` with a scripted outcome or error and records what the route sent.
-private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable {
+final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable {
     let recorder = InputRouteRecorder()
     let appendResult: @Sendable (AppendInputCommand) throws -> AppendInputOutcome
     let pending: [PendingInput]
@@ -136,7 +136,7 @@ private final class InputRouteRuntimeStub: APILayerChatRuntimeManaging, Sendable
     }
 }
 
-private enum InputRouteSupport {
+enum InputRouteSupport {
     static func conversation(id: UUID, currentRunID: UUID? = nil) -> ModelConversation {
         var conversation = ModelConversation(
             id: id,
@@ -246,7 +246,8 @@ struct APILayerInputAdmissionRouteTests {
             })
         }
         let command = try #require(await runtime.recorder.commands.first)
-        #expect(command.submitter.principal == "sender:u-7")
+        #expect(command.submitter.principal == InputSubmitter.localPrincipal)
+        #expect(command.configuration.originSenderID == nil)
         #expect(command.submitter.origin == .channel)
     }
 
@@ -266,6 +267,55 @@ struct APILayerInputAdmissionRouteTests {
         }
         let command = try #require(await runtime.recorder.commands.first)
         #expect(command.submitter.automation == nil)
+        #expect(command.submitter.authSource == .embeddedHost)
+    }
+
+    @Test("A network caller can lower its own trust but not raise it, and can't claim how it was authenticated")
+    func trustClaims() async throws {
+        let conversationID = UUID()
+        let claims: [(claim: String?, trust: String?)] = [
+            (nil, nil), ("system", nil), ("user-direct", nil), ("owner", "unknown-party"), ("direct_user_entry", nil),
+            ("known-party", "known-party"), ("unknown-party", "unknown-party"), ("made-up", "unknown-party"),
+            ("automation", "user-deferred"),
+        ]
+        for (claim, expected) in claims {
+            let runtime = InputRouteRuntimeStub { _ in
+                AppendInputOutcome(response: AppendInputResponseBody(.started(inputID: UUID(), runID: UUID(), messageID: UUID())))
+            }
+            let trust = claim.map { #""inputTrust":"\#($0)","# } ?? ""
+            let body = #"{"message":"hi",\#(trust)"originSurface":"cli","originSenderID":"u-7"}"#
+            let path = "/api/conversations/\(conversationID.uuidString)/messages"
+            try await InputRouteSupport.withRoutes(conversationID: conversationID, runtime: runtime) { app in
+                try await app.testing().test(.POST, path, beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = .init(string: body)
+                }, afterResponse: { res async throws in
+                    #expect(res.status == .created)
+                })
+            }
+            let submitter = try #require(await runtime.recorder.commands.first).submitter
+            #expect(submitter.inputTrustRaw == expected, "\(claim ?? "none")")
+            #expect(submitter.principal == InputSubmitter.localPrincipal)
+            #expect(submitter.authSource == .embeddedHost)
+            let sent = try #require(await runtime.recorder.commands.first).configuration
+            let restamped = MessageOutputTurnConfiguration.applyingInteractiveSendDefaults(to: sent)
+            #expect(restamped.inputTrustRaw == expected, "naming a first-party surface raises nothing")
+        }
+    }
+
+    @Test("The in-process caller's trust and sender are taken as given")
+    func inProcessTrust() {
+        let source = InProcessInputSource(trust: .system, surface: "telegram", senderID: "u-7")
+        #expect(APIInputAdmissionHTTP.trust(claimed: "unknown-party", source: source) == .system)
+        #expect(APIInputAdmissionHTTP.authSource(source: source, origin: .channel) == InputAuthSource(kind: .channelBinding, ref: "telegram:u-7"))
+        #expect(APIInputAdmissionHTTP.authSource(source: source, origin: .trigger) == InputAuthSource(kind: .trigger, ref: "telegram"))
+        let owner = UUID()
+        APISessionContext.$authenticatedOwnerAccountID.withValue(owner) {
+            #expect(APIInputAdmissionHTTP.trust(claimed: nil, source: nil) == .userDirect)
+            #expect(APIInputAdmissionHTTP.trust(claimed: "system", source: nil) == .userDirect)
+            #expect(APIInputAdmissionHTTP.trust(claimed: "unknown-party", source: nil) == .unknownParty)
+            #expect(APIInputAdmissionHTTP.authSource(source: nil, origin: .interactive).kind == .session)
+        }
     }
 
     @Test("The in-process client names the automation that fired, outside the request body")
@@ -284,7 +334,7 @@ struct APILayerInputAdmissionRouteTests {
                 path: "/api/conversations/\(conversationID.uuidString)/messages",
                 headers: headers,
                 body: ByteBuffer(string: #"{"message":"hi","inputOrigin":"trigger"}"#),
-                automation: nightly
+                source: InProcessInputSource(automation: nightly)
             )
             #expect(response.status == .created)
         }
@@ -389,7 +439,7 @@ struct APILayerInputAdmissionRouteTests {
 
     @Test("trigger-class trust cannot claim an interactive origin")
     func triggerTrustNarrowsOrigin() {
-        #expect(APIInputAdmissionHTTP.origin(requested: .interactive, inputTrustRaw: MessageInputTrust.automation.rawValue) == .trigger)
+        #expect(APIInputAdmissionHTTP.origin(requested: .interactive, inputTrustRaw: TrustLevel.userDeferred.rawValue) == .trigger)
         #expect(APIInputAdmissionHTTP.origin(requested: .trigger, inputTrustRaw: nil) == .trigger)
         #expect(APIInputAdmissionHTTP.origin(requested: .channel, inputTrustRaw: nil) == .channel)
         #expect(APIInputAdmissionHTTP.origin(requested: nil, inputTrustRaw: nil) == .interactive)

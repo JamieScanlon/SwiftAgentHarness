@@ -15,14 +15,12 @@ struct MemoryOwnerPartitionTests {
             .path
 
         let projectA = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: workspace,
-            cwd: workspace,
+            projectKey: AgentMemoryPathResolver.pathKey(canonicalGitRoot: workspace, cwd: workspace),
             ownerAccountID: ownerA,
             tenancyPolicy: strictTenancy
         )
         let projectB = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: workspace,
-            cwd: workspace,
+            projectKey: AgentMemoryPathResolver.pathKey(canonicalGitRoot: workspace, cwd: workspace),
             ownerAccountID: ownerB,
             tenancyPolicy: strictTenancy
         )
@@ -50,14 +48,12 @@ struct MemoryOwnerPartitionTests {
             .path
 
         let projectA = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: workspace,
-            cwd: workspace,
+            projectKey: AgentMemoryPathResolver.pathKey(canonicalGitRoot: workspace, cwd: workspace),
             ownerAccountID: ownerA,
             tenancyPolicy: .disabled
         )
         let projectB = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: workspace,
-            cwd: workspace,
+            projectKey: AgentMemoryPathResolver.pathKey(canonicalGitRoot: workspace, cwd: workspace),
             ownerAccountID: ownerB,
             tenancyPolicy: .disabled
         )

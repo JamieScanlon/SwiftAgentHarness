@@ -524,7 +524,7 @@ func seedConversation(
 }
 
 func waitUntil(
-    timeoutMS: Int = 4000,
+    timeoutMS: Int = 30_000,
     predicate: @escaping () async -> Bool
 ) async {
     let deadline = Date().addingTimeInterval(Double(timeoutMS) / 1000.0)

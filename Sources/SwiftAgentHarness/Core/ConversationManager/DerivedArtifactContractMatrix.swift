@@ -35,6 +35,13 @@ enum DerivedArtifactContractMatrix: Sendable {
                 snapshotSupersessionEligible: false
             ),
             DerivedArtifactContract(
+                persistedKind: ConversationEventKind.workspaceChanged.rawValue,
+                invalidationKindKeys: [],
+                branchInheritanceRule: .rawPrefixScoped,
+                retentionEligible: false,
+                snapshotSupersessionEligible: false
+            ),
+            DerivedArtifactContract(
                 persistedKind: ConversationEventKind.deferredToolsLoaded.rawValue,
                 invalidationKindKeys: [],
                 branchInheritanceRule: .rawPrefixScoped,

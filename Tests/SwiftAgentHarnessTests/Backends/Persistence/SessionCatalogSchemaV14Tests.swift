@@ -12,7 +12,7 @@ struct SessionCatalogSchemaV14Tests {
 
         let local = try LocalHarnessSessionPersistence(root: root)
         #expect(try local.catalogSchemaVersion() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
-        #expect(try local.catalogSchemaVersion() == 18)
+        #expect(try local.catalogSchemaVersion() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
     }
 
     @Test func transcriptIntegrityRoundTripsThroughCatalog() throws {

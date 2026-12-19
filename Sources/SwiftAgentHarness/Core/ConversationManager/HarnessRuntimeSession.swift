@@ -122,6 +122,7 @@ public actor HarnessRuntimeSession {
     /// Conversation-plane persistence (**Strategy A** — ``ConversationPersistenceDomain``).
     internal let persistenceDomain: ConversationPersistenceDomain
     var conversationDomainServices: ConversationDomainServiceBundle { services.conversationDomainServices }
+    var projectsService: ProjectsService { services.projectsService }
     /// Optional fan-out for `conversation/{id}/events` checkpoint envelopes (wired from ``CommunicationLayer`` at startup).
     internal var conversationTopicPublisher: (any ConversationTopicPublishing)?
     /// Optional fan-out for `subagent/{conversationId}/{path}/{events|state}` lifecycle publications.
@@ -911,10 +912,27 @@ public actor HarnessRuntimeSession {
     ) {
         let installation = runtimeDependencies.computerUse
         installation.install(configuration, publish: publish)
+        configuration.registry.deviceDisplays.install(DeviceDisplays(
+            devices: runtimeDependencies.devices, connections: deviceConnections, liveView: configuration.deviceLiveView
+        ))
+        let domain = runtimeDependencies.persistenceDomain
+        installation.principal.install {
+            await domain.modelConversation(id: $0).map { InputSubmitter.ownerPrincipal(accountID: $0.ownerAccountID) }
+        }
         installation.replays.setDiscovery(ComputerUseReplayDiscovery.discovery(
             persistence: runtimeDependencies.persistenceDomain,
             installation: installation
         ))
+    }
+
+    /// Adds the models on the owner's enrolled devices to a model manager. They come and go with the devices'
+    /// connections, and a request for one whose device is away fails instead of going to another model.
+    /// - Parameter accountID: The owner's account, where the Gateway has accounts.
+    public nonisolated func offerDeviceModels(in modelManager: ModelManager, accountID: UUID? = nil) async {
+        let models = DeviceModels(devices: runtimeDependencies.devices, calls: runtimeDependencies.deviceCalls)
+        let principal = InputSubmitter.ownerPrincipal(accountID: accountID)
+        await modelManager.installDeviceEntries { await models.entries(principal: principal, localHosts: $0) }
+        runtimeDependencies.deviceConnections.onReachable.install { [weak modelManager] in await modelManager?.deviceModelsChanged() }
     }
 
     /// Per-conversation computer-use controls for an in-process surface: answer requests, stop, take over.
@@ -1048,7 +1066,8 @@ public actor HarnessRuntimeSession {
         metadata: JSON? = nil,
         interactionMode: InteractionMode = .chat,
         modeProfileID: String? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) async throws -> UUID {
@@ -1060,7 +1079,8 @@ public actor HarnessRuntimeSession {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -1554,7 +1574,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         candidateToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel],
+        trustLevelByToolName: [String: TrustLevel],
         preApprovedToolNames: Set<String>
     ) async -> ContextEnginePrepareSubagentSpawnResult {
         let response = await contextEngine.prepareSubagentSpawn(
@@ -1576,7 +1596,7 @@ public actor HarnessRuntimeSession {
         runID: UUID?,
         toolName: String,
         permissionPolicy: SubAgentPermissionPolicy?,
-        trustLevel: SubAgentTrustLevel?
+        trustLevel: TrustLevel?
     ) async -> ContextEngineSubagentEndedResult {
         let response = await contextEngine.onSubagentEnded(
             request: ContextEngineSubagentEndedRequest(

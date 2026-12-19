@@ -342,7 +342,8 @@ extension ConversationPersistenceDomain {
         interactionMode: InteractionMode,
         modeProfileID: String? = nil,
         ownerAccountID: UUID? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> ModelConversation {
@@ -355,7 +356,8 @@ extension ConversationPersistenceDomain {
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
             ownerAccountID: ownerAccountID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -570,6 +572,58 @@ extension ConversationPersistenceDomain {
         )
     }
 
+    func devices() throws -> [DeviceRecord] {
+        try stack.conversationManager.harnessSessionPersistence.devices()
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDevice(device)
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceSessions()
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceSession(session)
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCapabilities()
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCapabilities(capabilities)
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCallRecords()
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCallRecord(record)
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        try stack.conversationManager.harnessSessionPersistence.deleteDeviceCallRecord(callId)
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        try stack.conversationManager.harnessSessionPersistence.deviceInstructions(key: key)
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceInstructions(record)
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        try stack.conversationManager.harnessSessionPersistence.projectLocations()
+    }
+
+    func assignProject(projectID: String?, deviceID: String, root: String) throws -> ProjectsService.Assignment {
+        try stack.conversationManager.assignProject(projectID: projectID, deviceID: deviceID, root: root)
+    }
+
     func bumpControlPlaneRevision(conversationID: UUID) throws {
         try stack.conversationManager.bumpControlPlaneRevision(conversationID: conversationID)
     }
@@ -612,18 +666,30 @@ extension ConversationPersistenceDomain {
         )
     }
 
-    func recordHarnessPersistenceCwd(conversationID: UUID, cwd: String) throws -> ModelConversation {
-        try stack.conversationManager.recordHarnessPersistenceCwd(conversationID: conversationID, cwd: cwd)
+    @discardableResult
+    func recordWorkspace(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        initiatedBy: String
+    ) throws -> ModelConversation {
+        try stack.recordWorkspace(conversationID: conversationID, workspace: workspace, initiatedBy: initiatedBy)
     }
 
-    func resolveHarnessPersistenceCwdForSideEffects(
-        conversationID: UUID,
-        policy: HarnessWorkspacePolicy
-    ) throws -> String {
-        try stack.conversationManager.resolveHarnessPersistenceCwdForSideEffects(
-            conversationID: conversationID,
-            policy: policy
-        )
+    /// The conversation's workspace with its project id filled in.
+    ///
+    /// Only the device that holds a workspace can say which project it is, so one on a device that is away keeps no id
+    /// for now and is asked about again next time.
+    func attachedWorkspace(conversationID: UUID) async throws -> WorkspaceRef? {
+        let workspace = stack.conversationManager.modelConversation(id: conversationID)?.workspace
+        var checkout: DeviceCheckout?
+        if let workspace, !workspace.isOnGateway, workspace.projectId == nil {
+            checkout = await deviceWorkspaces.value?.checkout(of: workspace)
+        }
+        return try stack.conversationManager.ensureWorkspaceAttached(conversationID: conversationID, checkout: checkout)
+    }
+
+    func resolveGatewayWorkspaceRoot(conversationID: UUID, policy: HarnessWorkspacePolicy) throws -> String {
+        try stack.resolveGatewayWorkspaceRoot(conversationID: conversationID, policy: policy)
     }
 
     func createIsolatedSubAgent(

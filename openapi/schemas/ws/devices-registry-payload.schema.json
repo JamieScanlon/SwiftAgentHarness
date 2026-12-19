@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/devices-registry-payload.json",
+  "title": "DevicesRegistryPayload",
+  "description": "`value` for topic `devices/registry`. Only the owner's devices and surfaces can subscribe.",
+  "type": "object",
+  "required": [
+    "devices"
+  ],
+  "properties": {
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "deviceId",
+          "name",
+          "class",
+          "presence"
+        ],
+        "properties": {
+          "deviceId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "class": {
+            "type": "string",
+            "enum": [
+              "desktop",
+              "laptop",
+              "phone",
+              "tablet",
+              "watch",
+              "server"
+            ]
+          },
+          "presence": {
+            "type": "string",
+            "enum": [
+              "online",
+              "backgrounded",
+              "offline"
+            ]
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "capabilities": {
+            "type": "object",
+            "required": [
+              "tools",
+              "workspaces",
+              "displays",
+              "runsCommands",
+              "agents",
+              "models"
+            ],
+            "properties": {
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "workspaces": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "displays": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "runsCommands": {
+                "type": "boolean"
+              },
+              "agents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "description": "Names of the tools and agents, roots of the workspaces, labels of the displays and ids of the models it offers, and whether it runs commands. Absent when it offers nothing."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

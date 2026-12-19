@@ -89,13 +89,7 @@ public enum CommEnvelopeTrustClass: String, Codable, Sendable, Equatable {
 }
 
 /// Provenance class for outbound harness envelopes.
-public enum CommEnvelopeOriginTrust: String, Codable, Sendable, Equatable, CaseIterable {
-    case system
-    case userDirect = "user-direct"
-    case userDeferred = "user-deferred"
-    case knownParty = "known-party"
-    case unknownParty = "unknown-party"
-}
+public typealias CommEnvelopeOriginTrust = TrustLevel
 
 /// Canonical trust tag attached to each outbound ``CommResourceTopicMessage``.
 public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
@@ -110,49 +104,13 @@ public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
     public static let systemTrusted = CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .system)
     public static let unknownRestricted = CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .unknownParty)
 
-    public static func fromMessageInputTrustRaw(_ raw: String?) -> CommEnvelopeTrustTag {
-        switch MessageInputTrustCodec.sanitizedInputTrustRaw(raw) {
-        case MessageInputTrust.directUserEntry.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .userDirect)
-        case MessageInputTrust.automation.rawValue, MessageInputTrust.scripted.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .userDeferred)
-        case .none:
-            return .unknownRestricted
-        case .some:
-            return .unknownRestricted
-        }
+    public init(originTrust: TrustLevel) {
+        self.init(trustClass: CommEnvelopeTrustClass(policyClass: originTrust.policyClass), originTrust: originTrust)
     }
 
-    public static func fromSubAgentTrustRaw(_ raw: String?) -> CommEnvelopeTrustTag {
-        let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch normalized {
-        case CommEnvelopeOriginTrust.system.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .system)
-        case CommEnvelopeOriginTrust.userDirect.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .userDirect)
-        case CommEnvelopeOriginTrust.knownParty.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .knownParty)
-        case CommEnvelopeOriginTrust.userDeferred.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .userDeferred)
-        case CommEnvelopeOriginTrust.unknownParty.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .unknownParty)
-        default:
-            return .unknownRestricted
-        }
-    }
-
-    /// Maps a recognized comm-envelope origin trust raw to execution policy class; returns `nil` for non-envelope vocab.
-    public static func executionPolicyClass(forOriginTrustRaw raw: String?) -> TrustPolicyClass? {
-        guard let sanitized = MessageInputTrustCodec.sanitizedInputTrustRaw(raw) else { return nil }
-        let normalized = sanitized.lowercased()
-        let recognized = CommEnvelopeOriginTrust.allCases.contains { $0.rawValue == normalized }
-        guard recognized else { return nil }
-        switch fromSubAgentTrustRaw(sanitized).trustClass {
-        case .trusted:
-            return .trusted
-        case .restricted:
-            return .lowTrust
-        }
+    /// The tag for a stored trust value. A missing one is restricted.
+    public init(stored raw: String?) {
+        self.init(originTrust: TrustLevel.decoding(stored: raw) ?? .unknownParty)
     }
 
     public static func mostRestrictive(
@@ -161,23 +119,8 @@ public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
     ) -> CommEnvelopeTrustTag {
         guard !tags.isEmpty else { return fallback }
         let trustClass: CommEnvelopeTrustClass = tags.contains(where: { $0.trustClass == .restricted }) ? .restricted : .trusted
-        let originTrust = tags.max(by: { $0.originRiskRank < $1.originRiskRank })?.originTrust ?? fallback.originTrust
+        let originTrust = tags.max(by: { $0.originTrust.risk < $1.originTrust.risk })?.originTrust ?? fallback.originTrust
         return CommEnvelopeTrustTag(trustClass: trustClass, originTrust: originTrust)
-    }
-
-    private var originRiskRank: Int {
-        switch originTrust {
-        case .system:
-            return 0
-        case .userDirect:
-            return 1
-        case .knownParty:
-            return 2
-        case .userDeferred:
-            return 3
-        case .unknownParty:
-            return 4
-        }
     }
 }
 
@@ -1419,6 +1362,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
     public var recovery: ConversationRecoveryState?
     /// What the in-flight run is parked on, oldest first. Omitted when it holds no park.
     public var parks: [ParkSummary]?
+    /// Where the conversation's files live. Omitted when it has none.
+    public var workspace: WorkspaceRef?
 
     public init(
         schemaVersion: Int = ConversationStatePayload.schemaVersionV2,
@@ -1450,7 +1395,8 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         pendingApprovals: [PendingApprovalSummary]? = nil,
         pendingInputs: PendingInputCounts? = nil,
         recovery: ConversationRecoveryState? = nil,
-        parks: [ParkSummary]? = nil
+        parks: [ParkSummary]? = nil,
+        workspace: WorkspaceRef? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.conversationID = conversationID
@@ -1482,6 +1428,7 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         self.pendingInputs = pendingInputs
         self.recovery = recovery
         self.parks = parks
+        self.workspace = workspace
     }
 
     /// After ``ConversationStateTopicHub`` broadcasts a tombstone for a deleted conversation.
@@ -1762,6 +1709,14 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var parentToolCallID: String?
     /// `tool.dispatched` and `approval.*`: the automated decision's typed facts.
     public var approval: ApprovalDecisionDetail?
+    /// `tool.approval*`: the id an answer names. The same on every device.
+    public var approvalID: String?
+    /// `tool.approval*`: where the call runs and how much it can change.
+    public var approvalPlacement: ToolCallPlacement?
+    /// `tool.approvalResolved`: who answered and on which device, when a person did.
+    public var approvalDecidedBy: ApprovalDeciderIdentity?
+    /// The machine the step ran on, or is about to: an enrolled device's id, or `gateway`.
+    public var deviceId: String?
     public var updatedAt: Date
 
     public init(
@@ -1822,8 +1777,16 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         park: ParkSummary? = nil,
         parentToolCallID: String? = nil,
         approval: ApprovalDecisionDetail? = nil,
+        approvalID: String? = nil,
+        approvalPlacement: ToolCallPlacement? = nil,
+        approvalDecidedBy: ApprovalDeciderIdentity? = nil,
+        deviceId: String? = nil,
         updatedAt: Date = Date()
     ) {
+        self.deviceId = deviceId
+        self.approvalID = approvalID
+        self.approvalPlacement = approvalPlacement
+        self.approvalDecidedBy = approvalDecidedBy
         self.parentToolCallID = parentToolCallID
         self.approval = approval
         self.schemaVersion = schemaVersion

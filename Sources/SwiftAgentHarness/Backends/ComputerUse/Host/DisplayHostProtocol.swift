@@ -224,7 +224,9 @@ public enum DisplayHostError: Error, Sendable, Equatable {
 
 public enum DisplayHostCodec {
     public static func encode(_ message: DisplayHostMessage) throws -> Data {
-        try JSONEncoder().encode(message)
+        let encoder = JSONEncoder()
+        encoder.userInfo[.displayHostWire] = true
+        return try encoder.encode(message)
     }
 
     public static func decode(_ data: Data) throws -> DisplayHostMessage {

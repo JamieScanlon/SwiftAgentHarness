@@ -662,17 +662,21 @@ public actor OrchestratorRuntimeService {
             logger?.warning("[OrchestratorRuntimeService] \(diagnostic)")
         }
         var publishable: [LocalAgentDefinition] = []
+        var readOnlyAgents: Set<String> = []
         for definition in localAgents.definitions {
-            guard (try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID)) != nil else {
+            guard let profile = try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID) else {
                 logger?.error(
                     "[OrchestratorRuntimeService] local agent '\(definition.displayName)' not published: unknown modeProfileId '\(definition.modeProfileID)'"
                 )
                 continue
             }
             publishable.append(definition)
+            if InProcessLocalAgentToolProvider.hasOnlyReadingTools(definition, profile: profile.tools) {
+                readOnlyAgents.insert(definition.toolName)
+            }
         }
         guard !publishable.isEmpty else { return nil }
-        return InProcessLocalAgentToolProvider(definitions: publishable, logger: logger)
+        return InProcessLocalAgentToolProvider(definitions: publishable, readOnlyAgents: readOnlyAgents, logger: logger)
     }
 
     private func toolSchemaDispatchMaps(
@@ -756,8 +760,23 @@ public actor OrchestratorRuntimeService {
         let sessionKey = sessionKey ?? activeConversation?.id.uuidString ?? UUID().uuidString
         let conversationID = activeConversation?.id
         let topics = topicPublication
+        let deviceApprovals = deps.deviceApprovals
+        let devices = deps.devices
+        let principal = InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
         let execApprovalPending: @Sendable (ExecApprovalRequest) async -> Void = { request in
-            guard let conversationID, let topics else { return }
+            guard let conversationID else { return }
+            let name: String? = if let id = request.deviceID { (try? await devices.device(id))?.name } else { nil }
+            let placement = ToolCallPlacement(risk: .elevated, deviceId: request.deviceID, deviceName: name)
+            await deviceApprovals.asked(DeviceApprovalCard(
+                approvalId: request.id,
+                conversationId: conversationID,
+                title: request.title,
+                presentation: request.presentation.appendingContext([placement.cardLine]),
+                placement: placement,
+                requestedAt: Date(),
+                authority: .denied
+            ), principal: principal)
+            guard let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalRequired,
                 label: request.title,
@@ -772,6 +791,7 @@ public actor OrchestratorRuntimeService {
             )
         }
         let execApprovalCleared: @Sendable (String) async -> Void = { approvalID in
+            await deviceApprovals.settled(approvalID)
             guard let conversationID, let topics else { return }
             let intent = ClientSurfaceIntent(
                 kind: .execApprovalCleared,
@@ -816,10 +836,41 @@ public actor OrchestratorRuntimeService {
         }
     }
 
+    private func deviceRunContextProvider() -> DeviceToolProvider.RunContext {
+        let domain = deps.persistenceDomain
+        return {
+            guard let scope = ConversationScope.current,
+                  let runID = await domain.modelConversation(id: scope.selfID)?.currentRunID else { return nil }
+            return (scope.selfID, runID)
+        }
+    }
+
     func publishSurfaceIntent(_ intent: ClientSurfaceIntent, conversationID: UUID) async {
         guard let topics = topicPublication,
               let utf8 = try? String(data: JSONEncoder().encode(intent), encoding: .utf8) else { return }
         await topics.publishConversationTopicEventIfConfigured(conversationID: conversationID, payload: .surfaceIntentJSONUTF8(utf8))
+    }
+
+    private func deviceEscapePath(workspace: WorkspaceRef, ownerAccountID: UUID?) async -> DeviceEscapePath? {
+        guard deps.toolPolicy.perCallElevationMode(name: WorkspaceFilesystemToolProvider.bashToolName) != nil,
+              let id = deps.toolPolicy.elevatedPath.deviceID else { return nil }
+        return DeviceEscapePath(
+            deviceID: id,
+            deviceName: (try? await deps.devices.device(id))?.name ?? "a device that isn't enrolled",
+            principal: InputSubmitter.ownerPrincipal(accountID: ownerAccountID),
+            devices: deps.devices,
+            runner: deviceCallRunner(),
+            directory: workspace.deviceId == id ? workspace.root : nil
+        )
+    }
+
+    private func deviceCallRunner() -> DeviceCallRunner {
+        DeviceCallRunner(
+            devices: deps.devices,
+            calls: deps.deviceCalls,
+            parkAfter: DeviceToolProvider.parkAfter(toolCallTimeout: deps.toolPolicy.toolCallTimeoutSeconds),
+            runContext: deviceRunContextProvider()
+        )
     }
 
     private func buildToolManager(
@@ -939,23 +990,24 @@ public actor OrchestratorRuntimeService {
         if let localAgentProvider = await makeLocalAgentDelegateProvider() {
             providers.append(localAgentProvider)
         }
-        let workspaceRoot: String?
+        var workspaceRoot: String?
+        var conversationWorkspace: WorkspaceRef?
         if let conv = activeConversation {
-            workspaceRoot = try? await deps.persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
+            workspaceRoot = try? await deps.persistenceDomain.resolveGatewayWorkspaceRoot(
                 conversationID: conv.id,
                 policy: deps.workspacePolicy
             )
-        } else {
-            workspaceRoot = nil
+            conversationWorkspace = (try? await deps.persistenceDomain.attachedWorkspace(conversationID: conv.id))
+                ?? workspaceRoot.map { .gateway(root: $0) }
         }
-        if let workspaceRoot {
+        if let workspace = conversationWorkspace {
             let memoryService = (deps.contextEngine as? DefaultContextEngine)?.memoryService
             var memoryDirectory: URL?
             var userMemoryDirectory: URL?
             if let memoryService, let conv = activeConversation,
                let context = try? memoryService.makeSessionContext(
                    conversationID: conv.id,
-                   cwd: workspaceRoot,
+                   workspace: workspace,
                    ownerAccountID: conv.ownerAccountID
                ) {
                 memoryDirectory = context.memoryDirectory
@@ -967,14 +1019,16 @@ public actor OrchestratorRuntimeService {
             let sessionKey = activeConversation?.id.uuidString ?? UUID().uuidString
             let conversationID = activeConversation?.id
             let approvalDelivery = await execApprovalDelivery(for: activeConversation, sessionKey: sessionKey)
+            // With the workspace on another device, the only files here are the conversation's own.
+            let filesRoot = workspaceRoot ?? memoryDirectory?.path ?? "/var/empty"
             let execRuntime = ExecRuntimeService(
-                workspaceRoot: workspaceRoot,
+                workspaceRoot: filesRoot,
                 approvalDelivery: approvalDelivery,
                 egressProvisioner: SecretsExecEgressProvisioner(service: deps.secrets, runContext: secretRunContextProvider()),
                 logger: logger
             )
-            let skillsDirectory = (deps.configurationSet.promptAssembly.skillsFolderPath)
-                .flatMap { SkillsDirectoryResolver.resolve(workspaceRoot: workspaceRoot, configuredPath: $0) }
+            let skillsDirectory = workspaceRoot == nil ? nil : (deps.configurationSet.promptAssembly.skillsFolderPath)
+                .flatMap { SkillsDirectoryResolver.resolve(workspaceRoot: filesRoot, configuredPath: $0) }
             let runtimeContext = ExecRuntimeContext(
                 sessionKey: sessionKey,
                 agentID: sessionKey,
@@ -1011,41 +1065,67 @@ public actor OrchestratorRuntimeService {
                 }
                 return .cliDefault
             }
-            providers.append(
-                WorkspaceFilesystemToolProvider(
-                    workspaceRoot: workspaceRoot,
-                    execRuntime: execRuntime,
-                    runtimeContext: runtimeContext,
-                    perCallElevationModes: perCallElevationModes,
-                    elevatedAllowlist: elevatedAllowlist,
-                    resolveSenderIdentity: resolveSenderIdentity,
-                    onMemoryWrite: { path in
-                        guard let memoryService, let conv = activeConversation else { return }
-                        if let parentID = conv.parentConversationID {
-                            await memoryService.recordAuxiliaryMemoryWrite(path: path, conversationID: parentID)
-                        } else {
-                            await memoryService.recordMemoryWrite(path: path, conversationID: conv.id)
-                        }
-                    },
-                    validatePreCompactionFlushWrite: { path, priorContent, newContent in
-                        guard let memoryService, let conv = activeConversation else { return }
-                        let guardConversationID = conv.parentConversationID ?? conv.id
-                        if let message = await memoryService.validatePreCompactionFlushWrite(
-                            conversationID: guardConversationID,
-                            absolutePath: path,
-                            priorContent: priorContent,
-                            newContent: newContent
-                        ) {
-                            throw PreCompactionFlushWriteToolError(message: message)
-                        }
-                    },
-                    validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
-                    logger: logger,
-                    sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
-                    sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
-                    conversationID: conversationID
-                )
+            let escapePath = await deviceEscapePath(workspace: workspace, ownerAccountID: activeConversation?.ownerAccountID)
+            let files = WorkspaceFilesystemToolProvider(
+                workspaceRoot: filesRoot,
+                execRuntime: execRuntime,
+                runtimeContext: runtimeContext,
+                perCallElevationModes: perCallElevationModes,
+                elevatedAllowlist: elevatedAllowlist,
+                resolveSenderIdentity: resolveSenderIdentity,
+                onMemoryWrite: { path in
+                    guard let memoryService, let conv = activeConversation else { return }
+                    if let parentID = conv.parentConversationID {
+                        await memoryService.recordAuxiliaryMemoryWrite(path: path, conversationID: parentID)
+                    } else {
+                        await memoryService.recordMemoryWrite(path: path, conversationID: conv.id)
+                    }
+                },
+                validatePreCompactionFlushWrite: { path, priorContent, newContent in
+                    guard let memoryService, let conv = activeConversation else { return }
+                    let guardConversationID = conv.parentConversationID ?? conv.id
+                    if let message = await memoryService.validatePreCompactionFlushWrite(
+                        conversationID: guardConversationID,
+                        absolutePath: path,
+                        priorContent: priorContent,
+                        newContent: newContent
+                    ) {
+                        throw PreCompactionFlushWriteToolError(message: message)
+                    }
+                },
+                validateMemoryWrite: memoryWriteGateValidator(activeConversation: activeConversation),
+                logger: logger,
+                escapePath: escapePath,
+                sessionStoreRoot: SessionPersistenceConfiguration.sessionStoreRoot,
+                sessionAgentId: SessionPersistenceConfiguration.sessionAgentId,
+                conversationID: conversationID
             )
+            if workspace.isOnGateway {
+                providers.append(files)
+            } else {
+                let spills = SessionPersistenceConfiguration.sessionStoreRoot.map {
+                    SessionToolResultSpillStore(root: $0, agentId: SessionPersistenceConfiguration.sessionAgentId)
+                }
+                let (projectMemory, userMemory) = (memoryDirectory, userMemoryDirectory)
+                providers.append(DeviceWorkspaceToolProvider(
+                    workspace: workspace,
+                    session: sessionKey,
+                    gatewayFiles: files,
+                    isGatewayPath: { path in
+                        // A relative path is the workspace's.
+                        guard path.hasPrefix("/") else { return false }
+                        if let conversationID, spills?.isAllowlistedSpillPath(path, conversationId: conversationID) == true { return true }
+                        guard let projectMemory else { return false }
+                        return AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
+                            path, projectMemoryDirectory: projectMemory, userMemoryDirectory: userMemory
+                        )
+                    },
+                    memoryOnly: memoryWriteOnly,
+                    devices: deps.devices,
+                    runner: deviceCallRunner(),
+                    escapePath: escapePath
+                ))
+            }
             if let memoryDirectory {
                 if let memoryService, let conversationID,
                    let searchDependencies = await memoryService.memorySearchToolDependencies(conversationID: conversationID) {
@@ -1057,11 +1137,7 @@ public actor OrchestratorRuntimeService {
             let workshopConfig = deps.configurationSet.skillWorkshop
             if workshopConfig.enabled,
                let skillsPath = deps.configurationSet.promptAssembly.skillsFolderPath {
-                let gitRoot = GitRootResolver.canonicalGitRoot(for: workspaceRoot)
-                let workspaceKey = AgentMemoryPathResolver.sanitizedProjectKey(
-                    canonicalGitRoot: gitRoot,
-                    cwd: workspaceRoot
-                )
+                let workspaceKey = workspace.projectDirectoryKey
                 let skillsRoot = URL(fileURLWithPath: skillsPath)
                 let store = SkillWorkshopProposalStore(workspaceKey: workspaceKey, config: workshopConfig)
                 let workshopService = SkillWorkshopService(
@@ -1127,11 +1203,21 @@ public actor OrchestratorRuntimeService {
                 providers.append(CredentialFillToolProvider(session: session, service: deps.secrets, runContext: secretRunContextProvider()))
             } else {
                 providers.append(ComputerUseDelegateToolProvider(
-                    targets: await computerUse.registry.manifests,
+                    targets: await computerUse.registry.targets(
+                        principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID)
+                    ).map(\.manifest),
                     defaults: computerUse.defaults
                 ))
             }
         }
+        let runner = deviceCallRunner()
+        providers.append(DeviceToolProvider(
+            devices: deps.devices,
+            calls: deps.deviceCalls,
+            principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID),
+            parkAfter: runner.parkAfter,
+            runContext: runner.runContext
+        ))
         if let mcpConnections = await installedStartup.mcpConnectionsForOrchestration() {
             let persistence = deps.persistenceDomain
             providers.append(await mcpConnections.toolProvider(
@@ -1397,6 +1483,8 @@ public actor OrchestratorRuntimeService {
         guard let rankedRegistryEntriesProvider = deps.rankedRegistryEntriesProvider else { return [] }
         let substitutionPolicy = deps.llmFactory.substitutionPolicy()
         guard case .enabled(let maxFallbackCandidates) = substitutionPolicy else { return [] }
+        // Someone who picked a model on their own device didn't agree to another machine seeing the conversation.
+        guard DeviceModelAddress(selectedModel.serverURL) == nil else { return [] }
 
         let routingQuery = activeConversation?.routingPrefs?.queryJSON?.trimmingCharacters(in: .whitespacesAndNewlines)
         let preferredUseClass = (routingQuery?.isEmpty == false) ? routingQuery : primaryEntry?.useClasses.first

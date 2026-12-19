@@ -20,10 +20,10 @@ Eight peer layers. None can collapse into another without losing distinct concer
 | 4 | **Context Engine** | What gets sent to the model on each turn — system-prompt assembly, message-history trimming, compaction, memory injection, tool-result formatting. Lifecycle-shaped (bootstrap / ingest / assemble / compact / afterTurn) so multiple concerns mutating the outgoing message array don't fight each other. The primary consumer of the [Memory](./memory/) layer. |
 | 5 | **Memory** | Cross-session, durable knowledge: project-instruction files (`AGENTS.md` / `CLAUDE.md`), agent-written memory, the four-type taxonomy, recall, drift handling, consolidation/dreaming, write-time enforcement. The one persistent knowledge resource the Context Engine auto-loads on every turn *without* the model invoking it. Has its own write side (consolidation, decay, scoring, recall sub-agents) too substantive to bury inside the Context Engine. |
 | 6 | **Agent Runtime** | The inner loop: assemble → call (via Pool) → stream → dispatch tool calls → append results → check stop → loop. Stateless across calls; takes a conversation as input, emits events. Kept dumb on purpose — smarts live in the layers around it. |
-| 7 | **Conversation Manager** | Owns the conversation as a first-class resource. CRUD, branching, mode (chat / agent), attached resources, system-prompt overrides, lifecycle. Sub-agent runs are nested conversations owned here. Multiple clients can attach to one conversation; client disconnect doesn't kill the conversation. |
+| 7 | **Conversation Manager** | Owns the conversation as a first-class resource. CRUD, branching, mode (an id into the mode registry: chat, agent, plan, custom), workspace, attached resources, system-prompt overrides, lifecycle. Sub-agent runs are nested conversations owned here. Multiple clients can attach to one conversation; client disconnect doesn't kill the conversation. |
 | 8 | **Communication Layer** | Multi-topic event bus and RPC fabric. Control plane (HTTP, REST-shaped) for CRUD / list / search / capability queries. Data plane (WebSocket, multiplexed by topic) for token deltas, lifecycle events, and state subscriptions. Reconcile-and-watch on every resource topic, with per-subscription seq numbers and replay window. The other seven layers publish into it and answer RPCs from it; they do not know about wires, clients, or sockets. |
 
-The cleanest test of this factoring: the inner ring should be runnable as a library — every layer reachable via in-process APIs — and the Communication Layer should be the *only* layer that talks to the outside world. If you delete the Comm Layer, the rest still works as code; if you keep only the Comm Layer, you've got nothing to expose. That's the right split.
+The cleanest test of this factoring: the inner ring should be runnable as a library — every layer reachable via in-process APIs — and the Communication Layer should be the *only inbound door*: every request, input and subscription from outside arrives through it. Outbound connections are a backend concern (provider adapters, MCP clients, remote sub-agent transports). The one outbound path that runs through the Communication Layer is a call to a capability on a user's device, because that device's connection is one the device opened ([placement-and-devices.md](./placement-and-devices.md)). If you delete the Comm Layer, the rest still works as code; if you keep only the Comm Layer, you've got nothing to expose. That's the right split.
 
 ## The three-Pool pattern
 
@@ -59,11 +59,11 @@ This collapses some apparent ambiguity:
 
 Everything not in the inner ring slots into one of these three buckets:
 
-- **Backends / drivers** — used by the inner ring to do its job. Provider adapters (under Model Pool), persistence (under Conversation Manager and Memory), vector stores (under Memory), sandbox engines (under Tool System), sub-agent transport adapters (under Sub-Agent Pool). Backends are infrastructure; they aren't peers of the inner ring, and they aren't user-visible the way registries are.
+- **Backends / drivers** — used by the inner ring to do its job. Provider adapters (under Model Pool), persistence (under Conversation Manager and Memory), vector stores (under Memory), sandbox engines (under Tool System), sub-agent transport adapters (under Sub-Agent Pool), device adapters (under all three Pools). Backends are infrastructure; they aren't peers of the inner ring, and they aren't user-visible the way registries are.
 - **Surfaces** — clients of the Communication Layer. CLI TUI, web UI, mobile apps, messaging-channel adapters, ACP bridges, triggers (cron / webhooks / file-events / channel arrivals). All input and output to the harness travels through the Comm Layer; surfaces don't reach into the inner ring directly.
 - **Cross-cutting** — concerns that hook across multiple inner-ring layers rather than living in one. Extensibility (plugin/hook host that defines hook points across the Pools, Tool System, Context Engine lifecycle, Memory write/recall, and Conversation Manager) and observability/tracing (spans for model calls, tool calls, agent turns, with structured attributes). These aren't layers and they aren't backends; they're meta-mechanisms.
 
-A useful rule when placing a new concern: figure out whether it (a) is called underneath by the inner ring to actually do work (backend), (b) consumes the inner ring's output and feeds inputs to it (surface), or (c) wants hook points on more than one layer at once (cross-cutting). Every concern in the harness fits exactly one of those, or it's already part of an inner-ring layer.
+A useful rule when placing a new concern: figure out whether it (a) is called underneath by the inner ring to actually do work (backend), (b) consumes the inner ring's output and feeds inputs to it (surface), or (c) wants hook points on more than one layer at once (cross-cutting). Every concern in the harness fits exactly one of those, or it's already part of an inner-ring layer. A user's device is the one *thing* that plays two roles, and the rule still holds per concern: its app is a surface, and the tools, models and displays it hosts are backends reached through a device adapter ([placement-and-devices.md](./placement-and-devices.md)).
 
 ### What happened to the "registries" bucket?
 
@@ -81,7 +81,7 @@ Memory sits in the inner ring rather than under the Context Engine for three rea
 
 1. **It's the one persistent knowledge resource the Context Engine auto-loads from on every turn without the model invoking it.** Tool calls return results that become context; memory just *is* context, pulled in by the assembly lifecycle. That's a different shape from anything else the Context Engine reads.
 2. **It has a write side with its own lifecycle.** Background extraction sub-agents, consolidation passes ("dreaming"), per-write content scanning, mutual-exclusion against main-agent writes, drainer for clean shutdown. The Context Engine is read-side; Memory has both sides and they need to be reasoned about together.
-3. **It has its own recall surface.** Pre-reply blocking memory sub-agents (the `active-memory` pattern), agent-driven `memory_search` / `memory_get` tools, hybrid search auto-detection. Folding all of that under the Context Engine would conflate "what goes in the prompt" with "what's in the durable knowledge store and how it gets there."
+3. **It has its own recall surface.** Pre-reply blocking memory sub-agents (the pre-reply recall pattern), agent-driven `memory_search` / `memory_get` tools, hybrid search auto-detection. Folding all of that under the Context Engine would conflate "what goes in the prompt" with "what's in the durable knowledge store and how it gets there."
 
 The Context Engine *consumes* memory at assembly time, but doesn't own it. Push back on architectures that bury memory inside the Context Engine; push toward architectures that keep it as its own owned subsystem.
 
@@ -93,6 +93,7 @@ The whole stack is shaped to be reachable over a wire. Concretely:
 - **Schema-defined wire protocol** is the source of truth — TypeBox / Zod / protobuf — and client SDKs are generated from it.
 - **Streaming-native data plane.** WebSocket multiplexed by topic, not REST. Reconcile-and-watch (snapshot then tail events) and per-topic seq + replay are non-negotiable for clients on flaky networks.
 - **Triggers, channel arrivals, and CLI commands all converge at the Communication Layer** as different *trust classes* of the same input envelope. The trust-classification machinery lives in `triggers/`; the Comm Layer is where it gets enforced.
+- **Devices are identities, not just connections.** One owner typically reaches the Gateway from several devices; each enrolls with its own key, and devices can host capabilities as well as render. See [placement-and-devices.md](./placement-and-devices.md).
 - **Embedded-mode-as-in-process** for the CLI-only case. Boot the server and one local client in a single process, pipe them with an in-memory transport. Same code paths, no daemon setup. The user never sees the difference; you never maintain two runtimes.
 
 ## How `core/` relates to the rest of the template
@@ -112,7 +113,7 @@ This folder owns the *spine* and the eight layers that don't have natural homes 
 
 | Auxiliary bucket | Topic folders covering it |
 |---|---|
-| Backends | [persistence/](../backends/persistence/), [execution-environments/](../backends/execution-environments/), [providers/](../backends/providers/) |
+| Backends | [persistence/](../backends/persistence/), [execution-environments/](../backends/execution-environments/), [providers/](../backends/providers/), [computer-use/](../backends/computer-use/), [secrets/](../backends/secrets/) |
 | Surfaces | [interface/](../surfaces/interface/), [triggers/](../surfaces/triggers/) |
 | Cross-cutting | [extensibility/](../cross-cutting/extensibility/) (plugin/hook host, MCP server registry), [observability/](../cross-cutting/observability/) |
 
@@ -129,3 +130,4 @@ This folder owns the *spine* and the eight layers that don't have natural homes 
 - [layer-dependencies.md](./layer-dependencies.md) — The dependency graph across the eight layers and the auxiliary tiers; the two intentional cycles; sanity checks the graph encodes.
 - [library-vs-server-boundary.md](./library-vs-server-boundary.md) — What "the inner ring is library-shaped" costs to keep true. The inventory of state that's implicit in the library case, the staged library→server migration path, and why the ids-and-envelopes stage is the one that can't be deferred.
 - [multi-tenant-deployment.md](./multi-tenant-deployment.md) — What changes when the single-user Gateway assumption falls. Multi-user vs true tenancy, instance-per-tenant as the default posture, the per-layer isolation bill for shared-process tenancy, and the tenant-id-as-address invariant.
+- [placement-and-devices.md](./placement-and-devices.md) — One user, many devices, one Gateway. Roles (sequencer, scheduler, runner, capability host, surface) instead of server/client; per-device identity and grants; presence and attention; devices as capability hosts behind a `device:{id}` adapter; at-most-once device-hosted calls across disconnects; local-only as a separate instance.

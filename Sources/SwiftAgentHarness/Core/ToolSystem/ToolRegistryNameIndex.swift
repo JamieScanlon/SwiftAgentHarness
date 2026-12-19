@@ -151,7 +151,7 @@ private func entrySortRank(_ entry: ToolRegistryEntry) -> Int {
     switch entry.transportKind {
     case .local:
         return 0
-    case .mcp, .a2a, .acp:
+    case .mcp, .a2a, .acp, .device:
         return 1
     case .unknown:
         return 2

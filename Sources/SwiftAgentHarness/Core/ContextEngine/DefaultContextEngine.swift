@@ -477,6 +477,13 @@ public struct DefaultContextEngine: ContextEngine, Sendable {
                     canonicalGitRoot: gitRoot,
                     config: request.compactionConfig
                 )
+            } else if let workspace = request.conversation.workspace, !workspace.isOnGateway,
+                      let files = await memoryService?.deviceWorkspaces.value?
+                          .instructions(for: workspace, conversationID: request.conversation.id).files,
+                      let content = ProjectInstructionDiscovery.nearestPrimaryInstructionFile(in: files)?.content {
+                postCompactionInstructionContext = await reinjectionInstructionProvider.postCompactionInstructionContext(
+                    content: content, config: request.compactionConfig
+                )
             } else {
                 postCompactionInstructionContext = nil
             }
@@ -974,21 +981,24 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
 
     private func ensureMemoryBootstrapped(conversation: ModelConversation, policy: HarnessWorkspacePolicy) async {
         guard let memoryService else { return }
-        let generation = await memoryService.currentSnapshotGeneration(conversationID: conversation.id)
-        guard generation == 0 else { return }
-        let cwd: String
-        if let recorded = HarnessWorkspaceResolver.recordedCwd(on: conversation) {
-            cwd = recorded
+        let workspace: WorkspaceRef
+        if let recorded = conversation.workspace {
+            workspace = recorded
         } else if policy.allowAmbientWorkspaceFallback,
                   let ambient = HarnessWorkspaceResolver.ambientIfKnown() {
-            cwd = ambient
+            workspace = .gateway(root: ambient)
         } else {
             return
+        }
+        if await memoryService.currentSnapshotGeneration(conversationID: conversation.id) != 0 {
+            let loaded = await memoryService.sessionWorkspace(conversationID: conversation.id)
+            let isBack = await memoryService.canLoadMissingInstructions(conversationID: conversation.id, workspace: workspace)
+            guard let loaded, workspace != loaded || isBack else { return }
         }
         do {
             let context = try memoryService.makeSessionContext(
                 conversationID: conversation.id,
-                cwd: cwd,
+                workspace: workspace,
                 ownerAccountID: conversation.ownerAccountID
             )
             _ = try await memoryService.bootstrapSession(context: context)
@@ -1644,7 +1654,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
 
     private func invalidationKindsForPrepare(
         approvedToolNames: [String],
-        trustLevelByToolName: [String: SubAgentTrustLevel]
+        trustLevelByToolName: [String: TrustLevel]
     ) -> [String] {
         let hasElevatedTrustDelegation = approvedToolNames.contains { toolName in
             let trust = trustLevelByToolName[toolName] ?? .unknownParty
@@ -1657,7 +1667,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         ]
     }
 
-    private func invalidationKindsForSubagentEnded(trustLevel: SubAgentTrustLevel?) -> [String] {
+    private func invalidationKindsForSubagentEnded(trustLevel: TrustLevel?) -> [String] {
         var kinds: [String] = [HarnessCheckpointInvalidationKind.memoryInjectionSnapshot]
         if let trustLevel, trustLevel != .system {
             kinds.append(HarnessCheckpointInvalidationKind.attachmentProjection)
@@ -1671,7 +1681,7 @@ Durable memory snapshot generation \(memoryStoreVersion) is active for this sess
         toolName: String?,
         approvedToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel]
+        trustLevelByToolName: [String: TrustLevel]
     ) -> String {
         let approved = approvedToolNames.sorted().joined(separator: ",")
         let permissionPairs = permissionPolicyByToolName

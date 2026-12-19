@@ -27,6 +27,16 @@ struct ConversationRuntimeDependencies {
     /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
     /// installs a durable store.
     let secrets = SecretsService(store: InMemorySecretStore())
+    /// The owner's enrolled devices and their sign-ins.
+    let devices: DeviceService
+    /// The devices connected now.
+    let deviceConnections: DeviceConnections
+    /// Shows open approvals on the owner's devices.
+    let deviceApprovals: DeviceApprovals
+    /// Tool calls that run on a device, and their answers.
+    let deviceCalls: DeviceCalls
+    /// Workspaces whose files are on a device.
+    let deviceWorkspaces: DeviceWorkspaces
     /// Computes compaction summaries while idle caches are still warm.
     let compactionPrecomputer = CompactionPrecomputer(
         summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
@@ -104,11 +114,25 @@ struct ConversationRuntimeDependencies {
         logger: Logger?
     ) {
         self.persistenceDomain = persistenceDomain
+        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
+        let devices = DeviceService(store: persistenceDomain, logger: logger)
+        self.devices = devices
+        let deviceCalls = DeviceCalls(store: persistenceDomain, logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
+        self.deviceCalls = deviceCalls
+        (self.llmFactory as? StandardModelLLMFactory)?.deviceModels.install(DeviceModels(devices: devices, calls: deviceCalls))
+        let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
+        self.deviceWorkspaces = deviceWorkspaces
+        persistenceDomain.deviceWorkspaces.install(deviceWorkspaces)
+        (contextEngine as? DefaultContextEngine)?.memoryService?.deviceWorkspaces.install(deviceWorkspaces)
+        let deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
+        self.deviceConnections = deviceConnections
+        let deviceApprovals = DeviceApprovals(devices: devices, connections: deviceConnections)
+        self.deviceApprovals = deviceApprovals
+        deviceConnections.onJoin.install { [weak deviceApprovals] in await deviceApprovals?.joined($0) }
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime
         self.modeRegistry = modeRegistry
-        self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         self.modelCompletionSettlementSink = modelCompletionSettlementSink
         self.callScheduler = callScheduler
         self.invocationCoordinator = invocationCoordinator

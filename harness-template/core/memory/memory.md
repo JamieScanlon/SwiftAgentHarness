@@ -6,7 +6,7 @@ Treat **memory** as two distinct surfaces with different rules:
 
 1. **Project-instruction files** (`CLAUDE.md` / `AGENTS.md` / `.claude/rules/*.md`) — hand-curated, checked into the repo, walked from cwd up to the filesystem root, concatenated into the system prompt with nearest-last precedence. Add a `Local`/`gitignored` variant for personal preferences. Optional: lazy-load files from subdirectories the agent navigates into via tool calls (preserves prompt cache vs. eager recursive load).
 
-2. **Agent-written memory** — durable facts the agent itself writes between sessions. Use a **`MEMORY.md` index + per-topic markdown files** layout under a per-project directory keyed on the *canonical git root*. Constrain entries to a closed four-type taxonomy (`user` / `feedback` / `project` / `reference`) with frontmatter. Make new memories appear in the system prompt only on the *next* session — mid-session writes go to disk but don't refresh the prompt, preserving the prefix cache. Run a sandboxed background extraction subagent at the end of each query loop, mutually exclusive with main-agent writes. Inject a one-line index always, then ask a separate cheap-model selector to surface up to 5 relevant topic files per turn.
+2. **Agent-written memory** — durable facts the agent itself writes between sessions. Use a **`MEMORY.md` index + per-topic markdown files** layout under a per-project directory keyed on a stable *project id* (remote URL, else root commit), so every worktree and every clone on the user's machines shares one memory. Constrain entries to a closed four-type taxonomy (`user` / `feedback` / `project` / `reference`) with frontmatter. Make new memories appear in the system prompt only on the *next* session — mid-session writes go to disk but don't refresh the prompt, preserving the prefix cache. Run a sandboxed background extraction subagent at the end of each query loop, mutually exclusive with main-agent writes. Inject a one-line index always, then ask a separate cheap-model selector to surface up to 5 relevant topic files per turn.
 
 This is the recommended design.
 
@@ -58,10 +58,10 @@ Final order: Managed → User → Project (root-down) → Local. This is defensi
 
 ### Agent-written memory: layout
 
-**Path.** Per-project directory under a stable location:
+**Path.** Per-project directory under a stable location, keyed on a **project id** (see [§ Project identity and remote workspaces](#project-identity-and-remote-workspaces)):
 
 ```
-<configHome>/projects/<sanitized-canonical-git-root>/memory/
+<configHome>/projects/<projectId>/memory/
   MEMORY.md                    # always-loaded index
   user_role.md                 # individual topic files, frontmatter + body
   feedback_testing.md
@@ -71,13 +71,13 @@ Final order: Managed → User → Project (root-down) → Local. This is defensi
     feedback_no_db_mocks.md
 ```
 
-Key the path on the **canonical git root**, not the cwd, so all worktrees of a repo share one memory dir.
+Key the path on the **project id**, not the cwd. The canonical git root is how a host *finds* the project; the id is what memory is keyed on. All worktrees of a repo, and all clones of it on the user's other machines, then share one memory dir.
 
 Allow at least three overrides for the resolution chain (in priority order):
 
-1. An env-var override (e.g., `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`) for harnesses like Cowork that need to redirect memory to a space-scoped mount.
-2. A trusted-source setting (`autoMemoryDirectory` in `~/.claude/settings.json`) — but exclude project-checked settings as a path source (a malicious repo could otherwise redirect memory at `~/.ssh`).
-3. Default to `<configHome>/projects/<sanitized-canonical-git-root>/memory/`.
+1. An env-var override for hosts that need to redirect memory to a space-scoped mount.
+2. A trusted-source setting in the user-level config (a memory-directory key) — but exclude project-checked settings as a path source (a malicious repo could otherwise redirect memory at `~/.ssh`).
+3. Default to `<configHome>/projects/<projectId>/memory/`.
 
 Path validation must reject relative paths, root or near-root paths, UNC paths (`\\server\share`), null bytes, and bare `~/.` / `~/..` expansions.
 
@@ -108,6 +108,22 @@ type: user | feedback | project | reference
 2. Add a one-line link to `MEMORY.md`.
 
 Tell the model unambiguously: "`MEMORY.md` is an index, not a memory. Each entry should be one line under ~150 characters: `- [Title](file.md) — one-line hook`. It has no frontmatter. Never write memory content directly into `MEMORY.md`."
+
+### Project identity and remote workspaces
+
+The discovery walk and the layout above both quietly assume that the code doing them can see the repo's files. That holds for a CLI, and stops holding as soon as the runner and the workspace sit on different machines: the agent runs on a Gateway while the repo lives on the user's laptop ([placement-and-devices.md](../placement-and-devices.md)), or the workspace is remote-canonical in a sandbox ([execution environments § Workspace-canonicality](../../backends/execution-environments/README.md#workspace-canonicality-as-a-declared-property)). Three rules keep memory correct in both cases.
+
+**1. Key memory on a project id, never a path.** A path names a project on one machine. The same repo cloned on two machines has two paths and should have one memory. Derive the id once, when a workspace is first attached, and record it on the conversation's workspace reference:
+
+1. the normalized primary remote URL (scheme, credentials and `.git` suffix stripped; host lowercased), else
+2. the repo's root commit hash, else
+3. a random id minted for the `(device, root)` pair and stored in the harness's project table (never written into the repo by default).
+
+Worktrees resolve to their main repo first, so they share the id. Two unrelated repos that share a remote (forks pushed to the same URL are the usual case) can be split by the user. The project table maps ids to known `(device, root)` locations, so "which machines have this project" is answerable.
+
+**2. Discovery runs where the workspace is; the memory store stays where the sequencer is.** The upward walk, worktree dedupe, `*.local.md` handling, truncation and lazy subdirectory hints are a *workspace-host* operation. When the workspace is not on the runner's host, the host that holds it performs the walk and returns the discovered set: `{path, scope, contentHash, content}` per file. The runner treats the set like any instruction-file load: content scanning runs on the runner side (the host is not trusted to have scanned it), changes are picked up at rebuild points by content hash, and the set is part of the frozen snapshot. Lazy subdirectory hints come back inside the workspace host's own file-tool results, as they already do locally. Agent-written memory under `<configHome>/projects/<projectId>/` stays with the memory store on the Gateway, so it is available whichever machine the user works from.
+
+**3. Memory that lives in the repo is read and written through the workspace's host.** Checked-in `project`-scope files and gitignored `*.local.md` files exist only on the host that holds the checkout. Reads and writes go through that host's tools. When it is offline, the last discovered set is used and marked stale in the context; writes fail with the typed `host_unavailable` result rather than being queued, because a queued write to a file the user may be editing elsewhere is a silent merge. The `local` scope below means "this checkout on this device", which is now a real distinction rather than a synonym for "this process".
 
 ### Agent-written memory: the type taxonomy
 
@@ -293,7 +309,7 @@ The base case is single-tier per-project memory. Two extensions are worth suppor
 **Per-agent-type scopes** (for harnesses with named subagents). Three scopes worth distinguishing:
 - `user` scope — `<memoryBase>/agent-memory/<agentType>/` — general across all projects.
 - `project` scope — `<cwd>/.claude/agent-memory/<agentType>/` — checked into VCS.
-- `local` scope — `<cwd>/.claude/agent-memory-local/<agentType>/` — gitignored, this machine only.
+- `local` scope — `<cwd>/.claude/agent-memory-local/<agentType>/` — gitignored, this checkout on this device only.
 
 Each scope gets a tailored prompt note: "keep learnings general / tailor to this project / tailor to this project and machine."
 
@@ -350,7 +366,7 @@ Add a **pre-reply blocking memory sub-agent** as an opt-in surface for conversat
 - **Bounded budget.** Hard `timeoutMs` (15s default) and a `maxSummaryChars` cap on the recall summary handed to the main reply.
 - **Isolated execution context.** Because this sub-agent runs on a *different* model and overlaps the main run (it fires before/around the main reply, often from inside the main loop), it must execute on its own per-conversation execution context, never a shared session-level orchestrator/model-client binding — otherwise the recall sub-agent and the main run thrash each other, each cancelling the other's in-flight model call. This is the canonical trigger for the session-singleton failure; see [agent-runtime § Pooling a heavy execution context](../agent-runtime/#pooling-a-heavy-execution-context).
 
-This pattern (the active-memory approach) generalizes — the principle is "guarantee one bounded retrieval pass per turn instead of relying on the main model to think to ask."
+This pattern (pre-reply recall) generalizes — the principle is "guarantee one bounded retrieval pass per turn instead of relying on the main model to think to ask."
 
 ### Background consolidation (dreaming)
 
@@ -435,7 +451,7 @@ Each loads at well-defined points; most every session, but the heartbeat / boot 
 
 - **No drainer on shutdown.** Background extractors that get killed mid-write produce corrupted files and missing entries. Drain in-flight extractions with a soft timeout before process exit.
 
-- **Letting project settings redirect the memory directory.** Project-checked `.claude/settings.json` should *not* be a source for `autoMemoryDirectory` — a malicious repo could otherwise redirect writes at `~/.ssh`. Allow only trusted sources (policy, user-level, local-non-checked).
+- **Letting project settings redirect the memory directory.** Project-checked `.claude/settings.json` should *not* be a source for the memory-directory setting — a malicious repo could otherwise redirect writes at `~/.ssh`. Allow only trusted sources (policy, user-level, local-non-checked).
 
 - **Fenceless prefetched memory.** Recalled memory injected into the conversation without a `<memory-context>` fence will get confused for new user input. Wrap it; sanitize provider output to remove the fence first.
 

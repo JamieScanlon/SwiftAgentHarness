@@ -13,6 +13,10 @@ public actor DefaultMemoryService: MemoryServicing {
     private var softPreCompactionFlushCompleted: Set<UUID> = []
     private var preCompactionFlushDedupeByConversation: [UUID: PreCompactionFlushDedupeState] = [:]
     private var preCompactionFlushWriteGuardByConversation: [UUID: PreCompactionFlushWriteGuard.Policy] = [:]
+    /// Reads the instruction files of a workspace on another device.
+    nonisolated let deviceWorkspaces = LateBound<DeviceWorkspaces>()
+    /// Conversations whose device has never sent its instruction files.
+    private var awaitingInstructions: Set<UUID> = []
     private let userConfigDir: URL
     private let tenancyPolicy: TenancyPolicySettings
 
@@ -61,6 +65,17 @@ public actor DefaultMemoryService: MemoryServicing {
         let manifest = await capability.runtime.manifestEntries(conversationID: context.conversationID)
         await capability.runtime.updateSnapshot(conversationID: context.conversationID, blocks: blocks, manifest: manifest)
         return blocks
+    }
+
+    /// The workspace the conversation's memory and instructions were last loaded for.
+    func sessionWorkspace(conversationID: UUID) async -> WorkspaceRef? {
+        await capabilityRegistry.activeCapability().runtime.sessionContext(for: conversationID)?.workspace
+    }
+
+    /// Whether the device that holds the workspace is back and can send the instruction files missing so far.
+    func canLoadMissingInstructions(conversationID: UUID, workspace: WorkspaceRef) async -> Bool {
+        guard awaitingInstructions.contains(conversationID) else { return false }
+        return await deviceWorkspaces.value?.isReachable(workspace) ?? false
     }
 
     func systemPromptBlocks(conversationID: UUID) async -> MemorySystemPromptBlocks? {
@@ -243,11 +258,14 @@ public actor DefaultMemoryService: MemoryServicing {
         toolArgumentsJSON: String?,
         toolResultContent: String
     ) async -> String {
-        let tracker = hintTracker(for: conversationID)
-        return await tracker.appendHintsIfNeeded(
+        let workspace = await sessionWorkspace(conversationID: conversationID)
+        // Another device adds its own hints: the same path here would be a different folder.
+        if let workspace, !workspace.isOnGateway { return toolResultContent }
+        return await hintTracker(for: conversationID).appendHintsIfNeeded(
             toolName: toolName,
             toolArgumentsJSON: toolArgumentsJSON,
-            toolResultContent: toolResultContent
+            toolResultContent: toolResultContent,
+            root: workspace?.root
         )
     }
 
@@ -481,10 +499,22 @@ public actor DefaultMemoryService: MemoryServicing {
         ownerAccountID: UUID? = nil,
         chatType: MemoryChatType = .direct
     ) throws -> MemorySessionContext {
-        let gitRoot = GitRootResolver.canonicalGitRoot(for: cwd)
+        try makeSessionContext(
+            conversationID: conversationID,
+            workspace: .gateway(root: cwd),
+            ownerAccountID: ownerAccountID,
+            chatType: chatType
+        )
+    }
+
+    nonisolated func makeSessionContext(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        ownerAccountID: UUID? = nil,
+        chatType: MemoryChatType = .direct
+    ) throws -> MemorySessionContext {
         let memoryDir = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: gitRoot,
-            cwd: cwd,
+            projectKey: workspace.projectDirectoryKey,
             ownerAccountID: ownerAccountID,
             tenancyPolicy: tenancyPolicy
         )
@@ -494,8 +524,8 @@ public actor DefaultMemoryService: MemoryServicing {
         )
         return MemorySessionContext(
             conversationID: conversationID,
-            cwd: cwd,
-            canonicalGitRoot: gitRoot,
+            workspace: workspace,
+            canonicalGitRoot: workspace.gatewayRoot.flatMap { GitRootResolver.canonicalGitRoot(for: $0) },
             memoryDirectory: memoryDir,
             userMemoryDirectory: userMemoryDir,
             chatType: chatType,
@@ -508,11 +538,18 @@ public actor DefaultMemoryService: MemoryServicing {
         capability: MemoryCapability,
         recalled: String
     ) async throws -> MemorySystemPromptBlocks {
+        var device: DeviceWorkspaces.Instructions?
+        awaitingInstructions.remove(context.conversationID)
+        if !context.workspace.isOnGateway {
+            device = await deviceWorkspaces.value?.instructions(for: context.workspace, conversationID: context.conversationID)
+            if device?.isMissing == true { awaitingInstructions.insert(context.conversationID) }
+        }
         let project = ProjectInstructionLoader.load(
-            cwd: context.cwd,
+            cwd: context.workspace.gatewayRoot,
             canonicalGitRoot: context.canonicalGitRoot,
             managedPath: config.managedInstructionsPath,
-            userConfigDir: userConfigDir
+            userConfigDir: userConfigDir,
+            device: device
         )
         guard let store = await capability.runtime.store(for: context.conversationID) else {
             return MemorySystemPromptBlocks(

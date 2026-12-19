@@ -298,6 +298,87 @@
       },
       "additionalProperties": false
     },
+    "approvalID": {
+      "type": "string",
+      "description": "`tool.approval*`: the id an answer names, the same on every device."
+    },
+    "approvalPlacement": {
+      "type": "object",
+      "description": "`tool.approval*`: where the call runs and how much it can change.",
+      "required": ["risk"],
+      "properties": {
+        "risk": { "type": "string", "enum": ["read", "write", "execute", "elevated"] },
+        "deviceId": { "type": "string", "description": "The device it runs on. Absent for the Gateway." },
+        "deviceName": { "type": "string" },
+        "agent": {
+          "type": "object",
+          "description": "The agent that gets the work, when the call delegates.",
+          "required": [
+            "name",
+            "transport"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "transport": {
+              "type": "string",
+              "enum": [
+                "a2a",
+                "acp-stdio",
+                "custom-endpoint",
+                "device",
+                "in-process",
+                "unknown"
+              ]
+            },
+            "endpoint": {
+              "type": "string",
+              "description": "Where the work is sent, without credentials or a query. Only for an agent reached over the network."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvalDecidedBy": {
+      "type": "object",
+      "description": "`tool.approvalResolved`: who answered, and on which device.",
+      "required": ["principal"],
+      "properties": {
+        "principal": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["account", "api-key", "host"] },
+            "id": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "unverifiedLabel": { "type": "string" },
+        "device": {
+          "type": "object",
+          "required": ["deviceId"],
+          "properties": {
+            "deviceId": { "type": "string" },
+            "verification": {
+              "type": "object",
+              "description": "Proof that the person verified themselves there.",
+              "required": ["signature", "nonce", "signedAt"],
+              "properties": { "signature": { "type": "string" }, "nonce": { "type": "string" }, "signedAt": { "type": "number" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "deviceId": {
+      "type": "string",
+      "description": "The machine this happened on: an enrolled device's id, or `gateway`. Absent for a tool of a device that no longer offers it."
+    },
     "updatedAt": {
       "type": "string",
       "format": "date-time"

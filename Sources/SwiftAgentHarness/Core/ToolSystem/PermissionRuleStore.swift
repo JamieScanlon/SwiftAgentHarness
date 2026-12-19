@@ -10,6 +10,8 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
     case ownerToolName(ownerAccountID: UUID, toolName: String)
     /// Full grammar durable grant (`bash(npm test)`, `group:fs`, etc.).
     case toolRule(ToolPolicyRule, ownerAccountID: UUID?)
+    /// A durable grant for a file or shell tool in workspaces on one device.
+    case deviceToolRule(ToolPolicyRule, ownerAccountID: UUID?, deviceID: String)
     case commandName(String)
     case exactCommand(String)
     case directory(String)
@@ -20,12 +22,14 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
         case ownerAccountID
         case toolName
         case toolRule
+        case deviceID
     }
 
     private enum Kind: String, Codable {
         case toolName
         case ownerToolName
         case toolRule
+        case deviceToolRule
         case commandName
         case exactCommand
         case directory
@@ -42,6 +46,8 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
                 return "\(ownerAccountID.uuidString)|\(rule.rawToken)"
             }
             return rule.rawToken
+        case .deviceToolRule(let rule, let ownerAccountID, let deviceID):
+            return [ownerAccountID?.uuidString, deviceID, rule.rawToken].compactMap(\.self).joined(separator: "|")
         }
     }
 
@@ -60,6 +66,12 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
             let rule = try container.decode(ToolPolicyRule.self, forKey: .toolRule)
             let ownerAccountID = try container.decodeIfPresent(UUID.self, forKey: .ownerAccountID)
             self = .toolRule(rule, ownerAccountID: ownerAccountID)
+        case .deviceToolRule:
+            self = .deviceToolRule(
+                try container.decode(ToolPolicyRule.self, forKey: .toolRule),
+                ownerAccountID: try container.decodeIfPresent(UUID.self, forKey: .ownerAccountID),
+                deviceID: try container.decode(String.self, forKey: .deviceID)
+            )
         case .commandName:
             let value = try container.decode(String.self, forKey: .value)
             self = .commandName(value)
@@ -86,6 +98,11 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
             try container.encode(Kind.toolRule, forKey: .kind)
             try container.encode(rule, forKey: .toolRule)
             try container.encodeIfPresent(ownerAccountID, forKey: .ownerAccountID)
+        case .deviceToolRule(let rule, let ownerAccountID, let deviceID):
+            try container.encode(Kind.deviceToolRule, forKey: .kind)
+            try container.encode(rule, forKey: .toolRule)
+            try container.encodeIfPresent(ownerAccountID, forKey: .ownerAccountID)
+            try container.encode(deviceID, forKey: .deviceID)
         case .commandName(let value):
             try container.encode(Kind.commandName, forKey: .kind)
             try container.encode(value, forKey: .value)
@@ -115,42 +132,6 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
         }
     }
 
-    /// Whether this scope matches a call via the full rule grammar.
-    func matchesCall(
-        entry: ToolRegistryEntry,
-        arguments: JSON,
-        groupIndex: ToolPolicyGroupIndex
-    ) -> Bool {
-        switch self {
-        case .toolRule(let rule, _):
-            return ToolPolicyCallMatcher.matches(
-                rule: rule,
-                entry: entry,
-                arguments: arguments,
-                groupIndex: groupIndex
-            )
-        case .toolName(let name):
-            return ToolNamePolicyNormalization.canonical(entry.name)
-                == ToolNamePolicyNormalization.canonical(name)
-        case .ownerToolName(_, let name):
-            return ToolNamePolicyNormalization.canonical(entry.name)
-                == ToolNamePolicyNormalization.canonical(name)
-        case .commandName(let commandName):
-            let values = ToolPolicyArgumentExtractor.extractedValues(
-                toolName: entry.name,
-                arguments: arguments
-            )
-            return values.contains { value in
-                if let grantName = ExecApprovalGrantCommandName.durableGrantCommandName(from: value) {
-                    return grantName == commandName
-                }
-                return value == commandName
-            }
-        case .exactCommand, .directory:
-            return false
-        }
-    }
-
     /// Canonical tool name when this scope refers to a tool grant.
     var canonicalToolName: String? {
         switch self {
@@ -160,7 +141,7 @@ public enum PermissionRuleScope: Sendable, Codable, Equatable, Hashable {
             return ToolNamePolicyNormalization.canonical(name)
         case .toolRule(let rule, _):
             return rule.canonicalToolName
-        case .commandName, .exactCommand, .directory:
+        case .deviceToolRule, .commandName, .exactCommand, .directory:
             return nil
         }
     }
@@ -233,7 +214,7 @@ extension PermissionRuleStore {
                     return name
                 }
                 return nil
-            case .commandName, .exactCommand, .directory:
+            case .deviceToolRule, .commandName, .exactCommand, .directory:
                 return nil
             }
         })
@@ -255,6 +236,14 @@ extension PermissionRuleStore {
             strictTenancy: strictTenancy
         ) else { return }
         await remove(scope)
+    }
+
+    /// Rules granted for workspaces on one device.
+    func deviceToolRules(ownerAccountID: UUID?, deviceID: String) async -> [ToolPolicyRule] {
+        await list().compactMap { scope in
+            guard case .deviceToolRule(let rule, ownerAccountID, deviceID) = scope else { return nil }
+            return rule
+        }
     }
 
     public func grantedToolRules(ownerAccountID: UUID?, strictTenancy: Bool) async -> [ToolPolicyRule] {
@@ -298,8 +287,14 @@ enum ToolPolicyDurableRuleFactory {
         arguments: JSON
     ) -> ToolPolicyRule {
         let canonical = ToolNamePolicyNormalization.canonical(toolName)
+        if canonical == "bash", let command = ToolPolicyArgumentExtractor.stringValue(arguments, keys: ["command"]) {
+            let chain = ShellCommandChain(command)
+            // A chain, or a command with another one in it, is allowed only as it stands.
+            let isOneCommand = chain.segments.count == 1 && !chain.hidesCommand
+            return .argumentMatcher(toolName: canonical, pattern: isOneCommand ? chain.segments[0] : command)
+        }
         let values = ToolPolicyArgumentExtractor.extractedValues(toolName: canonical, arguments: arguments)
-        if values.count == 1, !values[0].contains("&&"), !values[0].contains("|") {
+        if values.count == 1 {
             return .argumentMatcher(toolName: canonical, pattern: values[0])
         }
         return .bareName(canonical)

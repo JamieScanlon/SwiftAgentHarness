@@ -14,12 +14,12 @@ struct CredentialFillToolProvider: ToolProvider, ToolDescriptorHinting {
     var name: String { "CredentialFill" }
 
     var descriptorHintsByToolName: [String: ToolDescriptorHints] {
-        [Self.toolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly, policyTags: [ComputerUseToolProvider.boundsOwnRunTimeTag])]
+        [Self.toolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly, policyTags: [ComputerUseToolProvider.boundsOwnRunTimeTag, RiskClass.write.policyTag])]
     }
 
     /// Programs processing fetched content can't drive fills.
     func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
-        [ToolCallers.tag([.model]), ComputerUseToolProvider.boundsOwnRunTimeTag]
+        [ToolCallers.tag([.model]), ComputerUseToolProvider.boundsOwnRunTimeTag, RiskClass.write.policyTag]
     }
 
     func availableTools() async -> [ToolDefinition] {

@@ -7,6 +7,9 @@ enum ConversationEventKind: String {
     case messageAppended = "message_appended"
     /// Raw-stream durability marker when interaction mode / phase changes (harness mode history).
     case interactionModeChanged = "interaction_mode_changed"
+    /// The conversation was pointed at another workspace (`WorkspaceChangedEventPayload`), so history shows which
+    /// machine each turn worked against.
+    case workspaceChanged = "workspace_changed"
     /// Deferred tools loaded into the conversation (`DeferredToolsLoadedEventPayload`). Branches rebuild their loaded
     /// set from these, up to the fork point.
     case deferredToolsLoaded = "deferred_tools_loaded"
@@ -143,6 +146,11 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     var parentToolCallID: String? = nil
     /// The automated decision's typed reason, on `tool.dispatched` and `approval.*` audit rows.
     var approval: ApprovalDecisionDetail? = nil
+    var approvalPlacement: ToolCallPlacement? = nil
+    /// Who answered an approval, and on which device.
+    var approvalDecidedBy: ApprovalDeciderIdentity? = nil
+    /// The machine the step ran on. Absent in rows written before devices existed.
+    var deviceId: String? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {
@@ -235,6 +243,14 @@ struct DeferredToolsLoadedEventPayload: Codable, Sendable, Equatable {
     /// `search` or `direct_call`.
     var trigger: String
     var queries: [String]
+}
+
+struct WorkspaceChangedEventPayload: Codable, Sendable, Equatable {
+    /// `nil` when the conversation had no workspace before.
+    var from: WorkspaceRef?
+    var to: WorkspaceRef
+    /// `patch`, or `ambient` when the host's own directory was used.
+    var initiatedBy: String
 }
 
 struct InteractionModeChangedEventPayload: Codable, Sendable, Equatable {

@@ -568,19 +568,43 @@ enum AgentLoopToolDispatch {
         provenance: ToolDispatchProvenance
     ) async -> ToolDispatchOutcome {
         if let spawnService,
-           let delegateOutcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
-            call: call,
-            conversationID: conversationID,
-            runID: runID,
-            orchestrator: orchestrator,
-            snapshot: snapshot,
-            spawnService: spawnService,
-            origin: ComputerUseRunOrigin(
-                laneOrigin: configuration.runLaneOrigin,
-                senderIsOwner: configuration.originSenderIsOwner
-            )
-           ) {
-            return delegateOutcome
+           let entry = snapshot.nameIndex.resolveEntry(named: call.name, in: snapshot.effectiveEntries),
+           spawnService.subAgentPool.isDelegateTool(entry: entry) {
+            // The pool takes a delegate call as permitted, so handing the work over is gated here.
+            let match: ToolPriorDecisionMatch?
+            switch await preflightOutcome(
+                call: call,
+                entries: snapshot.effectiveEntries,
+                availabilities: snapshot.availabilitySnapshots,
+                snapshot: snapshot,
+                configuration: configuration,
+                conversation: conversation,
+                gateway: gateway,
+                parentLookup: parentLookup,
+                tenancyPolicy: tenancyPolicy
+            ) {
+            case .denied(let outcome), .approvalRequired(let outcome): return outcome
+            case .ready(let matched): match = provenance.labels ? matched : nil
+            }
+            if let match { await provenance.observer?(call, match) }
+            if let outcome = await SubAgentDelegateInvocationService.dispatchModelTurnIfDelegate(
+                call: call,
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: snapshot,
+                spawnService: spawnService,
+                origin: ComputerUseRunOrigin(
+                    laneOrigin: configuration.runLaneOrigin,
+                    senderIsOwner: configuration.originSenderIsOwner
+                )
+            ) {
+                return switch outcome {
+                case .completed(let message): .completed(message.appendingProvenance(match))
+                case .pendingHandle(let message): .pendingHandle(message.appendingProvenance(match))
+                default: outcome
+                }
+            }
         }
         return await dispatchViaOrchestrator(
             call: call,
@@ -861,6 +885,7 @@ enum AgentLoopToolDispatch {
             return .denied(.denied(toolResultMessage(toolCallId: call.id, content: unknownToolText)))
         }
         var flagged = false
+        var isElevated = false
         if let availability = availabilities.first(where: {
             snapshot.nameIndex.matchesRegistryName(callName: call.name, entryName: $0.entry.name)
         }) {
@@ -870,6 +895,7 @@ enum AgentLoopToolDispatch {
             }
             flagged = availability.decision.requiresApproval
                 || availability.decision.blockReason == .approvalRequired
+            isElevated = availability.decision.isElevated
         }
         if let gateway, let conversation {
             let gatingDecision = gateway.evaluateCallGating(
@@ -901,13 +927,14 @@ enum AgentLoopToolDispatch {
             flaggedByArguments = true
         }
         guard flagged || flaggedByArguments else { return .ready(nil) }
+        if let woken = ToolParkWake.current?.toolCallID, woken == call.id { return .ready(nil) }
         let match = ToolPriorDecisionMatcher.match(
             call: call,
             entry: entry,
             configuration: configuration,
             groupIndex: snapshot.groupIndex,
             nameIndex: snapshot.nameIndex,
-            options: ToolPriorDecisionMatcher.Options(nameLevelRulesCover: !flaggedByArguments)
+            options: ToolPriorDecisionMatcher.Options(nameLevelRulesCover: !flaggedByArguments, isElevated: isElevated)
         )
         guard let match else {
             return .approvalRequired(.approvalRequired(toolName: call.name, toolCallID: call.id))

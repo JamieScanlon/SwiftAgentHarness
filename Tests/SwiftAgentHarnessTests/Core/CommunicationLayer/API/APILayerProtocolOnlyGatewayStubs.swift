@@ -16,6 +16,8 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     private let previewContextCompactionResult: ContextCompactionPreviewResult?
     private let conversationsByID: [UUID: ModelConversation]
     private let computerUse: ComputerUseControlService?
+    private let devices: DevicesAPIService?
+    private let onResolveToolApproval: @Sendable (_ approvalID: String?, _ decidedBy: ApprovalDeciderIdentity?) throws -> Void
 
     init(
         defaultSystemPrompt: String = "",
@@ -29,8 +31,12 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
         resolveToolApprovalRouteError: APILayerConversationRouteError? = nil,
         previewContextCompactionResult: ContextCompactionPreviewResult? = nil,
         conversationsByID: [UUID: ModelConversation] = [:],
-        computerUse: ComputerUseControlService? = nil
+        computerUse: ComputerUseControlService? = nil,
+        devices: DevicesAPIService? = nil,
+        onResolveToolApproval: @escaping @Sendable (String?, ApprovalDeciderIdentity?) throws -> Void = { _, _ in }
     ) {
+        self.onResolveToolApproval = onResolveToolApproval
+        self.devices = devices
         self.defaultSystemPrompt = defaultSystemPrompt
         self.tools = tools
         self.conversationScopedTools = conversationScopedTools
@@ -60,8 +66,8 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     func apiGenerateFullSystemPrompt(conversationID: UUID?, withUserSystemPrompt userSystemPrompt: String?) async throws -> String {
         userSystemPrompt ?? defaultSystemPrompt
     }
-    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, cwd: String?) async throws -> UUID {
-        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, cwd)
+    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, workspace: WorkspaceRef?) async throws -> UUID {
+        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, workspace)
         return UUID()
     }
     func apiUpdateConversationMetadata(conversationID: UUID, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode?, modeProfileID: String?) async throws {
@@ -87,12 +93,14 @@ final class ProtocolOnlyConversationGatewayStub: APILayerConversationManaging, S
     func apiListActiveSubAgentInvocations(parentConversationID: UUID) async -> [ActiveSubAgentInvocationInfo] { _ = parentConversationID; return [] }
     func apiCancelActiveSubAgentInvocation(parentConversationID: UUID, lifecycleID: String) async throws { _ = (parentConversationID, lifecycleID) }
     func apiComputerUseControl() async -> ComputerUseControlService? { computerUse }
+    func apiDevices() async -> DevicesAPIService? { devices }
     func apiPushCompletionAnnouncement(conversationID: UUID, announce: CompletionAnnouncePayload, toolMessageContent: String?) async throws { _ = (conversationID, announce, toolMessageContent) }
-    func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?) async throws {
+    func apiResolveToolApproval(conversationID: UUID, runID: UUID?, toolName: String, route: ToolApprovalRoute, status: ToolApprovalResolutionStatus, source: String, reason: String?, durable: Bool, arguments: JSON?, decidedBy: ApprovalDeciderIdentity?, expiresAt: Date?, approvalID: String?) async throws {
         _ = (conversationID, runID, toolName, route, status, source, reason, durable, decidedBy, expiresAt)
         if let resolveToolApprovalRouteError {
             throw resolveToolApprovalRouteError
         }
+        try onResolveToolApproval(approvalID, decidedBy)
     }
     func apiListAvailableSkills() async throws -> [AvailableSkillInfo] { skills }
     func apiListAvailableSkills(conversationID: UUID) async throws -> [AvailableSkillInfo] {

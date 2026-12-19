@@ -33,7 +33,7 @@ enum AttachmentIngestService {
         refOnlyImages.reserveCapacity(images.count)
         ingestRefs.reserveCapacity(images.count)
 
-        let normalizedTrust = AttachmentInputTrustCodec.sanitizedInputTrustRaw(attachmentTrustRaw)
+        let normalizedTrust = TrustLevel.decoding(storedAttachment: attachmentTrustRaw)?.rawValue
             ?? AttachmentProvenancePolicy.defaultTrustRaw(for: addedBy)
 
         for image in images {

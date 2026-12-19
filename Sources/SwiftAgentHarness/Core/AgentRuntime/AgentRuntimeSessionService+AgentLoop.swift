@@ -501,6 +501,7 @@ extension AgentRuntimeSessionService {
                 let route = evaluation?.decision.approvalRoute ?? .user
                 let (wait, approvalConversationID) = await self.awaitToolApproval(ToolApprovalWaitRequest(
                     call: call,
+                    entry: evaluation?.entry,
                     parkCall: call,
                     conversationID: conversationID,
                     runID: runID,
@@ -601,6 +602,10 @@ extension AgentRuntimeSessionService {
                     for: conversationID,
                     toolName: toolName
                 )
+                let placed = await self.toolApproval.placeCall(
+                    call, entry: evaluation?.entry, isElevated: isElevated, known: nil,
+                    conversationID: conversationID, approvalConversationID: approvalConversationID, runID: runID, route: route
+                )
                 _ = await self.registerPendingToolApproval(
                     conversationID: approvalConversationID,
                     runID: runID,
@@ -608,12 +613,13 @@ extension AgentRuntimeSessionService {
                     route: route,
                     isElevated: isElevated
                 )
-                let spec = await self.approvalContractSpec(
+                var spec = await self.approvalContractSpec(
                     toolName: toolName,
                     route: route,
                     isElevated: isElevated,
                     arguments: call.arguments
                 )
+                spec.place(placed)
                 await lifecycleEmitter.emit(
                     .toolApprovalRequired(
                         ToolApprovalRequiredInfo(
@@ -629,11 +635,16 @@ extension AgentRuntimeSessionService {
                             timeoutBehavior: spec.timeoutBehavior.rawValue,
                             resolutionKind: ToolApprovalResolutionKind.runtimeAuto.rawValue,
                             presentation: spec.presentation,
-                            source: "runtime.toolDispatch"
+                            source: "runtime.toolDispatch",
+                            approvalID: spec.approvalID,
+                            placement: spec.placement
                         )
                     ),
                     conversationID: approvalConversationID,
                     runID: runID
+                )
+                await self.toolApproval.showOnDevices(
+                    spec, conversationID: approvalConversationID, runID: runID, toolCallID: toolCallID, requestedAt: Date()
                 )
             },
             isHaltingFn: { [self] toolName, entries in
@@ -750,6 +761,12 @@ extension AgentRuntimeSessionService {
             logger: deps.logger,
             settlementSink: deps.modelCompletionSettlementSink,
             skillShortlist: makeSkillShortlistPort(),
+            deviceNote: { [deps] conversation in
+                await deps.deviceConnections.turnNote(
+                    principal: InputSubmitter.ownerPrincipal(accountID: conversation.ownerAccountID),
+                    includesAttention: conversation.parentConversationID == nil
+                )
+            },
             steering: InputAdmissionSteeringPort(runtime: self)
         )
     }

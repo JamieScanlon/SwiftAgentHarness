@@ -428,19 +428,15 @@ final class ConversationManager {
         conversations.max(by: { $0.updatedAt < $1.updatedAt })
     }
 
-    private static func harnessCatalogWorkingDirectoryIfKnown() -> String? {
-        HarnessWorkspaceResolver.ambientIfKnown()
-    }
-
-    private static func normalizedCwd(_ cwd: String?) -> String? {
-        HarnessWorkspaceResolver.normalizedCwd(cwd)
-    }
-
-    private func applyDefaultHarnessPersistenceMetadata(to conversation: inout ModelConversation, cwd: String? = nil) {
+    private func applyDefaultHarnessPersistenceMetadata(
+        to conversation: inout ModelConversation,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel
+    ) {
         conversation.harnessPersistenceSource = "cli"
-        conversation.harnessPersistenceTrustClass = "user"
+        conversation.originTrust = originTrust
         conversation.harnessPersistenceAgentId = SessionPersistenceConfiguration.sessionAgentId
-        conversation.harnessPersistenceCwd = cwd ?? Self.harnessCatalogWorkingDirectoryIfKnown()
+        conversation.workspace = workspace
     }
 
     /// Second value is set when the catalog disambiguates ``SessionCatalogRecord/title``; callers should prefer it over the requested topic for UI and persistence.
@@ -453,17 +449,18 @@ final class ConversationManager {
         modeProfileID: String?,
         parentConversationID: UUID? = nil,
         forkAnchorEntryID: UUID? = nil,
-        cwd: String? = nil,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> (id: UUID, catalogResolvedTopic: String?) {
         let params = SessionConversationCreationParams(
             agentId: SessionPersistenceConfiguration.sessionAgentId,
             source: "cli",
-            trustClass: "user",
+            originTrust: originTrust,
             parentConversationID: parentConversationID,
             forkAnchorMessageID: forkAnchorEntryID,
-            cwd: cwd ?? Self.harnessCatalogWorkingDirectoryIfKnown(),
+            workspace: workspace,
             modelName: selectedModel.modelName,
             interactionModeRaw: interactionMode.rawValue,
             modeProfileID: modeProfileID,
@@ -579,7 +576,9 @@ final class ConversationManager {
             description: source.description,
             metadata: source.metadata,
             interactionMode: mode,
-            modeProfileID: source.modeProfileID
+            modeProfileID: source.modeProfileID,
+            workspace: source.workspace,
+            originTrust: source.originTrust ?? .userDirect
         )
         let createdAt = Date()
         let systemMessage = Message(id: UUID(), role: .system, content: systemPrompt, timestamp: Date())
@@ -618,9 +617,9 @@ final class ConversationManager {
         newConversation.messages = copiedMessages
         newConversation.turns = conversationTurns(interactionMode: mode, messages: copiedMessages)
         newConversation.harnessPersistenceSource = source.harnessPersistenceSource ?? "cli"
-        newConversation.harnessPersistenceTrustClass = source.harnessPersistenceTrustClass ?? "user"
+        newConversation.originTrust = source.originTrust ?? .userDirect
         newConversation.harnessPersistenceAgentId = source.harnessPersistenceAgentId ?? SessionPersistenceConfiguration.sessionAgentId
-        newConversation.harnessPersistenceCwd = source.harnessPersistenceCwd ?? Self.harnessCatalogWorkingDirectoryIfKnown()
+        newConversation.workspace = source.workspace
         if catalogRowExists(conversationID: newConversationID) {
             try appendMessagesToHarnessTranscript(conversationID: newConversationID, messages: copiedMessages)
             try syncConversationCatalogStateToSessionBackend(conversation: newConversation)
@@ -654,11 +653,12 @@ final class ConversationManager {
         interactionMode: InteractionMode = .chat,
         modeProfileID: String? = nil,
         ownerAccountID: UUID? = nil,
-        cwd: String? = nil,
+        workspace requestedWorkspace: WorkspaceRef? = nil,
+        originTrust: TrustLevel = .userDirect,
         lineageKind: ConversationLineageKind = .root,
         origin: ConversationOrigin = .user
     ) throws -> ModelConversation {
-        let requestedCwd = Self.normalizedCwd(cwd)
+        let workspace = try requestedWorkspace.map { try attachedWorkspace($0) }
         let sanitizedMetadata = Self.sanitizedClientConversationMetadata(
             metadata,
             lineageKind: lineageKind,
@@ -671,7 +671,8 @@ final class ConversationManager {
             metadata: sanitizedMetadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: requestedCwd,
+            workspace: workspace,
+            originTrust: originTrust,
             lineageKind: lineageKind,
             origin: origin
         )
@@ -696,7 +697,7 @@ final class ConversationManager {
         )
         newConversation.messages.append(systemMessage)
         newConversation.turns = conversationTurns(interactionMode: mode, messages: newConversation.messages)
-        applyDefaultHarnessPersistenceMetadata(to: &newConversation, cwd: requestedCwd)
+        applyDefaultHarnessPersistenceMetadata(to: &newConversation, workspace: workspace, originTrust: originTrust)
 
         if catalogRowExists(conversationID: conversationID) {
             try appendMessagesToHarnessTranscript(conversationID: conversationID, messages: [systemMessage])
@@ -735,6 +736,8 @@ final class ConversationManager {
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
             parentConversationID: parentConversationID,
+            workspace: parentConv.workspace,
+            originTrust: parentConv.originTrust ?? .unknownParty,
             lineageKind: .subAgent,
             origin: .system
         )
@@ -761,8 +764,11 @@ final class ConversationManager {
         )
         newConversation.messages = [systemMessage]
         newConversation.turns = conversationTurns(interactionMode: mode, messages: newConversation.messages)
-        applyDefaultHarnessPersistenceMetadata(to: &newConversation)
-        newConversation.harnessPersistenceCwd = parentConv.harnessPersistenceCwd ?? newConversation.harnessPersistenceCwd
+        applyDefaultHarnessPersistenceMetadata(
+            to: &newConversation,
+            workspace: parentConv.workspace,
+            originTrust: parentConv.originTrust ?? .unknownParty
+        )
 
         conversations.append(newConversation)
 
@@ -799,9 +805,9 @@ final class ConversationManager {
                 newConversation.lastCacheTouch = nil
                 newConversation.messages = try messageShapedTranscriptMessages(conversationID: newConversation.id)
                 newConversation.harnessPersistenceSource = sourceConv.harnessPersistenceSource ?? "cli"
-                newConversation.harnessPersistenceTrustClass = sourceConv.harnessPersistenceTrustClass ?? "user"
+                newConversation.originTrust = sourceConv.originTrust ?? .userDirect
                 newConversation.harnessPersistenceAgentId = sourceConv.harnessPersistenceAgentId ?? SessionPersistenceConfiguration.sessionAgentId
-                newConversation.harnessPersistenceCwd = sourceConv.harnessPersistenceCwd ?? Self.harnessCatalogWorkingDirectoryIfKnown()
+                newConversation.workspace = sourceConv.workspace
                 copyConversationDirectoryIfNeeded(from: sourceConversationID, to: newConversation.id)
                 var forkMessageStorageIdMap: [UUID: UUID] = [:]
                 for message in sourceConv.messages where message.role != .system {
@@ -909,9 +915,12 @@ final class ConversationManager {
             newConversation.llmRequestPhase = ConversationLLMRequestPhase.queued
             newConversation.updatedAt = Date()
             newConversation.harnessPersistenceSource = sourceConversation.harnessPersistenceSource
-            newConversation.harnessPersistenceTrustClass = sourceConversation.harnessPersistenceTrustClass
+            newConversation.originTrust = sourceConversation.originTrust
             newConversation.harnessPersistenceAgentId = sourceConversation.harnessPersistenceAgentId ?? SessionPersistenceConfiguration.sessionAgentId
-            newConversation.harnessPersistenceCwd = sourceConversation.harnessPersistenceCwd ?? Self.harnessCatalogWorkingDirectoryIfKnown()
+            newConversation.workspace = inheritedWorkspaceForSplitAnchor(
+                parentConversationID: sourceConversationID,
+                anchorMessageID: messageID
+            ) ?? sourceConversation.workspace
             let splitMode = InteractionMode(rawValue: inheritedModeSnapshot.interactionModeRaw) ?? .chat
             newConversation.interactionMode = splitMode
             newConversation.modeProfileID = inheritedModeSnapshot.modeProfileID
@@ -1104,6 +1113,7 @@ final class ConversationManager {
             )
             updated.lineageKind = .root
             updated.origin = .system
+            updated.originTrust = trigger.trust
             updated.modeProfileID = updated.modeProfileID ?? "trigger-host"
             updated.updatedAt = Date()
             conversations[index] = updated
@@ -1135,6 +1145,7 @@ final class ConversationManager {
         var patch = SessionConversationUpdatePatch()
         patch.lineageKind = .set(.root)
         patch.origin = .set(.system)
+        patch.originTrust = .set(trigger.trust)
         patch.metadataJSON = .set(record.metadataJSON)
         patch.modeProfileID = .set(record.modeProfileID)
         patch.updatedAt = .set(Date())
@@ -1288,12 +1299,12 @@ final class ConversationManager {
         patch.interactionModeRaw = .set(conversation.interactionMode.rawValue)
         patch.modeProfileID = .set(conversation.modeProfileID)
         patch.source = .set(conversation.harnessPersistenceSource)
-        patch.trustClass = .set(conversation.harnessPersistenceTrustClass)
+        patch.originTrust = .set(conversation.originTrust)
         patch.parentConversationID = .set(conversation.parentConversationID)
         patch.userID = .set(conversation.ownerAccountID?.uuidString)
         patch.lifecycleStateRaw = .set(conversation.lifecycle.rawValue)
         patch.title = .set(conversation.topic)
-        patch.cwd = .set(conversation.harnessPersistenceCwd)
+        patch.workspace = .set(conversation.workspace)
         patch.updatedAt = .set(conversation.updatedAt)
         patch.endedAt = .set(conversation.lifecycle == .active ? nil : conversation.updatedAt)
         patch.endReason = .set(conversation.lifecycle == .active ? nil : conversation.lifecycle.rawValue)
@@ -1323,40 +1334,73 @@ final class ConversationManager {
         }
     }
 
-    /// Persists an explicit workspace root on the conversation (create, PATCH, or sanctioned ambient backfill).
-    func recordHarnessPersistenceCwd(conversationID: UUID, cwd: String) throws -> ModelConversation {
-        guard let normalized = HarnessWorkspaceResolver.normalizedCwd(cwd) else {
-            throw ConversationServiceError.harnessWorkspaceNotRecorded(conversationID: conversationID)
-        }
+    /// Points the conversation at a workspace, and gives the workspace its project id.
+    ///
+    /// - Returns: The conversation before and after. The frozen instructions and memory belong to the old workspace,
+    ///   so they are dropped when the location changes.
+    func recordWorkspace(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        checkout: DeviceCheckout? = nil
+    ) throws -> (before: ModelConversation, after: ModelConversation) {
+        let workspace = try attachedWorkspace(workspace, checkout: checkout)
         guard let index = conversations.firstIndex(where: { $0.id == conversationID }) else {
             throw ConversationServiceError.conversationNotFound
         }
-        conversations[index].harnessPersistenceCwd = normalized
+        let before = conversations[index]
+        guard before.workspace != workspace else { return (before, before) }
+        // Another project id means another memory directory, which the frozen text names.
+        if let previous = before.workspace,
+           !workspace.isSameLocation(as: previous) || workspace.projectDirectoryKey != previous.projectDirectoryKey {
+            conversations[index].metadata = ConversationMetadataFrozenMemoryTier1
+                .clearingFrozenMemoryTier1(from: before.metadata)
+        }
+        conversations[index].workspace = workspace
         conversations[index].updatedAt = Date()
         try syncConversationCatalogStateToSessionBackend(conversation: conversations[index])
-        return conversations[index]
+        return (before, conversations[index])
     }
 
-    /// Resolves workspace for side-effecting paths; backfills when policy permits sanctioned ambient.
-    func resolveHarnessPersistenceCwdForSideEffects(
-        conversationID: UUID,
-        policy: HarnessWorkspacePolicy
-    ) throws -> String {
-        guard var conversation = modelConversation(id: conversationID) else {
-            throw ConversationServiceError.conversationNotFound
+    /// The conversation's workspace with its project id, which conversations from earlier versions don't have yet.
+    @discardableResult
+    func ensureWorkspaceAttached(conversationID: UUID, checkout: DeviceCheckout? = nil) throws -> WorkspaceRef? {
+        guard let workspace = modelConversation(id: conversationID)?.workspace else { return nil }
+        guard workspace.projectId == nil else { return workspace }
+        return try recordWorkspace(conversationID: conversationID, workspace: workspace, checkout: checkout).after.workspace
+    }
+
+    /// Puts one checkout under `projectID` (a new one when nil), along with the conversations in it.
+    func assignProject(projectID: String?, deviceID: String, root: String) throws -> ProjectsService.Assignment {
+        let place = try WorkspaceRef(deviceId: deviceID, root: root).validated()
+        func projectRoot(_ workspace: WorkspaceRef) -> String {
+            guard let path = workspace.gatewayRoot else { return workspace.root }
+            return ProjectIdentity.checkout(at: (path as NSString).standardizingPath).projectRoot
         }
-        if let recorded = HarnessWorkspaceResolver.recordedCwd(on: conversation) {
-            return recorded
-        }
-        let resolved = try HarnessWorkspaceResolver.resolveForSideEffects(
-            conversation: conversation,
-            policy: policy
+        let requested = projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let location = try ProjectRegistry(persistence: harnessSessionPersistence, logger: logger).assign(
+            projectID: requested.isEmpty ? ProjectIdentity.mint() : requested,
+            deviceID: place.deviceId,
+            root: projectRoot(place)
         )
-        if HarnessWorkspaceResolver.recordedCwd(on: conversation) == nil,
-           policy.allowAmbientWorkspaceFallback {
-            conversation = try recordHarnessPersistenceCwd(conversationID: conversationID, cwd: resolved)
+        var updated: [UUID] = []
+        for index in conversations.indices {
+            guard var workspace = conversations[index].workspace,
+                  workspace.deviceId == location.deviceID,
+                  workspace.projectId != location.projectID,
+                  projectRoot(workspace) == location.root else { continue }
+            workspace.projectId = location.projectID
+            conversations[index].workspace = workspace
+            conversations[index].metadata = ConversationMetadataFrozenMemoryTier1
+                .clearingFrozenMemoryTier1(from: conversations[index].metadata)
+            try syncConversationCatalogStateToSessionBackend(conversation: conversations[index])
+            updated.append(conversations[index].id)
         }
-        return resolved
+        return .init(projectId: location.projectID, deviceId: location.deviceID, root: location.root, updatedConversationIds: updated)
+    }
+
+    /// Checks a requested workspace and fills in its project id.
+    func attachedWorkspace(_ requested: WorkspaceRef, checkout: DeviceCheckout? = nil) throws -> WorkspaceRef {
+        ProjectRegistry(persistence: harnessSessionPersistence, logger: logger).attach(try requested.validated(), checkout: checkout)
     }
 
     private func bootstrapInMemoryCatalogIfMissing(
@@ -1378,12 +1422,12 @@ final class ConversationManager {
             modeProfileID: conversation.modeProfileID
         )
         record.source = conversation.harnessPersistenceSource
-        record.trustClass = conversation.harnessPersistenceTrustClass
+        record.originTrust = conversation.originTrust
         record.parentConversationID = conversation.parentConversationID
         record.userID = conversation.ownerAccountID?.uuidString
         record.lifecycleStateRaw = conversation.lifecycle.rawValue
         record.title = conversation.topic
-        record.cwd = conversation.harnessPersistenceCwd
+        record.workspace = conversation.workspace
         record.agentId = SessionPersistenceLayout.defaultAgentId
         try inMemory.bootstrapEmptyConversation(record)
     }
@@ -1424,8 +1468,8 @@ final class ConversationManager {
         newConversation.controlPlaneRevision = UInt64(record.controlPlaneRevision)
         newConversation.parentConversationID = record.parentConversationID
         newConversation.harnessPersistenceSource = record.source
-        newConversation.harnessPersistenceTrustClass = record.trustClass
-        newConversation.harnessPersistenceCwd = record.cwd
+        newConversation.originTrust = record.originTrust
+        newConversation.workspace = record.workspace
         newConversation.harnessPersistenceAgentId = record.agentId
         newConversation.transcriptIntegrity = Self.conversationTranscriptIntegrity(from: record.transcriptIntegrity)
         if let raw = record.lifecycleStateRaw,

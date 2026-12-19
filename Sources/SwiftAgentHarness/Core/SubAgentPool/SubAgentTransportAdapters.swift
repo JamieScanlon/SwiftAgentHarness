@@ -78,7 +78,7 @@ struct A2ASubAgentTransportAdapter: SubAgentTransportAdapting {
             delegateToolName: request.registryEntry.delegateToolName,
             asyncHandleID: request.launchPlan.asyncHandleID,
             phase: initialPhase,
-            eventTrustLevel: SubAgentTrustLevel.knownParty.rawValue,
+            eventTrustLevel: TrustLevel.knownParty.rawValue,
             defaultTrustLevel: request.registryEntry.defaultTrustLevel.rawValue,
             permissionPolicy: request.registryEntry.permissionPolicy.rawValue,
             approvalRoute: initialApprovalRoute,
@@ -122,6 +122,10 @@ struct A2ASubAgentTransportAdapter: SubAgentTransportAdapting {
 
     func recover(_ request: SubAgentTransportRecoveryRequest) async throws -> SubAgentTransportRecoveryResult {
         await sessionStore.recover(request)
+    }
+
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? {
+        await a2aManagerProvider.currentManager()?.agentCard(forAgentNamed: entry.name).flatMap { URL(string: $0.url) }
     }
 
     private func runA2ADelegate(
@@ -261,7 +265,7 @@ struct ACPStdioSubAgentTransportAdapter: SubAgentTransportAdapting {
             delegateToolName: request.registryEntry.delegateToolName,
             asyncHandleID: request.launchPlan.asyncHandleID,
             phase: initialPhase,
-            eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            eventTrustLevel: TrustLevel.unknownParty.rawValue,
             defaultTrustLevel: request.registryEntry.defaultTrustLevel.rawValue,
             permissionPolicy: request.registryEntry.permissionPolicy.rawValue,
             approvalRoute: initialApprovalRoute,
@@ -427,6 +431,8 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
         self.logger = logger
     }
 
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? { configuration.binding(for: entry.name)?.url }
+
     func invoke(_ request: SubAgentTransportInvocationRequest) async throws -> SubAgentTransportInvocationResult {
         let actualKind = SubAgentTransportKind(rawOrAlias: request.toolEntry.executionEnvironment.adapterID)
         if actualKind != .unknown, actualKind != transportKind {
@@ -455,7 +461,7 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
             delegateToolName: delegateToolName,
             asyncHandleID: completionHandle,
             phase: initialPhase,
-            eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            eventTrustLevel: TrustLevel.unknownParty.rawValue,
             defaultTrustLevel: request.registryEntry.defaultTrustLevel.rawValue,
             permissionPolicy: request.registryEntry.permissionPolicy.rawValue,
             approvalRoute: initialApprovalRoute,
@@ -520,7 +526,7 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
                     delegateToolName: session.delegateToolName,
                     asyncHandleID: completionHandle,
                     phase: .running,
-                    eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                    eventTrustLevel: TrustLevel.unknownParty.rawValue,
                     defaultTrustLevel: session.defaultTrustLevel,
                     permissionPolicy: session.permissionPolicy,
                     updatedAt: Date()
@@ -540,7 +546,7 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
                     delegateToolName: session.delegateToolName,
                     asyncHandleID: completionHandle,
                     phase: .done,
-                    eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                    eventTrustLevel: TrustLevel.unknownParty.rawValue,
                     defaultTrustLevel: session.defaultTrustLevel,
                     permissionPolicy: session.permissionPolicy,
                     completionSource: response.content,
@@ -558,7 +564,7 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
                     delegateToolName: session.delegateToolName,
                     asyncHandleID: completionHandle,
                     phase: .failed,
-                    eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                    eventTrustLevel: TrustLevel.unknownParty.rawValue,
                     defaultTrustLevel: session.defaultTrustLevel,
                     permissionPolicy: session.permissionPolicy,
                     error: String(describing: error),
@@ -578,6 +584,7 @@ enum SubAgentDefaultAdapters {
         customEndpointExecutor: any CustomEndpointDelegateExecuting = URLSessionCustomEndpointDelegateExecutor(),
         sessionStore: SubAgentRemoteTransportSessionStore = .shared,
         toolCallTimeout: TimeInterval = 300,
+        deviceDelegates: LateBound<DeviceDelegates> = LateBound(),
         logger: Logger? = nil
     ) -> [any SubAgentTransportAdapting] {
         [
@@ -600,6 +607,7 @@ enum SubAgentDefaultAdapters {
                 sessionStore: sessionStore,
                 logger: logger
             ),
+            DeviceSubAgentTransportAdapter(delegates: deviceDelegates, sessionStore: sessionStore),
         ]
     }
 }

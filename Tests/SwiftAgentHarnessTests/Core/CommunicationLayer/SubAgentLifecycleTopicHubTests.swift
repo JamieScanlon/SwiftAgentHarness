@@ -133,8 +133,8 @@ struct SubAgentLifecycleTopicHubTests {
                     lifecycleID: "l-9",
                     parentConversationID: conversationID,
                     phase: .running,
-                    eventTrustLevel: SubAgentTrustLevel.system.rawValue,
-                    defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue
+                    eventTrustLevel: TrustLevel.system.rawValue,
+                    defaultTrustLevel: TrustLevel.unknownParty.rawValue
                 )
             ]
         )

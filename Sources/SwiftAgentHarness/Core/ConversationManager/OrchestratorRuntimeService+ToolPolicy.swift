@@ -134,7 +134,8 @@ extension OrchestratorRuntimeService {
                     call: call,
                     entry: entry,
                     configuration: runtimeConfiguration,
-                    groupIndex: groupIndex
+                    groupIndex: groupIndex,
+                    options: ToolPriorDecisionMatcher.Options(isElevated: decision.isElevated)
                 )
                 : nil
             let effectiveDecision: ToolAvailabilityDecision

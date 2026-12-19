@@ -199,7 +199,7 @@ struct ToolApprovalRuntimeServiceClassifierTests {
             runID: nil,
             call: call,
             route: .user,
-            isElevated: false,
+            isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list my conversations")]
         )
         #expect(decision == .allow)
@@ -232,7 +232,7 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         let service = await manager.services.toolApprovalRuntimeService
         let call = ToolCallRequest(id: "call_1", name: "list_conversations", arguments: .object([:]))
         let decision = await service.reviewFlaggedCall(
-            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false,
+            conversationID: conversationID, runID: nil, call: call, route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list my conversations")]
         )
         #expect(decision == .person(reason: .notInActBand, concern: nil, streak: []))
@@ -253,7 +253,7 @@ struct ToolApprovalRuntimeServiceClassifierTests {
         let decision = await service.reviewFlaggedCall(
             conversationID: conversationID, runID: nil,
             call: ToolCallRequest(id: "c", name: "list_conversations", arguments: .object([:])),
-            route: .user, isElevated: false,
+            route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("list")]
         )
         #expect(decision == nil)

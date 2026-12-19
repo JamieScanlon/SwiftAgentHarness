@@ -150,8 +150,13 @@ struct APILayerHostRoutesTests {
         let api = await Self.api(register: Self.pushDevices)
         let app = try await api.makeEmbeddedApplication()
         do {
+            let response = try await EmbeddedHarnessInProcessHTTP.perform(
+                app: app, method: .POST, path: "/api/push/devices", headers: HTTPHeaders(), body: ByteBuffer()
+            )
+            #expect(response.status == .noContent)
+            // It also listens on this machine, where callers need credentials like anywhere else.
             try await app.testing().test(.POST, "/api/push/devices") { res async in
-                #expect(res.status == .noContent)
+                #expect(res.status == .unauthorized)
             }
         } catch {
             try await app.asyncShutdown()

@@ -58,6 +58,8 @@ struct AgentLoopPorts: Sendable {
     let settlementSink: ModelCompletionSettlementSink?
     /// Skill pre-filter: a per-turn shortlist note for the first model call, or `nil` to add nothing.
     let skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)?
+    /// The owner's devices, for the first model call, or `nil` to add nothing.
+    let deviceNote: (@Sendable (_ conversation: ModelConversation) async -> String?)?
     /// Mid-run input for the run in flight. `nil` where no input admission is wired; the loop then never steers.
     let steering: (any RuntimeSteeringPort)?
 
@@ -74,6 +76,7 @@ struct AgentLoopPorts: Sendable {
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
         skillShortlist: (@Sendable (_ conversation: ModelConversation, _ runID: UUID?) async -> String?)? = nil,
+        deviceNote: (@Sendable (_ conversation: ModelConversation) async -> String?)? = nil,
         steering: (any RuntimeSteeringPort)? = nil
     ) {
         self.steering = steering
@@ -89,6 +92,7 @@ struct AgentLoopPorts: Sendable {
         self.reconnectMCPClient = reconnectMCPClient
         self.settlementSink = settlementSink
         self.skillShortlist = skillShortlist
+        self.deviceNote = deviceNote
     }
 }
 

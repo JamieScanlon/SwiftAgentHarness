@@ -13,6 +13,17 @@
     "topic": { "type": "string" },
     "interactionMode": { "type": "string" },
     "modeProfileID": { "type": "string" },
+    "workspace": {
+      "type": "object",
+      "description": "Where the conversation's files live. Absent when it has none.",
+      "required": ["deviceId", "root"],
+      "properties": {
+        "deviceId": { "type": "string", "description": "An enrolled device's id, or `gateway`." },
+        "root": { "type": "string" },
+        "projectId": { "type": "string", "description": "Shared by every checkout of the project." }
+      },
+      "additionalProperties": false
+    },
     "modelID": { "type": "string", "format": "uuid" },
     "modelName": { "type": "string" },
     "messageCount": { "type": "integer" },

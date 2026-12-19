@@ -56,14 +56,68 @@ public struct LeaseRequest: Sendable {
     }
 }
 
-/// Who started the work a lease serves, by trust. Host targets need the operator; nothing else gets one.
-public enum ComputerUseInitiator: String, Sendable, Codable, Hashable {
+/// Who started the work a lease serves: how far its source is trusted, and whether the owner sent it. Host targets
+/// need the owner; nothing else gets one.
+public struct ComputerUseInitiator: Sendable, Codable, Hashable {
+    public var trust: TrustLevel
+    /// `nil` when nobody sent the work, as for a schedule.
+    public var ownerVerdict: Bool?
+
+    public init(trust: TrustLevel, ownerVerdict: Bool?) {
+        self.trust = trust
+        self.ownerVerdict = ownerVerdict
+    }
+
     /// The owner, working with the harness.
-    case `operator`
+    public static let `operator` = Self(trust: .userDirect, ownerVerdict: true)
     /// A channel arrival from someone other than the owner.
-    case nonOwner = "non-owner"
+    public static let nonOwner = Self(trust: .unknownParty, ownerVerdict: false)
     /// A scheduled trigger or other automation.
-    case trigger
+    public static let trigger = Self(trust: .userDeferred, ownerVerdict: nil)
+
+    public var isOperator: Bool { ownerVerdict == true }
+
+    /// The names display hosts know, from when there were only three kinds.
+    private static let hostNames: [String: Self] = ["operator": .operator, "non-owner": .nonOwner, "trigger": .trigger]
+
+    private var hostName: String {
+        switch ownerVerdict {
+        case true?: "operator"
+        case false?: "non-owner"
+        case nil: "trigger"
+        }
+    }
+
+    private enum CodingKeys: CodingKey { case trust, ownerVerdict }
+
+    public init(from decoder: any Decoder) throws {
+        if let name = try? decoder.singleValueContainer().decode(String.self) {
+            guard let known = Self.hostNames[name] else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "unknown initiator \(name)"))
+            }
+            self = known
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        trust = try container.decode(TrustLevel.self, forKey: .trust)
+        ownerVerdict = try container.decodeIfPresent(Bool.self, forKey: .ownerVerdict)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        if encoder.userInfo[.displayHostWire] != nil {
+            var container = encoder.singleValueContainer()
+            try container.encode(hostName)
+            return
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(trust, forKey: .trust)
+        try container.encode(ownerVerdict, forKey: .ownerVerdict)
+    }
+}
+
+extension CodingUserInfoKey {
+    /// Set while encoding for a display host, which may be an older build.
+    static let displayHostWire = CodingUserInfoKey(rawValue: "displayHostWire")!
 }
 
 /// A single-controller hold on one display target.
@@ -236,6 +290,9 @@ public protocol DisplayTarget: Sendable {
     /// The target's screen is locked, so only the user can let a session in. Asked before the grant dialog, which
     /// can then offer to unlock it. Targets with no lock screen answer `false`.
     func isLocked() async -> Bool
+
+    /// Why the target can't be reached at all now, such as its device being offline. Asked before anything else.
+    func unavailableReason() async -> String?
 }
 
 public extension DisplayTarget {
@@ -249,6 +306,7 @@ public extension DisplayTarget {
     func downloads(_ lease: Lease) async -> [DisplayDownload] { [] }
     func events(_ lease: Lease) async -> AsyncStream<DisplayTargetEvent> { AsyncStream { $0.finish() } }
     func isLocked() async -> Bool { false }
+    func unavailableReason() async -> String? { nil }
 
     func liveView(_ lease: Lease) async throws -> DisplayLiveView? {
         try await liveView(lease, role: .user)

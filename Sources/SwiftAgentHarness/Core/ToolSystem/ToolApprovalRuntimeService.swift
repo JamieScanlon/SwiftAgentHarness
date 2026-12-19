@@ -47,6 +47,95 @@ actor ToolApprovalRuntimeService {
         self.tenancyPolicy = tenancyPolicy
         self.denialHygiene = denialHygiene
         self.standingGrants = StandingGrantLedger(store: standingGrantStore)
+        let deviceApprovals = deps.deviceApprovals
+        stateStore.onSettled.install { await deviceApprovals.settled($0) }
+    }
+
+    // MARK: - Where a call runs
+
+    /// Settles where `call` runs and how much it can change. Comes before the approval card, which says so.
+    ///
+    /// - Parameter known: What was settled for this call before a restart. The workspace may have moved since.
+    func placeCall(
+        _ call: ToolCallRequest,
+        entry: ToolRegistryEntry?,
+        isElevated: Bool,
+        known: ToolCallPlacement? = nil,
+        conversationID: UUID,
+        approvalConversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute
+    ) async -> PlacedToolCall {
+        var placement = known ?? ToolCallPlacement(risk: ToolCallPlacement.risk(of: entry, isElevated: isElevated, arguments: call.arguments))
+        if WorkspaceFilesystemToolProvider.toolNames.contains(ToolNamePolicyNormalization.canonical(call.name)) {
+            let escape = DeviceWorkspaceToolProvider.asksToLeaveSandbox(call.name, call.arguments) ? deps.toolPolicy.elevatedPath.deviceID : nil
+            placement.deviceId = if let escape { escape } else { await workspaceDeviceID(conversationID: conversationID) }
+        } else if case .device(let id)? = entry?.host {
+            placement.deviceId = id
+        }
+        placement.deviceName = nil
+        if let id = placement.deviceId { placement.deviceName = (try? await deps.devices.device(id))?.name }
+        if let entry, ToolRegistryResultFormattingPolicy.isDelegateTool(entry: entry) {
+            placement.agent = ToolCallAgent(
+                name: entry.name,
+                transport: SubAgentTransportKind.resolve(for: entry),
+                endpoint: await subAgentSpawnService?.subAgentPool.endpoint(of: entry)
+            )
+        }
+        return await stateStore.place(
+            placement, callIn: conversationID, brief: placement.agent == nil ? nil : PlacedToolCall.brief(call),
+            conversationID: approvalConversationID, runID: runID, binding: .from(call: call), route: route
+        )
+    }
+
+    /// The device that holds the conversation's workspace; `nil` when the Gateway does.
+    func workspaceDeviceID(conversationID: UUID) async -> String? {
+        await deps.persistenceDomain.modelConversation(id: conversationID)?.workspace.flatMap { $0.isOnGateway ? nil : $0.deviceId }
+    }
+
+    /// Puts a published approval card on the owner's devices too.
+    func showOnDevices(
+        _ spec: ToolApprovalContractSpec,
+        conversationID: UUID,
+        runID: UUID?,
+        toolCallID: String?,
+        requestedAt: Date = Date()
+    ) async {
+        guard let approvalID = spec.approvalID, let placement = spec.placement else { return }
+        let card = DeviceApprovalCard(
+            approvalId: approvalID,
+            conversationId: conversationID,
+            runId: runID,
+            toolCallId: toolCallID,
+            title: spec.title,
+            presentation: spec.presentation,
+            placement: placement,
+            requestedAt: requestedAt,
+            expiresAt: spec.timeoutMs.map { requestedAt.addingTimeInterval(Double($0) / 1000) },
+            authority: .denied
+        )
+        await deps.deviceApprovals.asked(
+            card, principal: InputSubmitter.ownerPrincipal(accountID: await ownerAccountID(for: conversationID))
+        )
+        // It may have been answered while it was on its way.
+        if await !stateStore.isPending(approvalID: approvalID) { await deps.deviceApprovals.settled(approvalID) }
+    }
+
+    /// Checks an answer given on a device against that device's grants.
+    private func authorizeDevice(
+        of decidedBy: ApprovalDeciderIdentity?,
+        over risk: RiskClass?,
+        toolName: String,
+        approvalID: String,
+        approved: Bool
+    ) async throws {
+        guard let device = decidedBy?.device else { return }
+        let assumed: RiskClass = isElevatedByPolicy(toolName) ? .elevated : .execute
+        try await deps.devices.authorizeDecision(by: device, over: risk ?? assumed, approvalID: approvalID, approved: approved)
+    }
+
+    private func isElevatedByPolicy(_ toolName: String) -> Bool {
+        deps.toolPolicy.isElevatedTool(name: toolName, groupIndex: ToolPolicyGroupIndex.build(from: []))
     }
 
     var publication: ConversationTopicPublicationPort { topics }
@@ -66,7 +155,8 @@ actor ToolApprovalRuntimeService {
     func grantDurableToolRule(
         toolName: String,
         conversationID: UUID,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        deviceID: String? = nil
     ) async {
         let ownerAccountID = await ownerAccountID(for: conversationID)
         let rule: ToolPolicyRule
@@ -74,6 +164,13 @@ actor ToolApprovalRuntimeService {
             rule = ToolPolicyDurableRuleFactory.ruleFromApprovedCall(toolName: toolName, arguments: arguments)
         } else {
             rule = .bareName(ToolNamePolicyNormalization.canonical(toolName))
+        }
+        if let deviceID, WorkspaceFilesystemToolProvider.toolNames.contains(ToolNamePolicyNormalization.canonical(toolName)) {
+            // The same command on another machine is another question.
+            if !strictTenancy || ownerAccountID != nil {
+                await permissionRules.add(.deviceToolRule(rule, ownerAccountID: ownerAccountID, deviceID: deviceID))
+            }
+            return
         }
         await permissionRules.addToolRuleGrant(
             rule: rule,
@@ -167,6 +264,8 @@ actor ToolApprovalRuntimeService {
         runID: UUID?
     ) async -> HarnessRuntimeSession.Configuration {
         var out = configuration
+        let workspaceDevice = await workspaceDeviceID(conversationID: conversationID)
+        await stateStore.dropApprovals(forCallsIn: conversationID, notOn: workspaceDevice)
         let route = await approvalRouteForConversation(conversationID: conversationID)
         out.preApprovedCallBindings.formUnion(
             await stateStore.approvedCallBindings(
@@ -193,15 +292,24 @@ actor ToolApprovalRuntimeService {
             )
         }
         let ownerAccountID = await ownerAccountID(for: conversationID)
-        let durableNames = await permissionRules.grantedToolNames(
+        var durableNames = await permissionRules.grantedToolNames(
             ownerAccountID: ownerAccountID,
             strictTenancy: strictTenancy
         )
+        if workspaceDevice != nil { durableNames.subtract(WorkspaceFilesystemToolProvider.toolNames) }
         out.preApprovedToolNames.formUnion(durableNames)
         out.preApprovedToolRules = await permissionRules.grantedToolRules(
             ownerAccountID: ownerAccountID,
             strictTenancy: strictTenancy
         )
+        if let workspaceDevice {
+            out.preApprovedToolRules.removeAll { rule in
+                rule.canonicalToolName.map(WorkspaceFilesystemToolProvider.toolNames.contains) ?? true
+            }
+            if !strictTenancy || ownerAccountID != nil {
+                out.preApprovedToolRules += await permissionRules.deviceToolRules(ownerAccountID: ownerAccountID, deviceID: workspaceDevice)
+            }
+        }
         var decisions = await stateStore.priorDecisions(conversationID: conversationID, runID: runID, route: route)
         if root != conversationID {
             decisions.merge(await stateStore.priorDecisions(conversationID: root, runID: runID, route: nil))
@@ -365,6 +473,7 @@ actor ToolApprovalRuntimeService {
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
         isHumanOnly: Bool = false,
         transcript: [Message],
         canAskPerson: Bool = true,
@@ -382,6 +491,7 @@ actor ToolApprovalRuntimeService {
                 arguments: call.arguments,
                 route: route,
                 isElevated: isElevated,
+                risk: risk,
                 transcript: transcript,
                 rolePatches: await DecisionRolePatchLoader.patches(
                     for: conversationID,
@@ -564,15 +674,38 @@ actor ToolApprovalRuntimeService {
         durable: Bool = false,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         let binding = try await stateStore.resolveBindingForAPI(
             conversationID: conversationID,
             runID: runID,
             toolName: toolName,
             route: route,
-            arguments: arguments
+            arguments: arguments,
+            approvalID: approvalID
         )
+        var placement = await stateStore.placement(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        if placement == nil, let arguments {
+            // Decided ahead of the call. It holds for the machine the call would run on now.
+            placement = await placeCall(
+                ToolCallRequest(id: nil, name: toolName, arguments: arguments),
+                entry: nil,
+                isElevated: isElevatedByPolicy(toolName),
+                conversationID: conversationID,
+                approvalConversationID: conversationID,
+                runID: runID,
+                route: route
+            ).placement
+        }
+        try await authorizeDevice(
+            of: decidedBy,
+            over: placement?.risk,
+            toolName: toolName,
+            approvalID: stateStore.approvalID(conversationID: conversationID, runID: runID, binding: binding, route: route),
+            approved: status == .approved
+        )
+        try await stateStore.beginAnswer(conversationID: conversationID, runID: runID, binding: binding, route: route)
         var decision: ApprovalDecision? = switch status {
         case .approved:
             durable ? .allowAlways : .allowOnce
@@ -602,7 +735,11 @@ actor ToolApprovalRuntimeService {
                 await grantDurableToolRule(
                     toolName: toolName,
                     conversationID: conversationID,
-                    arguments: arguments
+                    // Answered by tool name alone on the Gateway, it has always covered the whole tool. For an agent
+                    // it covers that agent: no two briefs are the same.
+                    arguments: placement?.agent != nil ? nil
+                        : approvalID != nil || placement?.deviceId != nil ? callArguments : arguments,
+                    deviceID: placement?.deviceId
                 )
             case .minted, .notGrantable:
                 // On an automation's run, allow-always mints a standing grant (or, for an operation that can't be
@@ -624,6 +761,7 @@ actor ToolApprovalRuntimeService {
             publicationSource: "api.toolApproval",
             decidedBy: decidedBy
         )
+        await stateStore.endAnswer(conversationID: conversationID, runID: runID, binding: binding, route: route)
     }
 
     func resolvePendingToolApproval(
@@ -684,6 +822,13 @@ actor ToolApprovalRuntimeService {
         guard let gate = deps.toolApprovalClassifierGate else { return false }
         let approvalConversationID = await approvalConversationID(for: conversationID, toolName: call.name)
         let binding = ToolCallApprovalBinding.from(call: call)
+        try await authorizeDevice(
+            of: decidedBy,
+            over: await stateStore.placement(conversationID: approvalConversationID, runID: nil, binding: binding, route: route)?.risk,
+            toolName: call.name,
+            approvalID: stateStore.approvalID(conversationID: approvalConversationID, runID: nil, binding: binding, route: route),
+            approved: true
+        )
         guard await gate.recordOverrule(conversationID: approvalConversationID, binding: binding) != nil else { return false }
         await stateStore.setResolution(
             conversationID: approvalConversationID,
@@ -769,6 +914,8 @@ actor ToolApprovalRuntimeService {
             binding: binding,
             route: route
         )
+        let approvalID = stateStore.approvalID(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        let placement = await stateStore.placement(conversationID: conversationID, runID: runID, binding: binding, route: route)
         await stateStore.setResolution(
             conversationID: conversationID,
             runID: runID,
@@ -816,7 +963,10 @@ actor ToolApprovalRuntimeService {
                         timeoutBehavior: approvalSpec?.timeoutBehavior.rawValue,
                         resolutionKind: kind.rawValue,
                         presentation: approvalSpec?.presentation,
-                        source: publicationSource
+                        source: publicationSource,
+                        approvalID: approvalID,
+                        placement: placement,
+                        decidedBy: decidedBy
                     )
                 ),
                 conversationID: conversationID,
@@ -843,7 +993,10 @@ actor ToolApprovalRuntimeService {
                 approvalResolutionKind: kind.rawValue,
                 approvalPresentation: approvalSpec?.presentation,
                 toolCallID: toolCallId,
-                source: publicationSource
+                source: publicationSource,
+                approvalID: approvalID,
+                approvalPlacement: placement,
+                approvalDecidedBy: decidedBy
             )
             await topics.publishRuntimeLifecycleWithFanout(payload)
         }

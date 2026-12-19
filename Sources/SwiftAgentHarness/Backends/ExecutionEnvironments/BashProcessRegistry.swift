@@ -184,6 +184,11 @@ public actor BashProcessRegistry {
                     exitCode: completed.exitCode
                 ))
             }
+            // Killed, expired or lost: there is no result to wait for.
+            guard handles[id] != nil else {
+                removeSession(id: id)
+                throw SandboxBackendError.commandFailed("the process was stopped before it finished")
+            }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         if let completed = completedResult(id: id) {
@@ -366,19 +371,13 @@ public actor BashProcessRegistry {
         for id in expired { resumeCompletionWaiters(id: id, result: nil) }
     }
 
+    func killAllForTesting() async {
+        for id in sessions.keys { await killUnchecked(id: id) }
+    }
+
     func markSessionExpiredForTesting(id: String) {
         guard var session = sessions[id] else { return }
         session.createdAt = Date.distantPast
         sessions[id] = session
-    }
-
-    public func resetForTesting() {
-        handles.values.forEach { $0.terminate() }
-        handles = [:]
-        sessions = [:]
-        completionWaiters.values.forEach { waiters in
-            waiters.forEach { $0.resume(returning: nil) }
-        }
-        completionWaiters = [:]
     }
 }

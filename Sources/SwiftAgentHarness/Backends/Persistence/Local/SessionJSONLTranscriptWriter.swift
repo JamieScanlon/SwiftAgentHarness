@@ -10,7 +10,7 @@ struct SessionJSONLHeader: Codable, Sendable, Equatable {
     var version: Int = SessionJSONLTranscriptFormat.currentWriteHeaderVersion
     var id: String
     var timestamp: String
-    var cwd: String?
+    var workspace: WorkspaceRef?
 }
 
 enum SessionJSONLTranscriptWriterError: Error, Sendable, Equatable {
@@ -35,7 +35,7 @@ final class SessionJSONLTranscriptWriter {
             version: SessionJSONLTranscriptFormat.currentWriteHeaderVersion,
             id: conversationId.uuidString,
             timestamp: iso.string(from: Date()),
-            cwd: nil
+            workspace: nil
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]

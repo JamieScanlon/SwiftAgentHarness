@@ -246,7 +246,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let baseMessages = [Message(id: UUID(), role: .system, content: "system", timestamp: Date(), toolCalls: [])]
         let policy = ContextEngineProjectionPolicyInput(
             systemPromptAssemblyPolicy: ContextEngineSystemPromptAssemblyPolicyInput(
@@ -319,7 +319,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let context = try service.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await service.bootstrapSession(context: context)
         let largeBody = String(repeating: "x", count: 10_000)
@@ -417,7 +417,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let context = try service.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await service.bootstrapSession(context: context)
         try """
@@ -534,7 +534,7 @@ struct ContextEngineTests {
             content: "old low trust",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.scripted.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let assistant = Message(id: UUID(), role: .assistant, content: "ack", timestamp: Date(), toolCalls: [])
         let latestLowTrust = Message(
@@ -543,13 +543,13 @@ struct ContextEngineTests {
             content: "latest low trust",
             timestamp: Date(),
             toolCalls: [],
-            inputTrustRaw: MessageInputTrust.automation.rawValue
+            inputTrustRaw: TrustLevel.userDeferred.rawValue
         )
         let assembleReq = makeAssembleRequest(
             messages: [oldLowTrust, assistant, latestLowTrust],
             conversation: conv,
             projectionPolicy: ContextEngineProjectionPolicyInput(
-                requestInputTrustRaw: MessageInputTrust.scripted.rawValue,
+                requestInputTrustRaw: TrustLevel.userDeferred.rawValue,
                 safeDefaultTrustClass: .lowTrust,
                 downgradeLowTrustContext: true
             )
@@ -786,7 +786,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "seed prompt"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let policy = ContextEngineProjectionPolicyInput(
             systemPromptAssemblyPolicy: ContextEngineSystemPromptAssemblyPolicyInput(
                 resolvedModeProfile: ResolvedModeProfile(
@@ -923,7 +923,7 @@ struct ContextEngineTests {
             durability: .durable,
             originalName: "notes.txt",
             mimeType: "text/plain",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -934,7 +934,7 @@ struct ContextEngineTests {
             name: "diagram.png",
             mimeType: "image/png",
             byteSize: 10_000,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let lowTrust = ConversationAttachmentDescriptor(
             id: UUID(),
@@ -942,7 +942,7 @@ struct ContextEngineTests {
             name: "generated.pdf",
             mimeType: "application/pdf",
             byteSize: 4_000_000,
-            trustRaw: AttachmentInputTrust.automation.rawValue
+            trustRaw: TrustLevel.unknownParty.rawValue
         )
         let blobReader = AttachmentBlobReading.harness(harness, conversationID: conv.id)
         let policy = ContextEngineProjectionPolicyInput(
@@ -1013,7 +1013,7 @@ struct ContextEngineTests {
             durability: .durable,
             originalName: "notes.txt",
             mimeType: "text/plain",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -1024,7 +1024,7 @@ struct ContextEngineTests {
             name: "notes.txt",
             mimeType: "text/plain",
             byteSize: Int64(body.utf8.count),
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: attachmentID,
@@ -1081,7 +1081,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let longBody = String(repeating: "token ", count: 8000)
@@ -1167,7 +1167,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         await memoryService.registerActiveMemoryCapability(
@@ -1259,7 +1259,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let longBody = String(repeating: "token ", count: 8000)
@@ -1346,7 +1346,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1441,7 +1441,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1535,7 +1535,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1622,7 +1622,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1714,7 +1714,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -1838,7 +1838,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
         let messages = Self.longTranscriptForFlushTests()
@@ -1927,7 +1927,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 
@@ -2049,7 +2049,7 @@ struct ContextEngineTests {
             messages: [],
             systemPrompt: "s"
         )
-        conv.harnessPersistenceCwd = root.path
+        conv.workspace = .gateway(root: root.path)
         let ctx = try memoryService.makeSessionContext(conversationID: conv.id, cwd: root.path)
         _ = try await memoryService.bootstrapSession(context: ctx)
 

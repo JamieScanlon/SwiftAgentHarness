@@ -142,12 +142,16 @@ public actor ExecApprovalStore {
     }
 
     public func isDurableApproved(command: String) async -> Bool {
-        guard let name = ExecApprovalGrantCommandName.durableGrantCommandName(from: command) else { return false }
-        return await grantStore.isGranted(commandName: name)
+        guard let names = ExecApprovalGrantCommandName.durableGrantCommandNames(inChain: command) else { return false }
+        for name in names {
+            guard await grantStore.isGranted(commandName: name) else { return false }
+        }
+        return true
     }
 
     public func addDurableApproval(command: String) async {
-        guard let name = ExecApprovalGrantCommandName.durableGrantCommandName(from: command) else { return }
+        guard let names = ExecApprovalGrantCommandName.durableGrantCommandNames(inChain: command), names.count == 1, let name = names.first
+        else { return }
         await grantStore.add(commandName: name)
     }
 

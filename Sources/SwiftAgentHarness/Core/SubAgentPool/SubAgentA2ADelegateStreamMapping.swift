@@ -13,7 +13,7 @@ enum SubAgentA2ADelegateStreamMapping {
             delegateToolName: session.delegateToolName,
             asyncHandleID: session.correlation.completionHandleID,
             phase: .running,
-            eventTrustLevel: SubAgentTrustLevel.knownParty.rawValue,
+            eventTrustLevel: TrustLevel.knownParty.rawValue,
             defaultTrustLevel: session.defaultTrustLevel,
             permissionPolicy: session.permissionPolicy,
             updatedAt: Date()

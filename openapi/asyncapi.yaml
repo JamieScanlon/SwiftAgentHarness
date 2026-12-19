@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.2.0
+  version: 1.5.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
@@ -18,9 +18,24 @@ info:
     `cancelled`), mirroring the `run_parked` / `run_woken` transcript entries. `ConversationStatePayload` adds
     `recovery` (`status: deferred`, `reason`, `nextAttemptAt`) while restart recovery waits on the requester's
     authority, and `parks` while the run is parked; `resourceRunStatus` adds `recovering` and `parked`. All additive.
+    **1.3.0:** Devices. A connection opened with a device token also carries the `device_…` frames: what its surface
+    says about itself, what it offers to run, and the calls it takes (`device-client-frame.schema.json`,
+    `device-server-frame.schema.json`). After any reconnect the Gateway first asks about the calls it still waits for,
+    so a dropped connection never runs a call twice. Topics add `devices/registry` and `attention`. All additive.
+    **1.4.0:** Approvals on devices. The `approvals` device frame lists the open approvals a device should show. The
+    device in use gets a new one first, and the others that may decide it get it shortly after. An entry that takes
+    verification has a `nonce` for the device to sign, which works once. Tool approval events add
+    `approvalID`, `approvalPlacement` (where the call runs and its risk) and `approvalDecidedBy`. All additive.
+    **1.5.0:** More that devices can host. The capability manifest adds `displays`, `agents` and `models`, and
+    `devices/registry` names them. `invoke` adds the kinds `agent` and `model`. A display is used over a channel on the
+    same connection (`channel_…` frames from the Gateway, `device_channel_…` frames from the device). The
+    `notification` device frame tells the device in use that work nobody was watching is over or carries on. Runtime
+    lifecycle events and trace spans add `deviceId`, the machine they happened on, and `ConversationStatePayload` adds
+    `workspace`. All additive.
     Outbound server frames are harness-shaped only:
-    topic envelopes (`kind: snapshot|event|lagging`) and control responses
-    (`kind: error`, `kind: dedupe_result`).
+    topic envelopes (`kind: snapshot|event|lagging`), control responses
+    (`kind: error`, `kind: dedupe_result`) and device frames.
+    An approval's placement names the `agent` when the call hands work to one.
 
 servers:
   production:
@@ -36,12 +51,15 @@ channels:
     description: Bidirectional WebSocket; each text frame is one JSON object.
     publish:
       message:
-        $ref: "#/components/messages/CommClientControl"
+        oneOf:
+          - $ref: "#/components/messages/CommClientControl"
+          - $ref: "#/components/messages/DeviceClientFrame"
     subscribe:
       message:
         oneOf:
           - $ref: "#/components/messages/CommResourceTopic"
           - $ref: "#/components/messages/HarnessServerControlResponse"
+          - $ref: "#/components/messages/DeviceServerFrame"
 
 components:
   messages:
@@ -55,6 +73,16 @@ components:
       title: Topic snapshot, event, or lagging
       payload:
         $ref: "./schemas/ws/comm-resource-topic.schema.json"
+    DeviceClientFrame:
+      name: deviceClientFrame
+      title: Device state, offer, and call answers
+      payload:
+        $ref: "./schemas/ws/device-client-frame.schema.json"
+    DeviceServerFrame:
+      name: deviceServerFrame
+      title: Calls to a device, and the end of its connection
+      payload:
+        $ref: "./schemas/ws/device-server-frame.schema.json"
     HarnessServerControlResponse:
       name: harnessServerControlResponse
       title: Harness server control response

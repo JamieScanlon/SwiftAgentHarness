@@ -217,7 +217,9 @@ struct SessionCatalogPage: Sendable, Equatable {
 struct SessionConversationListFilter: Sendable, Equatable {
     var agentId: String?
     var source: String?
-    var cwd: String?
+    /// Matches the device and root; the project id isn't compared.
+    var workspace: WorkspaceRef?
+    var projectID: String?
     /// Harness lifecycle string (e.g. `ConversationLifecycleState.rawValue`).
     var lifecycleState: String?
     /// Inclusive lower bound on catalog **`updated_at`** (README `since` as time maps here).
@@ -261,14 +263,14 @@ struct SessionConversationUpdatePatch: Sendable, Equatable {
     var interactionModeRaw: SessionPatchValue<String> = .unchanged
     var modeProfileID: SessionNullablePatchValue<String> = .unchanged
     var source: SessionNullablePatchValue<String> = .unchanged
-    var trustClass: SessionNullablePatchValue<String> = .unchanged
+    var originTrust: SessionNullablePatchValue<TrustLevel> = .unchanged
     var parentConversationID: SessionNullablePatchValue<UUID> = .unchanged
     var forkAnchorEntryID: SessionNullablePatchValue<SessionEntryID> = .unchanged
     var headEntryId: SessionNullablePatchValue<SessionEntryID> = .unchanged
     var userID: SessionNullablePatchValue<String> = .unchanged
     var lifecycleStateRaw: SessionNullablePatchValue<String> = .unchanged
     var title: SessionNullablePatchValue<String> = .unchanged
-    var cwd: SessionNullablePatchValue<String> = .unchanged
+    var workspace: SessionNullablePatchValue<WorkspaceRef> = .unchanged
     var endedAt: SessionNullablePatchValue<Date> = .unchanged
     var endReason: SessionNullablePatchValue<String> = .unchanged
     var toolCallCount: SessionNullablePatchValue<Int> = .unchanged
@@ -297,9 +299,8 @@ extension SessionConversationListFilter {
         if let s = source {
             if record.source != s { return false }
         }
-        if let c = cwd {
-            if record.cwd != c { return false }
-        }
+        if let workspace, record.workspace?.isSameLocation(as: workspace) != true { return false }
+        if let projectID, record.workspace?.projectId != projectID { return false }
         if let l = lifecycleState {
             if record.lifecycleStateRaw != l { return false }
         }
@@ -324,10 +325,10 @@ extension SessionConversationListFilter {
 struct SessionConversationCreationParams: Sendable, Equatable {
     var agentId: String
     var source: String
-    var trustClass: String?
+    var originTrust: TrustLevel?
     var parentConversationID: UUID?
     var forkAnchorMessageID: UUID?
-    var cwd: String?
+    var workspace: WorkspaceRef?
     var modelName: String
     var interactionModeRaw: String
     var modeProfileID: String?
@@ -344,7 +345,7 @@ struct SessionConversationCreationParams: Sendable, Equatable {
 
 extension SessionConversationCreationParams {
     /// Canonical create contract checks for SessionBackend create_conversation parity.
-    /// Required: `agentId`, `source`; `trustClass` defaults to `"user"` when omitted.
+    /// Required: `agentId`, `source`; `originTrust` defaults to ``TrustLevel/userDirect`` when omitted.
     func normalizedForCreate() throws -> SessionConversationCreationParams {
         var out = self
         out.agentId = out.agentId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -355,8 +356,8 @@ extension SessionConversationCreationParams {
         if out.source.isEmpty {
             throw SessionPersistenceError.transcriptPayloadInvalid(reason: "create_conversation requires non-empty source")
         }
-        let trust = out.trustClass?.trimmingCharacters(in: .whitespacesAndNewlines)
-        out.trustClass = (trust?.isEmpty == false) ? trust : "user"
+        out.originTrust = out.originTrust ?? .userDirect
+        out.workspace = out.workspace?.normalized()
         let lifecycle = out.lifecycleStateRaw?.trimmingCharacters(in: .whitespacesAndNewlines)
         out.lifecycleStateRaw = (lifecycle?.isEmpty == false) ? lifecycle : ConversationLifecycleState.active.rawValue
         if out.interactionModeRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -385,13 +386,13 @@ extension SessionConversationCreationParams {
             interactionModeRaw: interactionModeRaw,
             modeProfileID: modeProfileID,
             source: source,
-            trustClass: trustClass,
+            originTrust: originTrust,
             parentConversationID: parentConversationID,
             forkAnchorEntryID: forkAnchorMessageID.map(SessionEntryID.fromMessageUUID),
             userID: userID,
             lifecycleStateRaw: lifecycleStateRaw ?? ConversationLifecycleState.active.rawValue,
             title: title ?? topic,
-            cwd: cwd,
+            workspace: workspace,
             endedAt: nil,
             endReason: nil,
             toolCallCount: nil,
@@ -477,7 +478,7 @@ struct SessionCatalogRecord: Sendable, Equatable {
 
     // P1 harness-aligned columns (sparse until populated by create/update paths)
     var source: String?
-    var trustClass: String?
+    var originTrust: TrustLevel?
     var parentConversationID: UUID?
     var forkAnchorEntryID: SessionEntryID?
     /// Active transcript leaf (README `head_entry_id`); `readLineage` walks parent chain root → this id.
@@ -493,7 +494,7 @@ struct SessionCatalogRecord: Sendable, Equatable {
     /// Harness/catalog lifecycle string (e.g. `ConversationLifecycleState.rawValue`).
     var lifecycleStateRaw: String?
     var title: String?
-    var cwd: String?
+    var workspace: WorkspaceRef?
     var endedAt: Date?
     var endReason: String?
     var toolCallCount: Int?
@@ -653,7 +654,7 @@ extension SessionCatalogRecord {
             interactionModeRaw: modelConversation.interactionMode.rawValue,
             modeProfileID: modelConversation.modeProfileID,
             source: modelConversation.harnessPersistenceSource ?? "swiftdata",
-            trustClass: modelConversation.harnessPersistenceTrustClass,
+            originTrust: modelConversation.originTrust,
             parentConversationID: modelConversation.parentConversationID ?? modelConversation.splitFromConversationID,
             forkAnchorEntryID: modelConversation.splitThreadAfterMessageID.map(SessionEntryID.fromMessageUUID),
             headEntryId: nil,
@@ -666,7 +667,7 @@ extension SessionCatalogRecord {
             userID: modelConversation.ownerAccountID?.uuidString,
             lifecycleStateRaw: modelConversation.lifecycle.rawValue,
             title: modelConversation.topic,
-            cwd: modelConversation.harnessPersistenceCwd,
+            workspace: modelConversation.workspace,
             endedAt: modelConversation.lifecycle == .archived ? modelConversation.lastActiveAt : nil,
             endReason: nil,
             toolCallCount: nil,
@@ -720,13 +721,13 @@ extension SessionCatalogRecord {
             interactionModeRaw: interactionModeRaw,
             modeProfileID: modeProfileID,
             source: nil,
-            trustClass: nil,
+            originTrust: nil,
             parentConversationID: nil,
             forkAnchorEntryID: nil,
             userID: nil,
             lifecycleStateRaw: ConversationLifecycleState.active.rawValue,
             title: topic,
-            cwd: nil,
+            workspace: nil,
             endedAt: nil,
             endReason: nil,
             toolCallCount: nil,

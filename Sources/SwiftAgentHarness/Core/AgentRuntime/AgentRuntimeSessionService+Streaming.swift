@@ -228,6 +228,9 @@ extension AgentRuntimeSessionService {
             }
             // Primary turn-config cleanup on normal generation completion (defer Task is backstop only).
             await clearActiveTurnConfiguration(runID: capturedRunID)
+            if let kind = DeviceNotification.kind(forRunFrom: configuration.runLaneOrigin, ending: runtimeResult.terminalReason) {
+                await notifyOwner(kind, conversationID: sendingConversationID, runID: capturedRunID)
+            }
             if let runID = capturedRunID {
                 await self.releaseRunOrchestrator(runID: runID)
                 await self.releaseRecoveryLane(runID: runID)

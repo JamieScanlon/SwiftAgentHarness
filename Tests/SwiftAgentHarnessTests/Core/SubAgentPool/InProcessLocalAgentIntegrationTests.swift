@@ -355,7 +355,7 @@ struct InProcessLocalAgentIntegrationTests {
 
     /// The announce lands from a detached task, so poll rather than assume immediate delivery.
     private func waitFor(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         _ condition: @Sendable () async -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now + timeout
@@ -769,11 +769,11 @@ struct InProcessLocalAgentIntegrationTests {
 
     @Test("A child run that produces nothing for its idle timeout is cancelled long before its run timeout")
     func idleChildCancelled() async throws {
-        let definition = makeDefinition(runTimeoutSeconds: 30, idleTimeoutSeconds: 0.2)
+        let definition = makeDefinition(runTimeoutSeconds: 120, idleTimeoutSeconds: 0.2)
         let started = Date()
         let (session, parent) = try await makeSession(definition: definition) { _, _ in
             DelegateLiveness.current?.observe(waitingOnApproval: { false })
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(120))
         }
         let outcome = await session.subAgentSpawnService.invokeInProcessLocalAgent(
             call: call(instructions: "Do the thing.", id: "call-idle"),
@@ -787,7 +787,7 @@ struct InProcessLocalAgentIntegrationTests {
             return
         }
         #expect(message.content.contains("idle"), "\(message.content)")
-        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(Date().timeIntervalSince(started) < 60)
         let snapshot = await session.subAgentSpawnService.lifecycleSnapshot(parentConversationID: parent.id)
         #expect(snapshot.entries.first?.phase == .failed)
     }

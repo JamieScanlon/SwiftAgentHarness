@@ -362,7 +362,7 @@ enum TranscriptRunDerivation {
 
             if payload.role == MessageRole.user.rawValue,
                let rid = payload.transcriptRunID,
-               isOpeningInputTrustClass(payload.inputTrustRaw) {
+               payload.inputTrustRaw != HarnessInjectedMessageMetadata.inputTrustRaw {
                 closePriorOpenIfNeeded(at: entry.timestamp, becauseNewUser: rid)
                 if active?.id != rid {
                     active = MutableRun(id: rid, startedAt: entry.timestamp, firstMessageId: entry.entryId.rawValue)
@@ -547,27 +547,11 @@ enum TranscriptRunDerivation {
     }
 
     private static func runKind(fromInputTrustRaw inputTrustRaw: String?) -> ConversationRunKind {
-        let raw = inputTrustRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if raw.contains("delegate") || raw.contains("subagent") || raw.contains("sub-agent") {
-            return .delegate
+        switch TrustLevel.decoding(stored: inputTrustRaw) {
+        case nil, .userDirect: .live
+        case .system, .userDeferred: .trigger
+        case .knownParty, .unknownParty: .channel
         }
-        if raw.contains("channel") {
-            return .channel
-        }
-        if raw.contains("trigger") || raw.contains("automation") || raw.contains("webhook") {
-            return .trigger
-        }
-        return .live
-    }
-
-    private static func isOpeningInputTrustClass(_ inputTrustRaw: String?) -> Bool {
-        let raw = inputTrustRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        if raw.isEmpty { return true } // Default direct API caller trust class is user.
-        if raw.contains("owner") || raw.contains("user") || raw.contains("direct_user_entry") { return true }
-        if raw.contains("channel") { return true }
-        if raw.contains("trigger") || raw.contains("automation") { return true }
-        if raw.contains("delegate") || raw.contains("subagent") || raw.contains("sub-agent") { return true }
-        return false
     }
 
     private static func isTerminalAssistantFinishReason(_ finishReason: String?) -> Bool {

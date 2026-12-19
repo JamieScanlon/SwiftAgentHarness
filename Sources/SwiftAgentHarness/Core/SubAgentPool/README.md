@@ -1,5 +1,9 @@
 # Sub-Agent Pool
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-18
+**Classification:** Permanent
+
 This folder implements the harness **Sub-Agent Pool** spec: **delegation** (local or remote) as a resource pool with registry, lifecycle, transports, and **delegate tools** exposed through the Tool System. The harness exposes a first-class pool boundary (`SubAgentPooling` / `DefaultSubAgentPool`) for registry mapping, delegate classification, normalized launch planning, transport adapters, lifecycle coordination, and completion handoff.
 
 Production wiring is assembled by **`SubAgentPoolRuntimeWiring`** and injected from the host app's composition root (typically via **`HarnessRuntimeSessionFactory`**).
@@ -58,6 +62,18 @@ Bindings are loaded from `PromptConfig.json` → `subAgentCustomEndpoints` keyed
 
 `SubAgentRemoteTransportSessionStore` holds session registry, event bus, permission gate, cancel, and recovery. Adapters register sessions and push real lifecycle events; production cancel/deny paths do **not** emit synthetic completion usage.
 
+### Asking before work is handed over
+
+Calling a delegate tool goes through the same permission gate as any other call, before the pool launches anything.
+
+| Transport | Asks by default | Risk class |
+|---|---|---|
+| `a2a`, `acp-stdio`, `custom-endpoint` | Yes, in every mode | `execute` |
+| `device` | Yes, unless the device says the agent only reads | What the device declares |
+| `in-process` | Only when the conversation's own policy would: `approvalPolicy: all`, `sideEffects` for an agent that can do more than read, or a `requireApproval` entry | `read` when every tool it runs with only reads, else `execute` |
+
+The card names the agent, where the work goes (for a network agent, its address without credentials) and the brief. *Allow always* covers that one agent, whatever later briefs say. A call that runs under an earlier decision says so at the end of its result. `permissionPolicy` (`ask-parent`, `ask-user`) is about what the agent asks for once it runs.
+
 ### In-process sub-agent tool approvals
 
 No surface shows a sub-agent's own conversation, so when an in-process child calls a tool that needs approval, the card is published to the top-level conversation it was spawned from. The approval is registered there under the child's run id, so answering it in that conversation (with the event's `runID`) unblocks the child, and its timeout still applies. Mode-transition tools stay with the child, since they change the child's mode.
@@ -67,6 +83,10 @@ No surface shows a sub-agent's own conversation, so when an in-process child cal
 #### In-process delegates
 
 `runLocalAgentChild` cancels a child run that produces no event for the agent's `idleTimeoutSeconds` (default 300 s; the computer-use specialist's is `ComputerUseSpecialistProfile.idleTimeoutSeconds`, 180 s). It measures liveness, not progress. The child reports into `DelegateLiveness.current`: the runtime child-run port touches it on every streamed delta and orchestration state change, and starts timing only once the child's run exists. Waiting on a person isn't idle: a pending tool approval for the child's run, and for the specialist a question, handoff, ceiling question, consequential-action confirmation, or takeover, pause the clock, which restarts when the wait ends. When it fires, the child's run is cancelled with `idle-timeout` as its terminal detail and as its `run_cancelled` marker's reason, the delegate's lifecycle entry fails, and the tool result says the run went silent. The embedded REST child-run path reports no events, so it has no idle timeout.
+
+#### Agents on devices
+
+An agent that an enrolled device offers (`DeviceCapabilities.agents`) is a delegate with transport kind `device`. The task goes to the device as one `invoke`, and the agent's report comes back as its result. It sends no progress events, so it has no idle timeout unless `limitsByDelegateToolName` sets one; the offering's `hostGraceSeconds` (10 minutes by default) and `timeoutSeconds` bound it instead. Without the adapter the call fails with `transportUnavailable`: such work never runs in-process instead. A model's call to one passes the dispatch preflight, so the user is asked first.
 
 #### Remote delegates
 
@@ -90,7 +110,7 @@ All remote delegate invocations share lifecycle IDs, topics, cancel, and complet
 2. **Model tool turn** — `AgentLoopToolDispatch` → `SubAgentDelegateInvocationService` → pool
 3. **Slash commands** — `SlashCommandDispatchService.executeSlashToolInvocation` → pool when target is a delegate tool
 
-Model-turn invocations set the internal `permissionAlreadyGranted` field on `SubAgentLaunchRequest` when the gateway has already approved the tool (not via client metadata).
+Model-turn invocations always set the internal `permissionAlreadyGranted` field on `SubAgentLaunchRequest` (it can't be set via client metadata), because `AgentLoopToolDispatch` has already passed the call through the permission gate.
 
 ## Configuration → tool surface
 

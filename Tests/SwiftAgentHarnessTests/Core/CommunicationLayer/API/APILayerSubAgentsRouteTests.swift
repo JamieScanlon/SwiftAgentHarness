@@ -152,6 +152,7 @@ struct APILayerSubAgentsRouteTests {
             Issue.record("Expected active sub-agent lifecycle")
             return
         }
+        let revision = try #require(await runtimeSession.modelConversation(id: parentID)).controlPlaneRevision
         let api = APILayer(port: 0)
         try await withApp { app in
             await api.configureRoutesForTesting(app: app, runtimeSession: runtimeSession, modelProvider: APILayerRESTStubModelProvider(models: [model]))
@@ -159,7 +160,7 @@ struct APILayerSubAgentsRouteTests {
                 .POST,
                 "/api/conversations/\(parentID.uuidString)/sub-agents/\(lifecycleID)/cancel",
                 beforeRequest: { req in
-                    req.headers.replaceOrAdd(name: .ifMatch, value: "\"conv-v1\"")
+                    req.headers.replaceOrAdd(name: .ifMatch, value: APILayer.conversationETag(revision: revision))
                 },
                 afterResponse: { res async throws in
                     #expect(res.status == .noContent)

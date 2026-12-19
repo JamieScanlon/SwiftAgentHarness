@@ -77,6 +77,7 @@ flowchart LR
         Vec["Vector stores"]:::backend
         Sand["Sandbox / exec engines"]:::backend
         SAT["Sub-agent transports<br/><i>in-proc, ACP, A2A</i>"]:::backend
+        Dev["Device adapters<br/><i>capabilities on user devices</i>"]:::backend
     end
 
     subgraph SUR ["Surfaces"]
@@ -98,6 +99,10 @@ flowchart LR
     Vec --> MEM
     Sand --> TS
     SAT --> SP
+    Dev --> TS
+    Dev --> MP
+    Dev --> SP
+    Dev -. outbound invoke .-> COMM
 
     CLI --> COMM
     Web --> COMM
@@ -191,7 +196,8 @@ The Manager is the convergence point for triggers, channel arrivals, and direct 
 
 Per [communication-layer/README.md](./communication-layer/README.md):
 
-- **The other six layers publish events into it; none consume from it directly.** Within the inner ring, this is a one-way fanout.
+- **The other inner-ring layers publish events into it; none consume from it directly.** Within the inner ring, this is a one-way fanout.
+- **One backend does consume from it: the device adapters.** Capabilities hosted on a user's devices ([placement-and-devices.md](./placement-and-devices.md)) are reached over the device's own inbound connection, so the `device:{id}` adapters under the Tool System, Model Pool and Sub-Agent Pool call the Comm Layer's outbound `invoke` ([communication-layer § Device sessions and outbound invoke](./communication-layer/README.md#device-sessions-and-outbound-invoke)). The edge carries correlated replies only, never events or inputs, so the fanout above stays one-way.
 - **The persistence backend's `subscribe` / `latest_sequence` API** drives the Comm Layer's reconcile-and-watch — sequence numbers come from the catalog's `messages.sequence` index. (See persistence § "Per-consumer call patterns" → "Communication Layer".)
 - **The catalog's `list_conversations` / `search_messages`** drive the control-plane HTTP endpoints.
 
@@ -201,18 +207,16 @@ Per [core/README.md § "Memory as an inner-ring layer"](./README.md) and [core/m
 
 - **The Context Engine reads memory** at assembly time (potentially via a `MemoryInjectionSnapshot` cached in `derivedEvents`). This is the auto-load path — memory is pulled into the prompt without the model invoking it.
 - **Agent-driven memory recall** (when present, via `memory_search` / `memory_get`) goes through the Tool System dispatcher like any other tool call; results land in the message log and become context on subsequent turns.
-- **Memory has its own backends** (vector stores, plus pluggable backends like `memory-core`/SQLite, `memory-lancedb`, Honcho, QMD).
+- **Memory has its own backends** (vector stores, plus pluggable backends such as a SQLite-backed store, a vector database, or an external memory service).
 - **Memory ingests transcripts via the read-side persistence API only** — the dreaming/consolidation pipeline reads conversations, never writes to the conversation store.
 
 Memory is one of the eight inner-ring peer layers — its own subsystem with write-side concerns (consolidation, decay, scoring, ranking). It earned the promotion specifically because it's the one persistent knowledge resource the Context Engine auto-loads on every turn without model invocation, and because its write side is too substantive to bury inside the Context Engine.
 
 ## Auxiliary tiers — the routing rules
 
-The four auxiliary buckets each have one consistent rule for how they touch the inner ring:
+The three auxiliary buckets each have one consistent rule for how they touch the inner ring. (An earlier fourth bucket, registries, was retired: Tools and Skills registries live in the Tool System, the MCP server registry in extensibility, and Memory became an inner-ring layer. See [core § What happened to the registries bucket](./README.md#what-happened-to-the-registries-bucket).)
 
-**Registries are read by inner-ring layers.** Tools, Skills, MCP-servers, and Memory store. Tools and MCP feed the Tool System; Skills feed both the Tool System and the Context Engine; Memory feeds the Memory subsystem (which the Engine reads from). A registry never calls into the inner ring; it gets loaded.
-
-**Backends are driven by inner-ring layers.** Provider adapters under the Model Pool; persistence under the Conversation Manager *and* the Communication Layer (for sequence-based replay); vector stores under Memory; sandbox engines under the Tool System; sub-agent transport adapters under the Sub-Agent Pool. Memory has its own backends (`memory-core`/SQLite, `memory-lancedb`, etc.) and consumes the persistence layer only via the read-side ingestion API — it is *not* a persistence client. Backends are infrastructure — they don't have an opinion about the inner ring.
+**Backends are driven by inner-ring layers.** Provider adapters under the Model Pool; persistence under the Conversation Manager *and* the Communication Layer (for sequence-based replay); vector stores under Memory; sandbox engines under the Tool System; sub-agent transport adapters under the Sub-Agent Pool; device adapters under all three Pools, reaching their devices through the Communication Layer's outbound `invoke`. Memory has its own backends (a SQLite-backed store, a vector database, etc.) and consumes the persistence layer only via the read-side ingestion API — it is *not* a persistence client. Backends are infrastructure — they don't have an opinion about the inner ring.
 
 **Surfaces consume the Communication Layer and only the Communication Layer.** CLI, web, mobile, channel adapters, ACP bridges, triggers (cron / webhook / file-event / channel arrivals). The architectural commitment is that *every* surface enters and exits through one wire format, on one bus, with one subscription model — surfaces don't reach into the inner ring directly. Triggers, channel arrivals, and CLI commands all converge at the Comm Layer as different *trust classes* of the same input envelope.
 
@@ -221,7 +225,7 @@ The four auxiliary buckets each have one consistent rule for how they touch the 
 ## Sanity checks the graph encodes
 
 - **The runtime is dumb.** It depends on the layers around it; the layers around it don't depend on the runtime. Smarts live in the surrounding layers.
-- **The Communication Layer is a strict sink in the inner ring.** Removing it would break wire access; adding to it doesn't change the call graph upstream. This is the right shape because the Comm Layer is the *only* layer that talks to the outside world.
+- **The Communication Layer is a strict sink in the inner ring.** Removing it would break wire access; adding to it doesn't change the call graph upstream. This is the right shape because the Comm Layer is the *only inbound door*: every request, input and subscription from outside arrives through it. Outbound connections belong to backends (provider adapters, MCP clients, remote sub-agent transports). The device adapters are the one backend whose outbound calls go through the Comm Layer, because the device's connection is one the device opened.
 - **There are exactly two cycles, both at architecture-lock-in surfaces:**
   - **Tool System ↔ Sub-Agent Pool** — SP auto-registers delegate tools; TS routes those tool calls back. The cycle is what lets the model see delegation as ordinary tool use.
   - **Conversation Manager ↔ Sub-Agent Pool** — SP spawns nested conversations; CM owns those conversations. The cycle is what makes "sub-agent run = nested conversation" structurally true.

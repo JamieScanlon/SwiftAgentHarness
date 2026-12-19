@@ -55,7 +55,7 @@ Mechanically this is [modes.md](./modes.md) — a profile whose `tools` slice de
 Two smaller regime notes:
 
 - **Agent-initiated entry is itself gated.** If the model can call `enter_plan_mode` proactively (a good pattern — the model often knows a task is ambiguous before the user does), that call is an ordinary `ask`-classified tool call: the user consents to entering the regime. Mode transitions the *user* initiates (hotkey, slash command) don't need this — consent is the gesture.
-- **The enter/exit hooks own the artifact plumbing.** Enter provisions the artifact (below) and attaches a directive naming its path; exit archives or releases it. This is the `prepareContextForPlanMode`-shaped hook already anticipated by [modes.md § Mode-transition hooks](./modes.md#mode-transition-hooks).
+- **The enter/exit hooks own the artifact plumbing.** Enter provisions the artifact (below) and attaches a directive naming its path; exit archives or releases it. This is the plan-mode enter hook already anticipated by [modes.md § Mode-transition hooks](./modes.md#mode-transition-hooks).
 
 ### Concern 2: the plan artifact
 

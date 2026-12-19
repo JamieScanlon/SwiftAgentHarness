@@ -76,6 +76,7 @@ struct ApprovalParkDetail: Codable, Sendable, Equatable {
     var isElevated: Bool
     /// The tool carries the human-only tag, which the call alone doesn't show.
     var isHumanOnly: Bool?
+    var placement: ToolCallPlacement?
 }
 
 /// A stored wait in the catalog. Written right after the `run_parked` entry; removed when the call wakes or the run
@@ -167,12 +168,16 @@ public enum SignalAuthorizationRule: Codable, Sendable, Equatable {
     case principals([String])
     /// A webhook route, authenticated by that route's own verification when the signal arrives.
     case webhookRoute(String)
+    /// The harness itself, with what this enrolled device answered over its own connection.
+    case device(String)
 }
 
 /// Who is delivering a signal.
 public enum SignalSender: Sendable, Equatable {
     case submitter(InputSubmitter)
     case webhook(route: String)
+    /// The harness, for an enrolled device that answered a call.
+    case device(String)
 }
 
 /// What a tool returns instead of a result to wait without holding anything. Return it with
@@ -252,6 +257,8 @@ public struct ToolParkWake: Sendable {
     public var checkpoint: JSON?
     /// The park asked a person a question, and this run has nobody who can be asked.
     public var nobodyToAsk = false
+    /// The call this wakes. It passed the permission gate before it ran and parked, so it isn't asked about again.
+    var toolCallID: String?
 
     @TaskLocal public static var current: ToolParkWake?
 }

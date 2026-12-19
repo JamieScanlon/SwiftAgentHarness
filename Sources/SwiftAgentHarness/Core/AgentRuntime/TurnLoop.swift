@@ -207,6 +207,9 @@ struct TurnLoop {
                let note = await skillShortlist(conv, runID) {
                 turnNotes.append("\(HarnessInjectedMessagePrefixes.skillShortlist)\n\(note)")
             }
+            if isFirstModelCall, let note = await ports.deviceNote?(conv) {
+                turnNotes.append("\(HarnessInjectedMessagePrefixes.devices)\n\(note)")
+            }
             // The run's own notes ride with its turn carrier, so every later request in the run, and every later turn,
             // replays them where they first appeared. It is stored as rendered once the request goes out.
             let notesCarrier = TurnContextCarrier.message(notes: turnNotes)

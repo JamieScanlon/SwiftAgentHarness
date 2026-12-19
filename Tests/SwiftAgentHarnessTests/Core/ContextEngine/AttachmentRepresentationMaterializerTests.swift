@@ -18,7 +18,7 @@ struct AttachmentRepresentationMaterializerTests {
             durability: .durable,
             originalName: "sample.txt",
             mimeType: "text/plain",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -38,7 +38,7 @@ struct AttachmentRepresentationMaterializerTests {
             name: "notes.txt",
             mimeType: "text/plain",
             byteSize: Int64(body.utf8.count),
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: descriptor.id,
@@ -76,7 +76,7 @@ struct AttachmentRepresentationMaterializerTests {
             name: "generated.pdf",
             mimeType: "application/pdf",
             byteSize: 4_000_000,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: descriptor.id,
@@ -111,7 +111,7 @@ struct AttachmentRepresentationMaterializerTests {
             name: "diagram.png",
             mimeType: "image/png",
             byteSize: 10_000,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: descriptor.id,
@@ -144,7 +144,7 @@ struct AttachmentRepresentationMaterializerTests {
             name: "scripted.txt",
             mimeType: "text/plain",
             byteSize: 12,
-            trustRaw: AttachmentInputTrust.scripted.rawValue
+            trustRaw: TrustLevel.unknownParty.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: descriptor.id,
@@ -266,7 +266,7 @@ struct AttachmentRepresentationMaterializerTests {
             name: "missing.txt",
             mimeType: "text/plain",
             byteSize: 100,
-            trustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            trustRaw: TrustLevel.userDirect.rawValue
         )
         let decision = ConversationAttachmentProjectionDecision(
             attachmentID: descriptor.id,

@@ -14,6 +14,8 @@ struct ToolApprovalRequiredInfo: Sendable {
     let resolutionKind: String
     let presentation: ApprovalPresentation?
     let source: String
+    var approvalID: String?
+    var placement: ToolCallPlacement?
 }
 
 struct ToolApprovalResolvedInfo: Sendable {
@@ -34,6 +36,9 @@ struct ToolApprovalResolvedInfo: Sendable {
     let resolutionKind: String?
     let presentation: ApprovalPresentation?
     let source: String
+    var approvalID: String?
+    var placement: ToolCallPlacement?
+    var decidedBy: ApprovalDeciderIdentity?
 }
 
 enum AgentRuntimeLifecycleEmit: Sendable {
@@ -251,7 +256,9 @@ struct AgentRuntimeLifecycleEmitter {
                     approvalResolutionKind: info.resolutionKind,
                     approvalPresentation: info.presentation,
                     toolCallID: info.toolCallID,
-                    source: info.source
+                    source: info.source,
+                    approvalID: info.approvalID,
+                    approvalPlacement: info.placement
                 )
             )
         case .toolApprovalResolved(let info):
@@ -276,7 +283,10 @@ struct AgentRuntimeLifecycleEmitter {
                     approvalResolutionKind: info.resolutionKind,
                     approvalPresentation: info.presentation,
                     toolCallID: info.toolCallID,
-                    source: info.source
+                    source: info.source,
+                    approvalID: info.approvalID,
+                    approvalPlacement: info.placement,
+                    approvalDecidedBy: info.decidedBy
                 )
             )
         case .nestedToolCall(let info):

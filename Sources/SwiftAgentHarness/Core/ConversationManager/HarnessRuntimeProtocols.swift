@@ -27,6 +27,23 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         isElevated: Bool,
         arguments: JSON?
     ) -> ToolApprovalContractSpec
+    func placeCall(
+        _ call: ToolCallRequest,
+        entry: ToolRegistryEntry?,
+        isElevated: Bool,
+        known: ToolCallPlacement?,
+        conversationID: UUID,
+        approvalConversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute
+    ) async -> PlacedToolCall
+    func showOnDevices(
+        _ spec: ToolApprovalContractSpec,
+        conversationID: UUID,
+        runID: UUID?,
+        toolCallID: String?,
+        requestedAt: Date
+    ) async
     func registerPendingToolApproval(
         conversationID: UUID,
         runID: UUID?,
@@ -49,6 +66,7 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
         isHumanOnly: Bool,
         transcript: [Message],
         canAskPerson: Bool,
@@ -370,6 +388,7 @@ extension ToolApprovalRuntimeServicing {
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
         isHumanOnly: Bool,
         transcript: [Message],
         canAskPerson: Bool,
@@ -381,6 +400,29 @@ extension ToolApprovalRuntimeServicing {
     }
 
     func recordPersonApprovalDecision(conversationID: UUID) async {}
+
+    func placeCall(
+        _ call: ToolCallRequest,
+        entry: ToolRegistryEntry?,
+        isElevated: Bool,
+        known: ToolCallPlacement?,
+        conversationID: UUID,
+        approvalConversationID: UUID,
+        runID: UUID?,
+        route: ToolApprovalRoute
+    ) async -> PlacedToolCall {
+        PlacedToolCall(
+            approvalID: "", placement: known ?? ToolCallPlacement(risk: isElevated ? .elevated : .execute), conversationID: conversationID
+        )
+    }
+
+    func showOnDevices(
+        _ spec: ToolApprovalContractSpec,
+        conversationID: UUID,
+        runID: UUID?,
+        toolCallID: String?,
+        requestedAt: Date
+    ) async {}
 
     @discardableResult
     func recordStandingGrantUse(grantID: String, conversationID: UUID, toolCallID: String?) async -> StandingGrant? {

@@ -71,20 +71,35 @@ struct ConversationManagerTests {
         let created = try cm.createConversation(
             with: model,
             userSystemPrompt: "sys",
-            cwd: "/some/trusted/root"
+            workspace: .gateway(root: "/some/trusted/root")
         )
-        #expect(created.harnessPersistenceCwd == "/some/trusted/root")
+        #expect(created.workspace?.root == "/some/trusted/root")
     }
 
-    @Test("createConversation falls back to default cwd when omitted or empty")
-    func createConversationFallsBackToDefaultCwd() throws {
+    @Test("createConversation assumes no workspace when none is named")
+    func createConversationNamesNoWorkspace() throws {
         let container = try makeContainer()
-        let model = makeModel()
         let cm = makeManager(container: container)
-        let withNil = try cm.createConversation(with: model, userSystemPrompt: "sys")
-        let withEmpty = try cm.createConversation(with: model, userSystemPrompt: "sys", cwd: "   ")
-        #expect(withEmpty.harnessPersistenceCwd == withNil.harnessPersistenceCwd)
-        #expect(withEmpty.harnessPersistenceCwd != "/some/trusted/root")
+        let created = try cm.createConversation(with: makeModel(), userSystemPrompt: "sys")
+        #expect(created.workspace == nil)
+        let child = try cm.createIsolatedSubAgent(
+            parentConversationID: created.id,
+            selectedModel: makeModel(),
+            userSystemPrompt: "child",
+            interactionMode: .chat,
+            modeProfileID: nil
+        )
+        #expect(child.workspace == nil)
+    }
+
+    @Test("a workspace without an absolute root is refused", arguments: ["", "   ", "relative/path"])
+    func createConversationRefusesUnusableWorkspace(root: String) throws {
+        let container = try makeContainer()
+        let cm = makeManager(container: container)
+        #expect(throws: ConversationServiceError.self) {
+            try cm.createConversation(with: makeModel(), userSystemPrompt: "sys", workspace: .gateway(root: root))
+        }
+        #expect(cm.listConversationInfo().isEmpty)
     }
 
     @Test("sub-agent inherits parent cwd regardless of create-time override")
@@ -95,7 +110,7 @@ struct ConversationManagerTests {
         let parent = try cm.createConversation(
             with: model,
             userSystemPrompt: "parent",
-            cwd: "/trusted/parent"
+            workspace: .gateway(root: "/trusted/parent")
         )
         let child = try cm.createIsolatedSubAgent(
             parentConversationID: parent.id,
@@ -104,39 +119,37 @@ struct ConversationManagerTests {
             interactionMode: .chat,
             modeProfileID: nil
         )
-        #expect(child.harnessPersistenceCwd == "/trusted/parent")
+        #expect(child.workspace == parent.workspace)
+        #expect(child.workspace?.root == "/trusted/parent")
+        #expect(child.originTrust == parent.originTrust)
     }
 
-    @Test("recordHarnessPersistenceCwd persists explicit workspace for recovery")
-    func recordHarnessPersistenceCwdPersists() throws {
+    @Test("recordWorkspace persists the workspace and drops what was frozen for the old one")
+    func recordWorkspacePersists() throws {
         let container = try makeContainer()
-        let model = makeModel()
-        let cm = makeManager(container: container)
-        let created = try cm.createConversation(with: model, userSystemPrompt: "sys")
-        let updated = try cm.recordHarnessPersistenceCwd(
-            conversationID: created.id,
-            cwd: "/patched/workspace"
-        )
-        #expect(updated.harnessPersistenceCwd == "/patched/workspace")
-        let reloaded = try #require(cm.modelConversation(id: created.id))
-        #expect(reloaded.harnessPersistenceCwd == "/patched/workspace")
-    }
-
-    @Test("resolveHarnessPersistenceCwdForSideEffects returns recorded workspace")
-    func resolveSideEffectsUsesRecorded() throws {
-        let container = try makeContainer()
-        let model = makeModel()
         let cm = makeManager(container: container)
         let created = try cm.createConversation(
-            with: model,
+            with: makeModel(),
             userSystemPrompt: "sys",
-            cwd: "/trusted/root"
+            metadata: ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
+                workspaceInstructionSection: "old instructions",
+                tier1Content: "old memory",
+                snapshotGeneration: 1,
+                into: nil
+            ),
+            workspace: .gateway(root: "/first/workspace")
         )
-        let resolved = try cm.resolveHarnessPersistenceCwdForSideEffects(
-            conversationID: created.id,
-            policy: .default
-        )
-        #expect(resolved == "/trusted/root")
+        let same = try cm.recordWorkspace(conversationID: created.id, workspace: .gateway(root: "/first/workspace"))
+        #expect(ConversationMetadataFrozenMemoryTier1.frozenSlice(from: same.after.metadata) != nil)
+
+        let moved = try cm.recordWorkspace(conversationID: created.id, workspace: .gateway(root: "/patched/workspace"))
+        #expect(moved.before.workspace?.root == "/first/workspace")
+        #expect(moved.after.workspace?.root == "/patched/workspace")
+        #expect(moved.after.workspace?.projectId != nil)
+        #expect(moved.after.workspace?.projectId != moved.before.workspace?.projectId)
+        let reloaded = try #require(cm.modelConversation(id: created.id))
+        #expect(reloaded.workspace == moved.after.workspace)
+        #expect(ConversationMetadataFrozenMemoryTier1.frozenSlice(from: reloaded.metadata) == nil)
     }
 
     @Test("deleteConversation removes registry row and cache row")

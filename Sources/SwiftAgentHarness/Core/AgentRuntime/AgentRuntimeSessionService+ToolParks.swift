@@ -82,7 +82,7 @@ extension AgentRuntimeSessionService {
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.parkWithoutWakeSourceText))
         }
         if park.elicitation != nil, !(await toolApproval.canAskPerson(conversationID: conversationID, runID: runID)) {
-            return .rerun(ToolParkWake(reason: .deadline, checkpoint: park.checkpoint, nobodyToAsk: true))
+            return .rerun(ToolParkWake(reason: .deadline, checkpoint: park.checkpoint, nobodyToAsk: true, toolCallID: toolCallID))
         }
         let key = ParkWaiters.key(runID: runID, toolCallID: toolCallID)
         await parkWaiters.open(key)
@@ -179,7 +179,7 @@ extension AgentRuntimeSessionService {
             return .settled(AgentLoopToolDispatch.toolResultMessage(toolCallId: toolCallID, content: Self.toolSupersededResultText))
         case .signal, .until, .children, .deadline:
             await clearElicitation(park, reason: event.reason, signal: event.signal)
-            return .rerun(ToolParkWake(reason: event.reason, signal: event.signal, checkpoint: openedCheckpoint(of: park)))
+            return .rerun(ToolParkWake(reason: event.reason, signal: event.signal, checkpoint: openedCheckpoint(of: park), toolCallID: toolCallID))
         }
     }
 
@@ -239,6 +239,7 @@ extension AgentRuntimeSessionService {
         )
         await presentElicitation(record, conversationID: conversationID)
         armToolParkTimers(record, conversationID: conversationID)
+        await awaitDeviceResult(record)
         return record
     }
 
@@ -383,6 +384,21 @@ extension AgentRuntimeSessionService {
                 return
             }
         }
+        await awaitDeviceResult(park)
+    }
+
+    /// Has the answer to a device call delivered to the park that waits for it.
+    private func awaitDeviceResult(_ park: ParkRecord) async {
+        guard park.wake.signals.contains(where: { $0.hasPrefix(DeviceCalls.signalPrefix) }),
+              let checkpoint = DeviceCalls.Checkpoint(in: openedCheckpoint(of: park))
+        else { return }
+        let sender = SignalSender.device(checkpoint.deviceId)
+        await deps.deviceCalls.parked(checkpoint) { [weak self] origin, key, settlement in
+            guard let self, let value = try? JSON(encoding: settlement) else { return .notFound }
+            return await self.signalRun(
+                conversationID: origin.conversationID, runID: origin.runID, key: key, value: value, sender: sender
+            )
+        }
     }
 
     // MARK: - Signals
@@ -456,7 +472,9 @@ extension AgentRuntimeSessionService {
         switch (rule, sender) {
         case (.webhookRoute(let route), .webhook(let sent)):
             return route == sent
-        case (.webhookRoute, .submitter), (_, .webhook):
+        case (.device(let device), .device(let sent)):
+            return device == sent
+        case (.webhookRoute, .submitter), (.device, .submitter), (_, .webhook), (_, .device):
             return false
         case (.approvalAuthority, .submitter(let submitter)):
             return Self.hasApprovalAuthority(submitter, over: inFlight)
@@ -480,6 +498,9 @@ extension AgentRuntimeSessionService {
 
     func runParkCancelHook(_ park: ParkRecord, reason: ParkWakeReason) async {
         await clearElicitation(park, reason: reason)
+        for key in park.wake.signals where key.hasPrefix(DeviceCalls.signalPrefix) {
+            await deps.deviceCalls.giveUp(String(key.dropFirst(DeviceCalls.signalPrefix.count)))
+        }
         guard park.kind == .tool, let toolName = park.toolName, let toolCallID = park.toolCallIds.first,
               let hook = deps.restartRecovery.parkCancelHook(toolName: toolName)
         else { return }

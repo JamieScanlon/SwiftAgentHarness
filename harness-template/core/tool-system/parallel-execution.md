@@ -52,7 +52,7 @@ Tools can call other tools, and a [code-mode](./code-mode.md) program calls many
 
 ## Conflict handling: locks, not hope
 
-Parallel groups plus multi-process deployment (a gateway process, node hosts, concurrent CLI invocations) mean durable state needs real mutual exclusion:
+Parallel groups plus multi-process deployment (a gateway process, capability-hosting devices, concurrent CLI invocations) mean durable state needs real mutual exclusion:
 
 - **Transcript writes take a process-aware file lock.** Exclusive-create lockfile next to the transcript, payload carrying `pid`, `createdAt`, *and the process start time* — pid alone is insufficient because PIDs recycle, and a recycled pid makes a dead lock look held. Stale detection enumerates its reasons (dead pid, recycled pid, too old, malformed payload) and reclaims; acquisition retries with bounded backoff and fails with an error naming the owner and lock path — a timeout that can't say who holds the lock is undebuggable.
 - **Reentrancy is an explicit opt-in, not a default.** Same-process re-acquisition silently succeeding is how accidental recursive writers pass tests and corrupt production transcripts. The caller who genuinely needs nesting declares it.
@@ -84,7 +84,7 @@ Strictly sequential dispatch. Correct by construction and the right starting poi
 
 ### Advisory locking via in-memory mutexes only
 
-Works exactly until there are two processes. Any harness with a gateway daemon *and* a CLI (or node hosts) has two processes; the file lock with liveness detection is the actual requirement.
+Works exactly until there are two processes. Any harness with a gateway daemon *and* a CLI (or capability-hosting devices) has two processes; the file lock with liveness detection is the actual requirement.
 
 ---
 

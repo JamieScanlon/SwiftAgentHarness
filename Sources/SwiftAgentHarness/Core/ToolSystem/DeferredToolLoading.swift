@@ -62,9 +62,9 @@ enum DeferredToolLoading {
         }.first
     }
 
-    /// The source default: core tools load eagerly; MCP tools are deferred.
+    /// The source default: core tools load eagerly; MCP and device tools are deferred.
     static func defaultLoading(transportKind: ToolRegistryEntry.TransportKind, source: ToolListingSource) -> ToolLoading {
-        transportKind == .mcp || source == .mcp ? .deferred : .eager
+        transportKind == .mcp || source == .mcp || transportKind == .device ? .deferred : .eager
     }
 
     /// Keywords `tool_search` matches besides the name and description.
@@ -149,6 +149,8 @@ enum DeferredToolLoading {
         switch entry.transportKind {
         case .mcp:
             return ToolDispatchWatchdog.mcpServerName(fromToolName: entry.name) ?? "mcp"
+        case .device:
+            return DeviceToolNaming.namespace(ofRegistryName: entry.name) ?? "devices"
         case .a2a, .acp:
             return "agents"
         case .local, .unknown:

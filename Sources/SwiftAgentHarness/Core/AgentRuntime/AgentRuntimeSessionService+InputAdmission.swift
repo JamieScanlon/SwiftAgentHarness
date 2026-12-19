@@ -91,6 +91,9 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         guard conversation.lifecycle == .active else {
             throw InputAdmissionError.conversationNotActive(lifecycle: conversation.lifecycle)
         }
+        if let sessionID = command.submitter.authSource?.deviceSessionID {
+            await deps.deviceConnections.noteActivity(sessionID: sessionID)
+        }
         if let expectedRunID = command.expectedRunID {
             let current = await inFlightRunID(conversationID: conversation.id)
             guard current == expectedRunID else {
@@ -317,7 +320,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             runID: runID,
             disposition: disposition,
             followupDrain: policy.followupDrain
-        ) else { return }
+        ) else { return await deps.deviceCalls.deliverLateOutcomes(conversationID: conversationID, runID: nil) }
         // Detached so the next run is not a child of (or cancelled with) the generation task that just ended.
         Task.detached { [weak self] in
             await self?.startFollowupRun(conversationID: conversationID, start: next)
@@ -596,7 +599,24 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
             lifecycle: conversation.lifecycle,
             parentChainState: capture.isDelegation ? await delegationChainState(parentRef: capture.authSource.ref) : nil
         )
-        return await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        guard let sessionID = capture.authSource.deviceSessionID else {
+            return await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        }
+        let identity: DeviceSessionIdentity
+        do {
+            switch try await deps.devices.sessionStanding(sessionID) {
+            case .revoked(let reason): return .revoked(reason: reason)
+            case .active(let active): identity = active
+            }
+        } catch {
+            return .unavailable(reason: "device_records_unavailable")
+        }
+        // The host's own check still has its say about the person behind the device.
+        let verdict = await deps.restartRecovery.authorityChecker.check(capture, context: context)
+        if case .holds(nil) = verdict {
+            return .holds(ownerVerdict: identity.owns(conversationOwnedBy: conversation.ownerAccountID))
+        }
+        return verdict
     }
 
     /// The state of the parent chain a delegated child acts for. The delegation's `ref` is the parent conversation;

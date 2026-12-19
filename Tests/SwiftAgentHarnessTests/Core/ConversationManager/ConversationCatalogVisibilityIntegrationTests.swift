@@ -63,6 +63,7 @@ struct ConversationCatalogVisibilityIntegrationTests {
             trigger: trigger,
             sessionKey: "cron:isolated:job-1"
         )
+        #expect(manager.modelConversation(id: host.id)?.originTrust == .system)
 
         let primary = manager.listConversationMetadata(visibility: .primaryOnly)
         #expect(!primary.contains { $0.id == host.id.uuidString })

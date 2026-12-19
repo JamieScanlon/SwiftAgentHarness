@@ -12,7 +12,7 @@ struct AvailabilityFacts: Sendable, Equatable {
     let approvalGranted: Bool
     let approvalRoute: ToolApprovalRoute?
     let delegationPermissionPolicy: SubAgentPermissionPolicy?
-    let delegationTrustLevel: SubAgentTrustLevel?
+    let delegationTrustLevel: TrustLevel?
 
     init(
         isSensitive: Bool,
@@ -22,7 +22,7 @@ struct AvailabilityFacts: Sendable, Equatable {
         approvalGranted: Bool,
         approvalRoute: ToolApprovalRoute?,
         delegationPermissionPolicy: SubAgentPermissionPolicy?,
-        delegationTrustLevel: SubAgentTrustLevel?
+        delegationTrustLevel: TrustLevel?
     ) {
         self.isSensitive = isSensitive
         self.requiresEscalation = requiresEscalation
@@ -45,7 +45,7 @@ struct ToolAvailabilityDecision: Sendable, Equatable {
     let approvalGranted: Bool
     let approvalRoute: ToolApprovalRoute?
     let delegationPermissionPolicy: SubAgentPermissionPolicy?
-    let delegationTrustLevel: SubAgentTrustLevel?
+    let delegationTrustLevel: TrustLevel?
 
     init(
         allowed: Bool,
@@ -57,7 +57,7 @@ struct ToolAvailabilityDecision: Sendable, Equatable {
         approvalGranted: Bool,
         approvalRoute: ToolApprovalRoute?,
         delegationPermissionPolicy: SubAgentPermissionPolicy?,
-        delegationTrustLevel: SubAgentTrustLevel?
+        delegationTrustLevel: TrustLevel?
     ) {
         self.allowed = allowed
         self.blockReason = blockReason
@@ -478,7 +478,7 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
         ) || toolPolicy.requiresExecutionEnvironmentApproval(kind: executionEnvironmentKind)
             || toolPolicy.requiresExecutionEnvironmentAdapterApproval(adapterID: executionEnvironmentAdapterID)
         let approvalRequiredFinal = callRequiresApproval || turnDecision.isElevated
-            || (turnDecision.delegationPermissionPolicy != nil && turnDecision.delegationPermissionPolicy != .auto)
+            || turnDecision.delegationPermissionPolicy == .askUser
         let approvalGranted = turnDecision.approvalGranted
             || ToolCallApprovalPolicy.isBindingPreApproved(call: call, configuration: configuration)
         if approvalRequiredFinal, !approvalGranted {
@@ -576,7 +576,7 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
         let escalationRequired = toolPolicy.requiresEscalation(name: entry.name, groupIndex: groupIndex)
             || toolPolicy.requiresExecutionEnvironmentEscalation(kind: executionEnvironmentKind)
             || toolPolicy.requiresExecutionEnvironmentAdapterEscalation(adapterID: executionEnvironmentAdapterID)
-        let toolIsReadOnly = Self.toolIsReadOnlyForTurnLevelApproval(entry: entry)
+        let toolIsReadOnly = entry.isReadOnlyForTurnApproval
         let requiresApproval = toolPolicy.requiresApproval(
             toolName: entry.name,
             context: modePolicyContext,
@@ -591,18 +591,10 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
         let isDelegateTool = subAgentToolClassifier?.isDelegateTool(entry: entry) ?? (entry.source == .a2a)
         let delegatePermissionPolicy = isDelegateTool ? (subAgentToolClassifier?.permissionPolicy(for: entry) ?? .askUser) : nil
         let delegateTrustLevel = isDelegateTool ? (subAgentToolClassifier?.trustLevel(for: entry) ?? .unknownParty) : nil
-        let approvalRoute: ToolApprovalRoute? = {
-            guard let delegatePermissionPolicy else { return nil }
-            switch delegatePermissionPolicy {
-            case .auto:
-                return nil
-            case .askParent:
-                return .parent
-            case .askUser:
-                return .user
-            }
-        }()
-        let approvalRequiredByDelegationRoute = isDelegateTool && delegatePermissionPolicy != .auto
+        // Handing work to an agent here follows this conversation's own policy, like any other call. `askParent` is
+        // about what that agent asks for once it runs.
+        let approvalRequiredByDelegationRoute = delegatePermissionPolicy == .askUser
+        let approvalRoute: ToolApprovalRoute? = approvalRequiredByDelegationRoute ? .user : nil
         let approvalRequiredFinal = approvalRequiredByPolicy || approvalRequiredByDelegationRoute
         let approvalGranted = ToolNamePolicyNormalization.setContains(
             configuration.preApprovedToolNames,
@@ -787,7 +779,7 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
         executionEnvironmentAdapterID: String,
         groupIndex: ToolPolicyGroupIndex
     ) -> AvailabilityFacts {
-        let toolIsReadOnly = Self.toolIsReadOnlyForTurnLevelApproval(entry: entry)
+        let toolIsReadOnly = entry.isReadOnlyForTurnApproval
         let requiresApproval = toolPolicy.requiresApproval(
             toolName: entry.name,
             context: modePolicyContext,
@@ -931,13 +923,6 @@ struct DefaultToolSystemGateway: ToolSystemGatewaying {
 
     private static func hasUnknownStaticCapabilityMetadata(_ entry: ToolRegistryEntry) -> Bool {
         entry.effectClass == .unknown || entry.parallelHint == .unknown
-    }
-
-    private static func toolIsReadOnlyForTurnLevelApproval(entry: ToolRegistryEntry) -> Bool {
-        if ToolCallCapabilityClassifier.isPolymorphic(entry.name) {
-            return true
-        }
-        return entry.effectClass == .readOnly
     }
 }
 

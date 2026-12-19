@@ -63,6 +63,9 @@ public actor AgentRuntimeSessionService {
         deps.inputAdmission.installPublisher { [weak self] event in
             await self?.publishInputQueueEvent(event)
         }
+        deps.devices.observeRevocations { [weak self] revocation in
+            await self?.withdrawInputs(after: revocation)
+        }
     }
 
     nonisolated func installSubAgentSpawnService(_ spawnService: SubAgentSpawnService) {

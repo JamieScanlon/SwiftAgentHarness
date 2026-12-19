@@ -97,12 +97,12 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
     public var controlPlaneRevision: UInt64
     /// Harness catalog `source` when known (e.g. `cli`); nil → adapters may treat row as SwiftData projection only.
     public var harnessPersistenceSource: String?
-    /// Harness catalog `trust_class` when known.
-    public var harnessPersistenceTrustClass: String?
+    /// Where the conversation came from, as classified by the server when it was created.
+    public var originTrust: TrustLevel?
     /// Harness catalog `agent_id` override; nil → ``SessionPersistenceLayout/defaultAgentId`` in catalog adapters.
     public var harnessPersistenceAgentId: String?
-    /// Harness catalog `cwd` when known (shell / session working directory).
-    public var harnessPersistenceCwd: String?
+    /// Where this conversation's files live. `nil` until a workspace is named; never filled in from the process.
+    public var workspace: WorkspaceRef?
     /// Persisted transcript integrity from harness catalog (`transcript_integrity`); nil means ok.
     public var transcriptIntegrity: ConversationTranscriptIntegrity?
     /// Catalog lineage axis — immutable after creation.
@@ -256,9 +256,9 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
                 lastActiveAt: Date? = nil,
                 controlPlaneRevision: UInt64 = 0,
                 harnessPersistenceSource: String? = nil,
-                harnessPersistenceTrustClass: String? = nil,
+                originTrust: TrustLevel? = nil,
                 harnessPersistenceAgentId: String? = nil,
-                harnessPersistenceCwd: String? = nil,
+                workspace: WorkspaceRef? = nil,
                 transcriptIntegrity: ConversationTranscriptIntegrity? = nil,
                 lineageKind: ConversationLineageKind = .root,
                 origin: ConversationOrigin = .user,
@@ -298,9 +298,9 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         self.lastActiveAt = lastActiveAt
         self.controlPlaneRevision = controlPlaneRevision
         self.harnessPersistenceSource = harnessPersistenceSource
-        self.harnessPersistenceTrustClass = harnessPersistenceTrustClass
+        self.originTrust = originTrust
         self.harnessPersistenceAgentId = harnessPersistenceAgentId
-        self.harnessPersistenceCwd = harnessPersistenceCwd
+        self.workspace = workspace
         self.transcriptIntegrity = transcriptIntegrity
         self.lineageKind = lineageKind
         self.origin = origin
@@ -376,9 +376,9 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
             lastActiveAt: nil,
             controlPlaneRevision: 0,
             harnessPersistenceSource: nil,
-            harnessPersistenceTrustClass: nil,
+            originTrust: nil,
             harnessPersistenceAgentId: nil,
-            harnessPersistenceCwd: nil
+            workspace: nil
         )
         self.thinkingEnabled = thinkingEnabled
         if let reasoningEffort {
@@ -423,9 +423,14 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         lastActiveAt = try container.decodeIfPresent(Date.self, forKey: .lastActiveAt)
         controlPlaneRevision = try container.decodeIfPresent(UInt64.self, forKey: .controlPlaneRevision) ?? 0
         harnessPersistenceSource = try container.decodeIfPresent(String.self, forKey: .harnessPersistenceSource)
-        harnessPersistenceTrustClass = try container.decodeIfPresent(String.self, forKey: .harnessPersistenceTrustClass)
+        originTrust = TrustLevel.decoding(
+            stored: try container.decodeIfPresent(String.self, forKey: .originTrust)
+                ?? container.decodeIfPresent(String.self, forKey: .harnessPersistenceTrustClass)
+        )
         harnessPersistenceAgentId = try container.decodeIfPresent(String.self, forKey: .harnessPersistenceAgentId)
-        harnessPersistenceCwd = try container.decodeIfPresent(String.self, forKey: .harnessPersistenceCwd)
+        workspace = try container.decodeIfPresent(WorkspaceRef.self, forKey: .workspace)
+            ?? container.decodeIfPresent(String.self, forKey: .harnessPersistenceCwd)
+                .flatMap { WorkspaceRef.gateway(root: $0).normalized() }
         transcriptIntegrity = try container.decodeIfPresent(ConversationTranscriptIntegrity.self, forKey: .transcriptIntegrity)
         lineageKind = try container.decodeIfPresent(ConversationLineageKind.self, forKey: .lineageKind) ?? .root
         origin = try container.decodeIfPresent(ConversationOrigin.self, forKey: .origin) ?? .user
@@ -478,9 +483,9 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
         try container.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
         try container.encode(controlPlaneRevision, forKey: .controlPlaneRevision)
         try container.encodeIfPresent(harnessPersistenceSource, forKey: .harnessPersistenceSource)
-        try container.encodeIfPresent(harnessPersistenceTrustClass, forKey: .harnessPersistenceTrustClass)
+        try container.encodeIfPresent(originTrust, forKey: .originTrust)
         try container.encodeIfPresent(harnessPersistenceAgentId, forKey: .harnessPersistenceAgentId)
-        try container.encodeIfPresent(harnessPersistenceCwd, forKey: .harnessPersistenceCwd)
+        try container.encodeIfPresent(workspace, forKey: .workspace)
         try container.encodeIfPresent(transcriptIntegrity, forKey: .transcriptIntegrity)
         try container.encode(lineageKind, forKey: .lineageKind)
         try container.encode(origin, forKey: .origin)
@@ -491,6 +496,8 @@ public struct ModelConversation: Identifiable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, model, messages, turns, state, showError, errorMessage, createdAt, updatedAt, systemPrompt, topic, description, isModelAvailable, agenticPhase, llmRequestPhase, interactionMode, modeProfileID, metadata, splitFromConversationID, splitThreadAfterMessageID
         case lifecycle, resourceRunStatus, currentRunID, parentConversationID, ownerAccountID, extraInstructions, systemPromptFullOverride, routingPrefs, budgetSnapshot, branchChildren, attachmentsCatalog, tags, lastActiveAt, controlPlaneRevision
-        case harnessPersistenceSource, harnessPersistenceTrustClass, harnessPersistenceAgentId, harnessPersistenceCwd, transcriptIntegrity, lineageKind, origin, providerSessionID, lastCacheTouch
+        case harnessPersistenceSource, harnessPersistenceAgentId, originTrust, workspace, transcriptIntegrity, lineageKind, origin, providerSessionID, lastCacheTouch
+        // Names used by earlier versions, read but never written.
+        case harnessPersistenceTrustClass, harnessPersistenceCwd
     }
 }

@@ -86,6 +86,7 @@ struct WorkspaceFilesystemToolProviderTests {
             elevatedAllowlist: elevatedAllowlist,
             resolveSenderIdentity: { senderIdentity },
             bashRunnerFactory: bashRunnerFactory,
+            escapePath: nil,
             grepForceInProcess: true
         )
     }
@@ -674,6 +675,7 @@ struct WorkspaceFilesystemToolProviderTests {
             execRuntime: execRuntime,
             runtimeContext: runtimeContext,
             bashRunnerFactory: { _ in SuccessStubBashRunner(output: "inside\n") },
+            escapePath: nil,
             grepForceInProcess: true
         )
         let result = try await toolProvider.executeTool(
@@ -1028,12 +1030,6 @@ struct WorkspaceFilesystemToolProviderTests {
 
     @Test("process tools reject foreign session task IDs (SEC-009)")
     func processToolsRejectForeignSessionTaskIDs() async throws {
-        try await HarnessBashProcessRegistryTestIsolation.withExclusiveAccess {
-            try await runProcessToolsRejectForeignSessionTaskIDs()
-        }
-    }
-
-    private func runProcessToolsRejectForeignSessionTaskIDs() async throws {
         let fixture = try makeFixture()
         defer { cleanup(fixture.workspace) }
 
@@ -1041,13 +1037,13 @@ struct WorkspaceFilesystemToolProviderTests {
             workspace: fixture.workspace,
             memory: fixture.memory,
             isMainSession: true,
-            sessionKey: "session-a"
+            sessionKey: "session-a-\(UUID().uuidString)"
         )
         let providerB = provider(
             workspace: fixture.workspace,
             memory: fixture.memory,
             isMainSession: true,
-            sessionKey: "session-b"
+            sessionKey: "session-b-\(UUID().uuidString)"
         )
 
         let bashResult = try await providerA.executeTool(

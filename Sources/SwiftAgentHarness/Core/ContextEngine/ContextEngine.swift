@@ -562,7 +562,7 @@ public struct ContextEnginePrepareSubagentSpawnRequest: Sendable {
     let runID: UUID?
     let candidateToolNames: [String]
     let permissionPolicyByToolName: [String: SubAgentPermissionPolicy]
-    let trustLevelByToolName: [String: SubAgentTrustLevel]
+    let trustLevelByToolName: [String: TrustLevel]
     let preApprovedToolNames: Set<String>
     let compositionMode: SubagentPromptCompositionMode?
     let parentConversationID: UUID?
@@ -575,7 +575,7 @@ public struct ContextEnginePrepareSubagentSpawnRequest: Sendable {
         runID: UUID?,
         candidateToolNames: [String],
         permissionPolicyByToolName: [String: SubAgentPermissionPolicy],
-        trustLevelByToolName: [String: SubAgentTrustLevel],
+        trustLevelByToolName: [String: TrustLevel],
         preApprovedToolNames: Set<String>,
         compositionMode: SubagentPromptCompositionMode? = nil,
         parentConversationID: UUID? = nil,
@@ -647,7 +647,7 @@ public struct ContextEngineSubagentEndedRequest: Sendable {
     let runID: UUID?
     let toolName: String
     let permissionPolicy: SubAgentPermissionPolicy?
-    let trustLevel: SubAgentTrustLevel?
+    let trustLevel: TrustLevel?
 }
 
 /// Deterministic CE artifact produced after sub-agent tool completion.

@@ -188,7 +188,8 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
         durable: Bool = false,
         arguments: JSON? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
-        expiresAt: Date? = nil
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await toolApproval.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -201,7 +202,8 @@ extension ConversationToolModePolicyRuntimeService: ConversationToolModePolicyOw
             durable: durable,
             arguments: arguments,
             decidedBy: decidedBy,
-            expiresAt: expiresAt
+            expiresAt: expiresAt,
+            approvalID: approvalID
         )
     }
 

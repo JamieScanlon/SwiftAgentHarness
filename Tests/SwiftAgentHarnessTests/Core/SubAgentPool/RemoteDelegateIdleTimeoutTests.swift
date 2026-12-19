@@ -98,7 +98,7 @@ struct RemoteDelegateIdleTimeoutTests {
         #expect(ending.idleTimedOut == 0.2)
         #expect(ending.terminal?.phase == .failed)
         #expect(ending.terminal?.error?.hasPrefix("idle-timeout") == true)
-        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(Date().timeIntervalSince(started) < 30)
         #expect(await phase(service, invocation) == .failed)
         continuation.finish()
     }

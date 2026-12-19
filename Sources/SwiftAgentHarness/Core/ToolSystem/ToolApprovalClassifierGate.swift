@@ -36,6 +36,9 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
     public var deniedOperationLimit: Int
     /// Inline interpreter evaluation (`python -c`, `node -e`) is a human-only class while this is on.
     public var strictInlineEval: Bool
+    /// The most a call may be able to change for the reviewer to decide it. Elevated calls are the owner's alone, so it
+    /// is at most `execute`.
+    public private(set) var riskCeiling: RiskClass
 
     public init(
         policy: DecisionPolicy,
@@ -50,7 +53,8 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
         breakerThreshold: Int = 3,
         recentDenialLimit: Int = 5,
         deniedOperationLimit: Int = 64,
-        strictInlineEval: Bool = true
+        strictInlineEval: Bool = true,
+        riskCeiling: RiskClass = .execute
     ) {
         self.policy = policy
         self.denyPolicy = denyPolicy
@@ -65,6 +69,7 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
         self.recentDenialLimit = max(0, recentDenialLimit)
         self.deniedOperationLimit = max(1, deniedOperationLimit)
         self.strictInlineEval = strictInlineEval
+        self.riskCeiling = min(riskCeiling, .execute)
     }
 }
 
@@ -78,6 +83,8 @@ public struct ToolApprovalClassifierInput: Sendable {
     public var arguments: JSON
     public var route: ToolApprovalRoute
     public var isElevated: Bool
+    /// How much the call can change.
+    public var risk: RiskClass
     /// The conversation transcript; only trusted user-role messages are read from it.
     public var transcript: [Message]
     /// Mode and conversation overrides for the gatekeeper role.
@@ -97,6 +104,7 @@ public struct ToolApprovalClassifierInput: Sendable {
         arguments: JSON,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass = .execute,
         transcript: [Message],
         rolePatches: RoleBindingPatches = .none,
         isHumanOnly: Bool = false,
@@ -110,6 +118,7 @@ public struct ToolApprovalClassifierInput: Sendable {
         self.arguments = arguments
         self.route = route
         self.isElevated = isElevated
+        self.risk = risk
         self.transcript = transcript
         self.rolePatches = rolePatches
         self.isHumanOnly = isHumanOnly
@@ -129,6 +138,8 @@ public enum ToolApprovalClassifierAskReason: String, Sendable, Equatable {
     /// A human-only class: the owner's consent only.
     case humanOnly = "human-only"
     case excludedTool = "excluded-tool"
+    /// The call can change more than this reviewer may decide.
+    case aboveRiskCeiling = "above-risk-ceiling"
     /// The binding can't identify exactly one concrete action.
     case incompleteBinding = "incomplete-binding"
     case noTrustedUserRequest = "no-trusted-user-request"
@@ -149,8 +160,8 @@ public enum ToolApprovalClassifierAskReason: String, Sendable, Equatable {
     /// The call was never eligible for the reviewer, so no review happened.
     public var isEligibilitySkip: Bool {
         switch self {
-        case .parentRoute, .elevatedTool, .humanOnly, .excludedTool, .incompleteBinding, .noTrustedUserRequest,
-             .argumentsTooLarge:
+        case .parentRoute, .elevatedTool, .humanOnly, .excludedTool, .aboveRiskCeiling, .incompleteBinding,
+             .noTrustedUserRequest, .argumentsTooLarge:
             true
         default:
             false
@@ -416,6 +427,9 @@ public actor ToolApprovalClassifierGate {
         }
         if configuration.excludedToolNames.contains(canonicalTool) {
             return (record(input, request: nil, .ask(.excludedTool, receipt: nil)), nil)
+        }
+        if input.risk > configuration.riskCeiling {
+            return (record(input, request: nil, .ask(.aboveRiskCeiling, receipt: nil)), nil)
         }
         if !input.bindingComplete || !ApprovalBindingCompleteness.isComplete(toolName: canonicalTool, arguments: input.arguments) {
             return (record(input, request: nil, .ask(.incompleteBinding, receipt: nil)), nil)

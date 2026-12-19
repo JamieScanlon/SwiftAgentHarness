@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.41.0
+  version: 1.46.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -106,6 +106,19 @@ info:
     **v1.40.0:** Restart recovery and parked runs (harness `runs.md`). Request ids: **`requestId`** in the body of **`POST /conversations/{id}/messages`** (and the new run-control routes) is the body spelling of **`Idempotency-Key`**; both sent and different is **400** `RequestIdMismatch`. Ids are stored in the catalog with the effect, so a retry across a restart gets the original answer. **`/messages`** adds **503** `ShuttingDown` (with **`Retry-After`**) while the process drains, and **403** `RequesterNotAuthorized` for a `continue` whose chain opener lost authority. **`ConversationRunInfo`** adds **`continueCause`** (`request` | `restart`), **`crashRestarts`** and **`recovery`** (`ConversationRunRecovery`). New: **`POST /conversations/{id}/runs/{runId}/signals/{key}`** (deliver a signal to a parked call), **`POST /conversations/{id}/pause`** and **`POST /conversations/{id}/resume`**. Parked and paused runs can be cancelled. WebSocket: `run.recovered`, `run.parked` (with a **`park`** summary) and `run.woken` lifecycle events; **`ConversationStatePayload.recovery`** and **`parks`**; `resourceRunStatus` `recovering` and `parked`.
 
     **v1.41.0:** Questions from MCP servers (elicitation). **`GET /conversations/{id}/elicitations`** lists those waiting for a person; answer one by signalling its **`id`** with **`POST /conversations/{id}/runs/{runId}/signals/{key}`**. The call waits parked, so a question outlives a restart.
+
+    **v1.42.0:** Workspaces name a device as well as a path. Create and patch payloads take **`workspace`** (`{deviceId?, root}`); **`cwd`** still works and names a path on the Gateway. A conversation created without one has none, where it used to get the server's own directory. Changing it during a run answers **409** `workspace_change_run_in_progress`. New: **`GET /projects`** lists projects and where each is checked out, and **`PUT /projects/location`** moves one checkout to another project or a new one.
+
+    **v1.43.0:** Trust uses one vocabulary everywhere: `system`, `user-direct`, `user-deferred`, `known-party`, `unknown-party`. The server sets it from how a request was authenticated; **`inputTrust`** on a message can only lower it, and a sender id in the body no longer counts as the authenticated principal. **`PendingInput.trustClass`** is now the optional **`trust`**.
+
+    **v1.44.0:** Enrolled devices under **`/devices`**: pairing from a trusted device, sign-in with the device's own key, grants, and revocation. A device token (`sahd_…`) goes in the same `Authorization: Bearer` header; one that has lapsed or been revoked answers **401** on every route instead of counting as anonymous. Every request needs a credential, except those that present a pairing code or sign a device in. On a Gateway that listens only on its own machine, `ServerConfig.localCallerAccess` can accept a token from a file (`sahl_…`, same header) that only the OS user running the Gateway can read. **`POST /devices/enroll`** enrolls the first device, from the Gateway's machine, with the code the Gateway shows there. Tools that run on a device are listed with **`source: device`**.
+
+    **v1.45.0:** Approvals say where a call runs, and devices answer them within their grants. `POST /approvals/{id}`
+    takes tool approvals too, by the id on the card, and `tool-approvals` takes `approvalId`. Answers report
+    `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
+    not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` with a `nonce` when `verification` would do).
+
+    **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
 
 servers:
   - url: "{origin}/api"
@@ -894,7 +907,23 @@ paths:
               $ref: "#/components/schemas/ToolApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid conversation id or request body
           content:
@@ -2111,6 +2140,12 @@ paths:
       responses:
         "200":
           description: Approval resolution accepted
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid exec approval id or request body
           content:
@@ -2119,6 +2154,614 @@ paths:
                 $ref: "#/components/schemas/ErrorEnvelope"
         "404":
           description: Exec approval not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices:
+    get:
+      operationId: listDevices
+      tags: [Conversations]
+      summary: List your devices and their sign-ins
+      description: |
+        Revoked devices stay listed with `revokedAt`.
+      responses:
+        "200":
+          description: Devices, oldest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceListResponse"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}:
+    patch:
+      operationId: updateDevice
+      tags: [Conversations]
+      summary: Rename a device or change its grants
+      description: |
+        A device may lower any grants, its own included, but only hand out grants it holds, and never raise its own.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceUpdateRequest"
+      responses:
+        "200":
+          description: The changed device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: Bad name or body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: revokeDevice
+      tags: [Conversations]
+      summary: Revoke a device
+      description: |
+        Takes effect at once: its sessions end, its queued messages are withdrawn, and runs it started can't continue on its
+        authority. The key can't enroll again. An account token may do this too.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}/work:
+    get:
+      operationId: getDeviceWork
+      tags: [Conversations]
+      summary: What a device started that is not finished
+      description: |
+        For the screen that asks whether to revoke it.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Open runs and queued messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceOpenWork"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/{deviceId}/health:
+    get:
+      operationId: getDeviceHealth
+      tags: [Conversations]
+      summary: How reachable a device has been, and how its calls went
+      description: |
+        Counted since the Gateway started. A restart begins afresh.
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Availability, and calls by kind
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceHealth"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: No device or account behind the request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/sessions/{sessionId}:
+    delete:
+      operationId: revokeDeviceSession
+      tags: [Conversations]
+      summary: End one sign-in of a device
+      description: |
+        Any device may end its own.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Ended
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings:
+    post:
+      operationId: startDevicePairing
+      tags: [Conversations]
+      summary: Start pairing a new device
+      description: |
+        Only from a trusted device. Show the code there and type or scan it on the new one.
+      responses:
+        "201":
+          description: The code and when it expires
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairing"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/enroll:
+    post:
+      operationId: enrollFirstDevice
+      tags: [Conversations]
+      summary: Enroll the first device
+      description: |
+        Only from the Gateway's own machine, with the one-time code the Gateway shows there while it has no device. The
+        signature is the same as for claiming a pairing. Closed once a device is enrolled; other devices pair from a
+        trusted one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingClaimRequest"
+      responses:
+        "201":
+          description: Enrolled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: A missing or malformed field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: The signature does not match the key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: The caller is on another machine (`DeviceNotPermitted`), or a device was enrolled before (`DeviceEnrollmentClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The code is wrong, used or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many wrong codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /devices/pairings/claim:
+    post:
+      operationId: claimDevicePairing
+      tags: [Conversations]
+      summary: Present a pairing code from the new device
+      description: |
+        The signature covers `sah-device-pairing-v1`, the code in capitals without separators, and the public key, joined by
+        newlines. The device is enrolled once the device that started the pairing confirms it.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingClaimRequest"
+      responses:
+        "202":
+          description: Waiting to be confirmed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairingClaim"
+        "400":
+          description: A missing or malformed field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: The signature does not match the key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: The code is wrong, used or expired
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: The key was enrolled before
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "429":
+          description: Too many wrong codes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings/{pairingId}:
+    get:
+      operationId: getDevicePairing
+      tags: [Conversations]
+      summary: The device waiting behind a pairing
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The pairing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevicePairingStatus"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    delete:
+      operationId: cancelDevicePairing
+      tags: [Conversations]
+      summary: Drop a pairing
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Dropped
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/pairings/{pairingId}/confirm:
+    post:
+      operationId: confirmDevicePairing
+      tags: [Conversations]
+      summary: Enroll the device that claimed a pairing
+      description: |
+        `fingerprint` must be the one shown on the new device. Without `grants` the device gets those usual for its class,
+        within what the confirming device holds.
+      parameters:
+        - name: pairingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DevicePairingConfirmRequest"
+      responses:
+        "201":
+          description: The enrolled device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceRecord"
+        "400":
+          description: The fingerprint is another device's
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: A device token that has lapsed or been revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Not a trusted device, or the grants exceed its own
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Expired, or started by another device
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nothing has claimed it yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /devices/sign-in/challenge:
+    post:
+      operationId: getDeviceSignInChallenge
+      tags: [Conversations]
+      summary: Get something for the device to sign
+      description: |
+        Good once, for a minute.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceChallengeRequest"
+      responses:
+        "200":
+          description: The challenge
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceChallenge"
+
+  /devices/sign-in:
+    post:
+      operationId: signInDevice
+      tags: [Conversations]
+      summary: Trade a signed challenge for a token
+      description: |
+        The signature covers `sah-device-sign-in-v1`, the device id and the challenge, joined by newlines. Send `sessionId`
+        to renew the token of a session, or omit it to open one.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeviceSignInRequest"
+      responses:
+        "200":
+          description: A token good for some minutes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeviceSignIn"
+        "401":
+          description: The proof was refused, or the device is revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: No such session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /projects:
+    get:
+      operationId: listProjects
+      tags: [Conversations]
+      summary: List projects and where each is checked out
+      description: |
+        Checkouts and worktrees of one project share an id, and with it their memory. The id is the project's primary
+        remote, else its first commit, else one the Gateway made up. Most recently used first.
+      responses:
+        "200":
+          description: Known projects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+        "401":
+          description: Strict tenancy and no authenticated owner
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /projects/location:
+    put:
+      operationId: assignProjectLocation
+      tags: [Conversations]
+      summary: Put one checkout under another project, or a new one
+      description: |
+        Keeps two projects that share a remote apart, or joins two that don't. Conversations in that checkout move
+        with it. Memory stays with the project that had it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [root]
+              properties:
+                deviceId:
+                  type: string
+                  description: Defaults to the Gateway.
+                root:
+                  type: string
+                  description: Any path inside the checkout.
+                projectId:
+                  type: string
+                  description: Omit for a new project.
+      responses:
+        "200":
+          description: Where the checkout belongs now
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectAssignment"
+        "400":
+          description: No usable root
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Strict tenancy and no authenticated owner
           content:
             application/json:
               schema:
@@ -2182,6 +2825,8 @@ paths:
                 expiresAt:
                   type: string
                   format: date-time
+                verification:
+                  $ref: "#/components/schemas/DeviceVerification"
       responses:
         "200":
           description: The minted grant
@@ -2265,7 +2910,23 @@ paths:
               $ref: "#/components/schemas/UnifiedApprovalResolutionRequest"
       responses:
         "200":
-          description: Approval resolution accepted
+          description: The answer arrived, or someone had answered first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalAnswer"
+        "403":
+          description: The signed-in device may not decide this (`DeviceNotPermitted`), or only once the person has verified themselves there (`DeviceVerificationRequired`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Nobody waits for an answer any more; it timed out or its run ended (`ApprovalClosed`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           description: Invalid approval id or request body
           content:
@@ -2930,7 +3591,7 @@ components:
 
     ToolListingSource:
       type: string
-      enum: [local, mcp, a2a, unknown]
+      enum: [local, mcp, a2a, device, unknown]
 
     AvailableToolInfo:
       type: object
@@ -3589,6 +4250,11 @@ components:
           type: string
           format: date-time
           description: When a standing grant minted by this answer stops authorizing. Omit for a grant that lasts until revoked.
+        approvalId:
+          type: string
+          description: The id from the card. With it, `arguments` isn't needed, and `toolName` and `runID` have to agree.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ConversationCheckpointInvalidateRequest:
       type: object
@@ -3764,6 +4430,364 @@ components:
           description: Must match server `controlPlaneRevision` or receive 409 `revision_mismatch`.
         routingToolPolicy:
           $ref: "#/components/schemas/ConversationExplicitToolPolicy"
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
+
+    WorkspaceRequest:
+      type: object
+      required: [root]
+      properties:
+        deviceId:
+          type: string
+          description: The device the files are on. Defaults to `gateway`.
+        root:
+          type: string
+          description: An absolute path on that device.
+
+    WorkspaceRef:
+      type: object
+      required: [deviceId, root]
+      properties:
+        deviceId:
+          type: string
+        root:
+          type: string
+        projectId:
+          type: string
+          description: Shared by every checkout of the project. Set by the server.
+
+    DeviceClass:
+      type: string
+      enum: [desktop, laptop, phone, tablet, watch, server]
+    RiskClass:
+      type: string
+      enum: [read, write, execute, elevated]
+      description: How much a tool call can change, from least to most.
+    DevicePublicKey:
+      type: string
+      description: "`ed25519:` or `p256:` followed by the key in base64url; P-256 keys in X9.63 form."
+      pattern: "^(ed25519|p256):[A-Za-z0-9_-]+$"
+    DeviceGrants:
+      type: object
+      required: [hostCapabilities]
+      description: |
+        Who confirms a pairing may choose these, up to their own. Otherwise the class decides: a desktop or laptop hosts
+        and approves up to `elevated`, with verification above `execute`; a phone or tablet hosts and approves up to
+        `execute`, with verification above `write`; a watch only shows; a server only hosts.
+      properties:
+        hostCapabilities:
+          type: boolean
+          description: May offer tools, models and displays.
+        approvalCeiling:
+          description: The highest class the device may approve. Absent, it answers no approvals at all.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
+        stepUpAbove:
+          description: Approving anything above this takes a `verification`.
+          allOf:
+            - $ref: "#/components/schemas/RiskClass"
+        surfaceOnly:
+          type: boolean
+          description: Shows and notifies; never approves or hosts.
+    DeviceRecord:
+      type: object
+      required: [deviceId, name, class, principal, publicKey, enrolledAt, grants]
+      properties:
+        deviceId:
+          type: string
+        name:
+          type: string
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        principal:
+          type: string
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        enrolledAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceSession:
+      type: object
+      required: [sessionId, principal, deviceId, createdAt]
+      properties:
+        sessionId:
+          type: string
+        principal:
+          type: string
+        deviceId:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        lastSeenAt:
+          type: string
+          format: date-time
+        revokedAt:
+          type: string
+          format: date-time
+    DeviceListResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            type: object
+            required: [device, sessions, presence]
+            properties:
+              presence:
+                type: string
+                enum: [online, backgrounded, offline]
+              device:
+                $ref: "#/components/schemas/DeviceRecord"
+              sessions:
+                type: array
+                items:
+                  $ref: "#/components/schemas/DeviceSession"
+    DeviceUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceOpenWork:
+      type: object
+      required: [runs, queuedInputs]
+      properties:
+        runs:
+          type: array
+          items:
+            type: object
+            required: [conversationId, runId, parked]
+            properties:
+              conversationId:
+                type: string
+                format: uuid
+              topic:
+                type: string
+              runId:
+                type: string
+                format: uuid
+              parked:
+                type: boolean
+        queuedInputs:
+          type: array
+          items:
+            type: object
+            required: [conversationId, inputId]
+            properties:
+              conversationId:
+                type: string
+                format: uuid
+              topic:
+                type: string
+              inputId:
+                type: string
+                format: uuid
+    DeviceHealth:
+      type: object
+      required: [deviceId, isReachable, drops, calls]
+      properties:
+        deviceId:
+          type: string
+        since:
+          type: string
+          format: date-time
+          description: When the Gateway first heard from the device or tried to call it. Absent when it did neither.
+        isReachable:
+          type: boolean
+          description: Whether the device takes calls now.
+        availability:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: The share of the time since `since` in which the device took calls.
+        drops:
+          type: integer
+          description: How often it went away while it took calls.
+        calls:
+          type: array
+          description: One entry for each kind of call that was made.
+          items:
+            type: object
+            required: [kind, answered, failed, unavailable, interrupted]
+            properties:
+              kind:
+                type: string
+                enum: [tool, workspace, command, agent, model]
+              answered:
+                type: integer
+              failed:
+                type: integer
+                description: The device answered that the call failed.
+              unavailable:
+                type: integer
+                description: The call never reached the device.
+              interrupted:
+                type: integer
+                description: The device took the call and never said what came of it.
+              latencyMsP50:
+                type: number
+                description: From sending a call to its answer, over the latest 100 answers.
+              latencyMsP95:
+                type: number
+    DevicePairing:
+      type: object
+      required: [pairingId, code, expiresAt]
+      properties:
+        pairingId:
+          type: string
+        code:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    DevicePairingClaimRequest:
+      type: object
+      required: [code, name, class, publicKey, signature]
+      properties:
+        code:
+          type: string
+        name:
+          type: string
+          maxLength: 64
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        publicKey:
+          $ref: "#/components/schemas/DevicePublicKey"
+        signature:
+          type: string
+          description: base64url
+    DevicePairingClaim:
+      type: object
+      required: [deviceId, name, class, fingerprint]
+      properties:
+        deviceId:
+          type: string
+        name:
+          type: string
+        class:
+          $ref: "#/components/schemas/DeviceClass"
+        fingerprint:
+          type: string
+          description: Compare it with the one on the other screen before confirming.
+    DevicePairingStatus:
+      type: object
+      required: [pairingId]
+      properties:
+        pairingId:
+          type: string
+        device:
+          $ref: "#/components/schemas/DevicePairingClaim"
+    DevicePairingConfirmRequest:
+      type: object
+      required: [fingerprint]
+      properties:
+        fingerprint:
+          type: string
+        grants:
+          $ref: "#/components/schemas/DeviceGrants"
+    DeviceChallengeRequest:
+      type: object
+      required: [deviceId]
+      properties:
+        deviceId:
+          type: string
+    DeviceChallenge:
+      type: object
+      required: [challenge, expiresAt]
+      properties:
+        challenge:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    DeviceSignInRequest:
+      type: object
+      required: [deviceId, challenge, signature]
+      properties:
+        deviceId:
+          type: string
+        challenge:
+          type: string
+        signature:
+          type: string
+          description: base64url
+        sessionId:
+          type: string
+    DeviceSignIn:
+      type: object
+      required: [sessionId, token, expiresAt, device]
+      properties:
+        sessionId:
+          type: string
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+        device:
+          $ref: "#/components/schemas/DeviceRecord"
+
+    ProjectListResponse:
+      type: object
+      required: [projects]
+      properties:
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, locations]
+            properties:
+              id:
+                type: string
+              locations:
+                type: array
+                items:
+                  type: object
+                  required: [deviceId, root, source, lastSeenAt]
+                  properties:
+                    deviceId:
+                      type: string
+                    root:
+                      type: string
+                    source:
+                      type: string
+                      enum: [remote, root-commit, minted, device, user]
+                      description: How the id was decided.
+                    lastSeenAt:
+                      type: string
+                      format: date-time
+
+    ProjectAssignment:
+      type: object
+      required: [projectId, deviceId, root, updatedConversationIds]
+      properties:
+        projectId:
+          type: string
+        deviceId:
+          type: string
+        root:
+          type: string
+        updatedConversationIds:
+          type: array
+          items:
+            type: string
+            format: uuid
 
     ConversationExplicitToolPolicy:
       type: object
@@ -4294,7 +5318,7 @@ components:
 
     PendingInput:
       type: object
-      required: [inputId, conversationId, delivery, trustClass, principal, acceptedAt, state]
+      required: [inputId, conversationId, delivery, principal, acceptedAt, state]
       properties:
         inputId:
           type: string
@@ -4311,8 +5335,10 @@ components:
           description: Set for a steer.
         content:
           $ref: "#/components/schemas/PendingInputContent"
-        trustClass:
+        trust:
           type: string
+          enum: [system, user-direct, user-deferred, known-party, unknown-party]
+          description: How the input was authenticated. Absent for a direct API caller, which ranks as a user.
         principal:
           type: string
         runOptions:
@@ -4675,9 +5701,9 @@ components:
         inputTrust:
           type: string
           description: |
-            Optional user-input trust string. Known values include `direct_user_entry`, `automation`,
-            and `scripted`. Unknown non-empty values are accepted for forward compatibility and mapped
-            to the server trust-policy safe default class.
+            The server decides trust from how the request was authenticated. A caller may only lower it, to say it
+            is relaying someone else's words: `user-deferred`, `known-party` or `unknown-party`. An unrecognized
+            value counts as `unknown-party`; a claim of more trust is ignored.
         kind:
           type: string
           enum: [message, continue]
@@ -4805,6 +5831,8 @@ components:
           format: date-time
         denialCount:
           type: integer
+        placement:
+          $ref: "#/components/schemas/ToolCallPlacement"
 
     StandingGrant:
       type: object
@@ -4877,6 +5905,13 @@ components:
           format: date-time
         revokedBy:
           $ref: "#/components/schemas/ApprovalDeciderIdentity"
+        deviceID:
+          type: string
+          description: The device the operation was approved for. Absent for the Gateway. The grant covers no other machine.
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+          description: How much the operation could change when it was approved. The grant decides nothing above it. Absent from older grants, which go up to `execute`.
 
     ToolApprovalOverruleRequest:
       type: object
@@ -4893,6 +5928,8 @@ components:
         decidedBy:
           type: string
           description: A name for the overruling person, recorded as an unverified label.
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ExecApprovalGrantsResponse:
       type: object
@@ -5199,11 +6236,69 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     ApprovalDecision:
       type: string
       description: The unified approval decision vocabulary. `timeout` and `cancelled` are produced by the core lifecycle, not by a client.
       enum: [allowOnce, allowAlways, deny, timeout, cancelled]
+
+    ApprovalAnswer:
+      type: object
+      required: [result, status]
+      properties:
+        result:
+          type: string
+          enum: [delivered, duplicate]
+          description: "`duplicate`: someone answered first. Their answer stands."
+        status:
+          $ref: "#/components/schemas/ToolApprovalResolutionStatus"
+          description: The decision that stands, which on a duplicate may not be the one sent.
+
+    ToolCallPlacement:
+      type: object
+      required: [risk]
+      properties:
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+        deviceId:
+          type: string
+          description: The device the call runs on. Absent for the Gateway.
+        deviceName:
+          type: string
+        agent:
+          type: object
+          required: [name, transport]
+          description: The agent that gets the work, when the call delegates.
+          properties:
+            name:
+              type: string
+            transport:
+              type: string
+              enum: [a2a, acp-stdio, custom-endpoint, device, in-process, unknown]
+            endpoint:
+              type: string
+              description: Where the work is sent, without credentials or a query. Only for an agent reached over the network.
+
+    DeviceVerification:
+      type: object
+      required: [signature, nonce, signedAt]
+      description: |
+        Proof that the person verified themselves on the signed-in device for this one answer. The device signs, with
+        its key, the lines `sah-device-approval-v1`, the approval's id, `approve` or `deny`, `nonce` and `signedAt`,
+        joined by newlines. It works once, within five minutes of `signedAt`.
+      properties:
+        signature:
+          type: string
+          description: Base64url.
+        nonce:
+          type: string
+          description: From the approval on the device's `approvals` frame, or from the body of a `DeviceVerificationRequired` refusal.
+        signedAt:
+          type: integer
+          description: Seconds since 1970.
 
     UnifiedApprovalResolutionRequest:
       type: object
@@ -5225,6 +6320,8 @@ components:
         answeredOffTarget:
           type: boolean
           description: "The resolving client's own word that it is away from what the approval is about, such as a phone answering for a Mac. Defaults to false. It only ever makes the harness stricter: a computer-use grant answered off the target marks a remote unlock."
+        verification:
+          $ref: "#/components/schemas/DeviceVerification"
 
     SimpleTypeResponse:
       type: object
@@ -5266,6 +6363,12 @@ components:
           type: string
         modeProfileID:
           type: string
+        workspace:
+          $ref: "#/components/schemas/WorkspaceRequest"
+        cwd:
+          type: string
+          deprecated: true
+          description: A workspace path on the Gateway. Ignored when `workspace` is set.
 
     UpdateToolOverridesRequest:
       type: object

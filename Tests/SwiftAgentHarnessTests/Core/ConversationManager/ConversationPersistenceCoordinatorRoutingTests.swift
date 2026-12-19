@@ -233,6 +233,60 @@ struct ConversationPersistenceCoordinatorRoutingTests {
         #expect(payload.toProfileID == "custom-chat-profile")
     }
 
+    @Test func aForkTakesTheWorkspaceItsAnchorHadAndOnlyThatHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("workspace-fork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = try LocalHarnessSessionPersistence(root: root)
+        let chat = HarnessRuntimeSession(
+            container: try ConversationBulkMirrorTestSupport.makeContainer(),
+            harnessSessionPersistenceOverride: local
+        )
+        func workspaceChanges(_ id: UUID) throws -> [WorkspaceChangedEventPayload] {
+            try local.readTranscriptEntries(conversationID: id, request: .full)
+                .filter { $0.type == .conversationJournal }
+                .compactMap { try? SessionTranscriptJournalEnvelopeCodec.decode($0.payloadJSON) }
+                .filter { $0.kind == ConversationEventKind.workspaceChanged.rawValue && $0.journalStreamRaw == "raw" }
+                .compactMap { ConversationEventCodec.decode(WorkspaceChangedEventPayload.self, from: $0.innerPayloadJSON) }
+        }
+        func move(_ id: UUID, to path: String) async throws {
+            let revision = try #require(await chat.modelConversation(id: id)).controlPlaneRevision
+            try await chat.conversationDomainServices.controlPlane.patchConversation(
+                conversationID: id,
+                patch: ConversationPatch(expectedRevision: revision, workspace: WorkspaceRequest(root: path))
+            )
+        }
+
+        let sourceID = try await chat.createConversation(
+            with: ConversationBulkMirrorTestSupport.makeModel(modelName: "workspace-fork"),
+            userSystemPrompt: "sys",
+            workspace: .gateway(root: "/first")
+        )
+        let early = Message(id: UUID(), role: .user, content: "early")
+        await chat.appendMessagesToConversation([early], conversationID: sourceID)
+        try await move(sourceID, to: "/first")
+        #expect(try workspaceChanges(sourceID).isEmpty)
+        try await move(sourceID, to: "/second")
+        let late = Message(id: UUID(), role: .user, content: "late")
+        await chat.appendMessagesToConversation([late], conversationID: sourceID)
+        try await move(sourceID, to: "/third")
+
+        let history = try workspaceChanges(sourceID)
+        #expect(history.map(\.from?.root) == ["/first", "/second"])
+        #expect(history.map(\.to.root) == ["/second", "/third"])
+        #expect(history.allSatisfy { $0.initiatedBy == "patch" && $0.to.projectId != nil })
+
+        let beforeID = try await chat.testing_persistSplitConversationAtUserMessage(
+            sourceConversationID: sourceID, messageID: early.id
+        )
+        let afterID = try await chat.testing_persistSplitConversationAtUserMessage(
+            sourceConversationID: sourceID, messageID: late.id
+        )
+        #expect(await chat.modelConversation(id: beforeID)?.workspace?.root == "/first")
+        #expect(await chat.modelConversation(id: afterID)?.workspace?.root == "/second")
+        #expect(try workspaceChanges(beforeID).isEmpty)
+        #expect(try workspaceChanges(afterID).map(\.to.root) == ["/second"])
+    }
+
     @Test func splitConversationBeforeLaterModeChangeInheritsAnchorTimeMode() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(
             "sha-coord-split-anchor-before-mode-change-\(UUID().uuidString)",

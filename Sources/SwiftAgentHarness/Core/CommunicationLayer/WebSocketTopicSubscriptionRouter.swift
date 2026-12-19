@@ -13,6 +13,7 @@ enum WebSocketTopicSubscriptionRouter {
         subAgentLifecycleHub: SubAgentLifecycleTopicHub?,
         capabilityRegistryHub: CapabilityRegistryTopicHub?,
         conversationsRegistryHub: ConversationsRegistryTopicHub?,
+        deviceConnections: DeviceConnections? = nil,
         coordinator: ModelInvocationCoordinator?,
         conversationSession: APILayerConversationManaging?,
         chatRuntime: APILayerChatRuntimeManaging?,
@@ -64,6 +65,22 @@ enum WebSocketTopicSubscriptionRouter {
         case .subscribe:
             guard let topic = message.topic else {
                 return "Subscribe requires a topic"
+            }
+            if let deviceTopic = DeviceTopic(rawValue: topic) {
+                guard let deviceConnections, let limiter = registration.outboundFlowLimiter else {
+                    return "Devices are not available on this server"
+                }
+                guard let principal = APISessionContext.device?.principal
+                    ?? APISessionContext.authenticatedOwnerAccountID.map({ "account:\($0.uuidString.lowercased())" })
+                else { return WebSocketTopicSubscribeAuthorization.deniedMessage }
+                do {
+                    try await deviceConnections.subscribe(registration.deviceSubscriberID, to: deviceTopic, principal: principal) { line in
+                        try await limiter.sendHarnessLine(line)
+                    }
+                } catch {
+                    return "Subscribe failed: \(error)"
+                }
+                return nil
             }
             let trimmedResume = (message.resumeToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let hasResume = !trimmedResume.isEmpty
@@ -551,6 +568,10 @@ enum WebSocketTopicSubscriptionRouter {
 
         case .unsubscribe:
             guard let topic = message.topic else { return nil }
+            if let deviceTopic = DeviceTopic(rawValue: topic) {
+                await deviceConnections?.unsubscribe(registration.deviceSubscriberID, from: deviceTopic)
+                return nil
+            }
             if ConversationTopicFormat.parseConversationEventsTopic(topic) != nil {
                 if let conversationHub, let convToken = registration.conversationEventsTopicHubToken {
                     await conversationHub.unsubscribe(token: convToken, topic: topic)

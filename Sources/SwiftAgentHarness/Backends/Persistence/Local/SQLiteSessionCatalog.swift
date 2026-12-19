@@ -20,7 +20,7 @@ enum SQLiteSessionCatalogError: Error, Sendable {
 /// Single-file SQLite catalog (`catalog.sqlite`). Not `Sendable`; owned by ``LocalHarnessSessionPersistence`` on one isolation domain.
 final class SQLiteSessionCatalog {
     /// Highest schema version this build can open (migrations target this); opening a newer DB yields ``SQLiteSessionCatalogError/schemaNewerThanBinary``.
-    static let kSupportedCatalogSchemaVersion = 18
+    static let kSupportedCatalogSchemaVersion = 20
 
     private var db: OpaquePointer?
     private let agentId: String
@@ -244,6 +244,8 @@ final class SQLiteSessionCatalog {
         try migrateSchemaV16DropAgentPhaseColumn()
         try migrateSchemaV17ConversationKindColumns()
         try migrateSchemaV18RenameControlPlaneRevisionColumn()
+        try migrateSchemaV19WorkspaceTrustAndProjects()
+        try migrateSchemaV20Devices()
         let v = try currentSchemaVersion()
         if v > Self.kSupportedCatalogSchemaVersion {
             throw SQLiteSessionCatalogError.schemaNewerThanBinary(found: v, supported: Self.kSupportedCatalogSchemaVersion)
@@ -569,6 +571,68 @@ final class SQLiteSessionCatalog {
         try exec("UPDATE schema_version SET version = 18 WHERE id = 1;")
     }
 
+    /// Replaces `cwd` with a device and root, and `trust_class` with the one trust vocabulary, and adds the project table.
+    private func migrateSchemaV19WorkspaceTrustAndProjects() throws {
+        guard try currentSchemaVersion() < 19 else { return }
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            for column in ["origin_trust", "workspace_device_id", "workspace_root", "project_id"]
+            where try !conversationsHasColumn(name: column) {
+                try exec("ALTER TABLE conversations ADD COLUMN \(column) TEXT;")
+            }
+            if try conversationsHasColumn(name: "cwd") {
+                try exec("""
+                UPDATE conversations SET workspace_device_id = '\(WorkspaceRef.gatewayDeviceID)', workspace_root = TRIM(cwd)
+                WHERE TRIM(COALESCE(cwd, '')) <> '';
+                """)
+                try exec("ALTER TABLE conversations DROP COLUMN cwd;")
+            }
+            if try conversationsHasColumn(name: "trust_class") {
+                let names = TrustLevel.allCases.map { ($0.rawValue, $0) } + TrustLevel.retiredNames.map { ($0.key, $0.value) }
+                let cases = names.map { "WHEN '\($0.0)' THEN '\($0.1.rawValue)'" }.sorted().joined(separator: " ")
+                try exec("""
+                UPDATE conversations SET origin_trust = CASE LOWER(TRIM(trust_class))
+                  WHEN '' THEN NULL \(cases) ELSE '\(TrustLevel.unknownParty.rawValue)' END
+                WHERE trust_class IS NOT NULL;
+                """)
+                try exec("ALTER TABLE conversations DROP COLUMN trust_class;")
+            }
+            try exec("""
+            CREATE TABLE IF NOT EXISTS project_locations (
+              device_id TEXT NOT NULL,
+              root TEXT NOT NULL,
+              project_id TEXT NOT NULL,
+              source TEXT NOT NULL,
+              first_seen_at REAL NOT NULL,
+              last_seen_at REAL NOT NULL,
+              PRIMARY KEY (device_id, root)
+            );
+            """)
+            try exec("CREATE INDEX IF NOT EXISTS idx_project_locations_project ON project_locations(project_id);")
+            try exec("CREATE INDEX IF NOT EXISTS idx_conversations_project ON conversations(project_id);")
+            try exec("UPDATE schema_version SET version = 19 WHERE id = 1;")
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func migrateSchemaV20Devices() throws {
+        guard try currentSchemaVersion() < 20 else { return }
+        try exec("BEGIN IMMEDIATE;")
+        do {
+            for table in DeviceTable.allCases {
+                try exec("CREATE TABLE IF NOT EXISTS \(table.rawValue) (id TEXT PRIMARY KEY, record_json TEXT NOT NULL);")
+            }
+            try exec("UPDATE schema_version SET version = 20 WHERE id = 1;")
+            try exec("COMMIT;")
+        } catch {
+            try? exec("ROLLBACK;")
+            throw error
+        }
+    }
+
     private func backfillConversationKindColumns() throws {
         guard let db else { return }
         let sql = """
@@ -784,12 +848,12 @@ final class SQLiteSessionCatalog {
         let sql = """
         INSERT INTO conversations (
           id, topic, description, message_count, updated_at, created_at, model_name, interaction_mode, mode_profile_id,
-          source, trust_class, parent_conversation_id, fork_anchor_entry_id, head_entry_id, resource_json, current_run_id,
-          last_active_at, resource_run_status, metadata_json, system_prompt, user_id, lifecycle_state, title, cwd,
+          source, origin_trust, parent_conversation_id, fork_anchor_entry_id, head_entry_id, resource_json, current_run_id,
+          last_active_at, resource_run_status, metadata_json, system_prompt, user_id, lifecycle_state, title, workspace_root,
           ended_at, end_reason, tool_call_count, total_prompt_tokens, total_completion_tokens, total_cost_minor_units,
           model_config_json, reasoning_tokens, cache_tokens, control_plane_revision, first_user_prompt, agent_id, transcript_integrity,
-          conversation_lineage_kind, conversation_origin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          conversation_lineage_kind, conversation_origin, workspace_device_id, project_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
         var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt) }
@@ -809,7 +873,7 @@ final class SQLiteSessionCatalog {
         i += 1
         bindOptionalText(stmt, i, record.source)
         i += 1
-        bindOptionalText(stmt, i, record.trustClass)
+        bindOptionalText(stmt, i, record.originTrust?.rawValue)
         i += 1
         bindOptionalText(stmt, i, record.parentConversationID?.uuidString)
         i += 1
@@ -839,7 +903,7 @@ final class SQLiteSessionCatalog {
         i += 1
         bindOptionalText(stmt, i, record.title)
         i += 1
-        bindOptionalText(stmt, i, record.cwd)
+        bindOptionalText(stmt, i, record.workspace?.root)
         i += 1
         if let ended = record.endedAt {
             sqlite3_bind_double(stmt, i, ended.timeIntervalSince1970)
@@ -874,6 +938,10 @@ final class SQLiteSessionCatalog {
         sqlite3_bind_text(stmt, i, record.lineageKind.rawValue, -1, SQLite3Transient.destructor)
         i += 1
         sqlite3_bind_text(stmt, i, record.origin.rawValue, -1, SQLite3Transient.destructor)
+        i += 1
+        bindOptionalText(stmt, i, record.workspace?.deviceId)
+        i += 1
+        bindOptionalText(stmt, i, record.workspace?.projectId)
         try stepUntilDoneHandlingUnique(stmt, operation: "insert_conversation")
     }
 
@@ -1144,11 +1212,11 @@ final class SQLiteSessionCatalog {
 
     private static let catalogSelectColumns = """
     id, topic, description, message_count, updated_at, created_at, model_name, interaction_mode, mode_profile_id,
-    source, trust_class, parent_conversation_id, fork_anchor_entry_id, head_entry_id, resource_json, current_run_id,
-    last_active_at, resource_run_status, metadata_json, system_prompt, user_id, lifecycle_state, title, cwd,
+    source, origin_trust, parent_conversation_id, fork_anchor_entry_id, head_entry_id, resource_json, current_run_id,
+    last_active_at, resource_run_status, metadata_json, system_prompt, user_id, lifecycle_state, title, workspace_root,
     ended_at, end_reason, tool_call_count, total_prompt_tokens, total_completion_tokens, total_cost_minor_units,
     model_config_json, reasoning_tokens, cache_tokens, control_plane_revision, first_user_prompt, agent_id, transcript_integrity,
-    conversation_lineage_kind, conversation_origin
+    conversation_lineage_kind, conversation_origin, workspace_device_id, project_id
     """
 
     private func catalogRecordFromStatement(_ stmt: OpaquePointer?) -> SessionCatalogRecord? {
@@ -1163,7 +1231,7 @@ final class SQLiteSessionCatalog {
         let mode = String(cString: sqlite3_column_text(stmt, 7))
         let modeProfileID = sqlite3_column_type(stmt, 8) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 8))
         let source = sqlite3_column_type(stmt, 9) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 9))
-        let trustClass = sqlite3_column_type(stmt, 10) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 10))
+        let originTrust = sqlite3_column_type(stmt, 10) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 10))
         let parentStr = sqlite3_column_type(stmt, 11) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 11))
         let forkStr = sqlite3_column_type(stmt, 12) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 12))
         let headStr = sqlite3_column_type(stmt, 13) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 13))
@@ -1176,7 +1244,7 @@ final class SQLiteSessionCatalog {
         let userId = sqlite3_column_type(stmt, 20) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 20))
         let lifecycle = sqlite3_column_type(stmt, 21) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 21))
         let title = sqlite3_column_type(stmt, 22) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 22))
-        let cwd = sqlite3_column_type(stmt, 23) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 23))
+        let workspaceRoot = sqlite3_column_type(stmt, 23) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 23))
         let endedAt = sqlite3_column_type(stmt, 24) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 24))
         let endReason = sqlite3_column_type(stmt, 25) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 25))
         let toolCallCount = sqlite3_column_type(stmt, 26) == SQLITE_NULL ? nil : Int(sqlite3_column_int(stmt, 26))
@@ -1207,6 +1275,8 @@ final class SQLiteSessionCatalog {
         } else {
             originRaw = ConversationOrigin.user.rawValue
         }
+        let workspaceDevice = sqlite3_column_type(stmt, 39) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 39))
+        let projectID = sqlite3_column_type(stmt, 40) == SQLITE_NULL ? nil : String(cString: sqlite3_column_text(stmt, 40))
         guard let uuid = UUID(uuidString: id) else { return nil }
         return SessionCatalogRecord(
             id: uuid,
@@ -1219,7 +1289,7 @@ final class SQLiteSessionCatalog {
             interactionModeRaw: mode,
             modeProfileID: modeProfileID,
             source: source,
-            trustClass: trustClass,
+            originTrust: TrustLevel.decoding(stored: originTrust),
             parentConversationID: parentStr.flatMap(UUID.init(uuidString:)),
             forkAnchorEntryID: forkStr.flatMap(SessionEntryID.init),
             headEntryId: headStr.flatMap(SessionEntryID.init),
@@ -1232,7 +1302,9 @@ final class SQLiteSessionCatalog {
             userID: userId,
             lifecycleStateRaw: lifecycle,
             title: title,
-            cwd: cwd,
+            workspace: workspaceRoot.flatMap { root in
+                workspaceDevice.map { WorkspaceRef(deviceId: $0, root: root, projectId: projectID) }
+            },
             endedAt: endedAt,
             endReason: endReason,
             toolCallCount: toolCallCount,
@@ -1401,7 +1473,8 @@ final class SQLiteSessionCatalog {
 
         var sql = "SELECT \(Self.catalogSelectColumns) FROM conversations WHERE agent_id = ?"
         if filter.source != nil { sql += " AND source = ?" }
-        if filter.cwd != nil { sql += " AND cwd = ?" }
+        if filter.workspace != nil { sql += " AND workspace_device_id = ? AND workspace_root = ?" }
+        if filter.projectID != nil { sql += " AND project_id = ?" }
         if filter.lifecycleState != nil { sql += " AND lifecycle_state = ?" }
         if filter.since != nil { sql += " AND updated_at >= ?" }
         if filter.parentConversationID != nil { sql += " AND parent_conversation_id = ?" }
@@ -1423,8 +1496,8 @@ final class SQLiteSessionCatalog {
             sqlite3_bind_text(stmt, bindSlot, s, -1, SQLite3Transient.destructor)
             bindSlot += 1
         }
-        if let c = filter.cwd {
-            sqlite3_bind_text(stmt, bindSlot, c, -1, SQLite3Transient.destructor)
+        for value in [filter.workspace?.deviceId, filter.workspace?.root, filter.projectID].compactMap({ $0 }) {
+            sqlite3_bind_text(stmt, bindSlot, value, -1, SQLite3Transient.destructor)
             bindSlot += 1
         }
         if let l = filter.lifecycleState {
@@ -1633,12 +1706,12 @@ final class SQLiteSessionCatalog {
             UPDATE conversations SET
               topic = ?, description = ?, message_count = ?, updated_at = ?, created_at = ?,
               model_name = ?, interaction_mode = ?, mode_profile_id = ?,
-              source = ?, trust_class = ?, parent_conversation_id = ?, fork_anchor_entry_id = ?, head_entry_id = ?,
+              source = ?, origin_trust = ?, parent_conversation_id = ?, fork_anchor_entry_id = ?, head_entry_id = ?,
               resource_json = ?, current_run_id = ?, last_active_at = ?, resource_run_status = ?, metadata_json = ?,
-              system_prompt = ?, user_id = ?, lifecycle_state = ?, title = ?, cwd = ?, ended_at = ?, end_reason = ?,
+              system_prompt = ?, user_id = ?, lifecycle_state = ?, title = ?, workspace_root = ?, ended_at = ?, end_reason = ?,
               tool_call_count = ?, total_prompt_tokens = ?, total_completion_tokens = ?, total_cost_minor_units = ?,
               model_config_json = ?, reasoning_tokens = ?, cache_tokens = ?, control_plane_revision = ?, first_user_prompt = ?, agent_id = ?,
-              conversation_lineage_kind = ?, conversation_origin = ?
+              conversation_lineage_kind = ?, conversation_origin = ?, workspace_device_id = ?, project_id = ?
             WHERE id = ? AND agent_id = ? AND control_plane_revision = ?;
             """
         } else {
@@ -1646,12 +1719,12 @@ final class SQLiteSessionCatalog {
             UPDATE conversations SET
               topic = ?, description = ?, message_count = ?, updated_at = ?, created_at = ?,
               model_name = ?, interaction_mode = ?, mode_profile_id = ?,
-              source = ?, trust_class = ?, parent_conversation_id = ?, fork_anchor_entry_id = ?, head_entry_id = ?,
+              source = ?, origin_trust = ?, parent_conversation_id = ?, fork_anchor_entry_id = ?, head_entry_id = ?,
               resource_json = ?, current_run_id = ?, last_active_at = ?, resource_run_status = ?, metadata_json = ?,
-              system_prompt = ?, user_id = ?, lifecycle_state = ?, title = ?, cwd = ?, ended_at = ?, end_reason = ?,
+              system_prompt = ?, user_id = ?, lifecycle_state = ?, title = ?, workspace_root = ?, ended_at = ?, end_reason = ?,
               tool_call_count = ?, total_prompt_tokens = ?, total_completion_tokens = ?, total_cost_minor_units = ?,
               model_config_json = ?, reasoning_tokens = ?, cache_tokens = ?, control_plane_revision = ?, first_user_prompt = ?, agent_id = ?,
-              conversation_lineage_kind = ?, conversation_origin = ?
+              conversation_lineage_kind = ?, conversation_origin = ?, workspace_device_id = ?, project_id = ?
             WHERE id = ? AND agent_id = ?;
             """
         }
@@ -1669,7 +1742,7 @@ final class SQLiteSessionCatalog {
         sqlite3_bind_text(stmt, 7, record.interactionModeRaw, -1, SQLite3Transient.destructor)
         bindOptionalText(stmt, 8, record.modeProfileID)
         bindOptionalText(stmt, 9, record.source)
-        bindOptionalText(stmt, 10, record.trustClass)
+        bindOptionalText(stmt, 10, record.originTrust?.rawValue)
         bindOptionalText(stmt, 11, record.parentConversationID?.uuidString)
         bindOptionalText(stmt, 12, record.forkAnchorEntryID?.rawValue)
         bindOptionalText(stmt, 13, record.headEntryId?.rawValue)
@@ -1686,7 +1759,7 @@ final class SQLiteSessionCatalog {
         bindOptionalText(stmt, 20, record.userID)
         bindOptionalText(stmt, 21, record.lifecycleStateRaw)
         bindOptionalText(stmt, 22, record.title)
-        bindOptionalText(stmt, 23, record.cwd)
+        bindOptionalText(stmt, 23, record.workspace?.root)
         if let endedAt = record.endedAt {
             sqlite3_bind_double(stmt, 24, endedAt.timeIntervalSince1970)
         } else {
@@ -1705,10 +1778,12 @@ final class SQLiteSessionCatalog {
         sqlite3_bind_text(stmt, 35, record.agentId, -1, SQLite3Transient.destructor)
         sqlite3_bind_text(stmt, 36, record.lineageKind.rawValue, -1, SQLite3Transient.destructor)
         sqlite3_bind_text(stmt, 37, record.origin.rawValue, -1, SQLite3Transient.destructor)
-        sqlite3_bind_text(stmt, 38, record.id.uuidString, -1, SQLite3Transient.destructor)
-        sqlite3_bind_text(stmt, 39, agentId, -1, SQLite3Transient.destructor)
+        bindOptionalText(stmt, 38, record.workspace?.deviceId)
+        bindOptionalText(stmt, 39, record.workspace?.projectId)
+        sqlite3_bind_text(stmt, 40, record.id.uuidString, -1, SQLite3Transient.destructor)
+        sqlite3_bind_text(stmt, 41, agentId, -1, SQLite3Transient.destructor)
         if let expectedControlPlaneRevision {
-            sqlite3_bind_int(stmt, 40, Int32(expectedControlPlaneRevision))
+            sqlite3_bind_int(stmt, 42, Int32(expectedControlPlaneRevision))
         }
         try stepUntilDoneHandlingUnique(stmt, operation: "update_catalog_conversation_record")
         return sqlite3_changes(db) == 1
@@ -2087,6 +2162,115 @@ final class SQLiteSessionCatalog {
         guard try stepOnce(stmt) == SQLITE_DONE else {
             throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
         }
+    }
+
+    // MARK: - Projects
+
+    func upsertProjectLocation(_ location: ProjectLocationRecord) throws {
+        guard let db else { return }
+        let sql = """
+        INSERT INTO project_locations (device_id, root, project_id, source, first_seen_at, last_seen_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(device_id, root) DO UPDATE SET
+          project_id = excluded.project_id, source = excluded.source, last_seen_at = excluded.last_seen_at;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, location.deviceID)
+        bindOptionalText(stmt, 2, location.root)
+        bindOptionalText(stmt, 3, location.projectID)
+        bindOptionalText(stmt, 4, location.source.rawValue)
+        sqlite3_bind_double(stmt, 5, location.firstSeenAt.timeIntervalSince1970)
+        sqlite3_bind_double(stmt, 6, location.lastSeenAt.timeIntervalSince1970)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
+    func fetchProjectLocations() throws -> [ProjectLocationRecord] {
+        guard let db else { return [] }
+        let sql = """
+        SELECT device_id, root, project_id, source, first_seen_at, last_seen_at
+        FROM project_locations ORDER BY project_id, device_id, root;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        var locations: [ProjectLocationRecord] = []
+        try forEachRow(stmt) { row in
+            locations.append(ProjectLocationRecord(
+                deviceID: String(cString: sqlite3_column_text(row, 0)),
+                root: String(cString: sqlite3_column_text(row, 1)),
+                projectID: String(cString: sqlite3_column_text(row, 2)),
+                source: ProjectIdentity.Source(rawValue: String(cString: sqlite3_column_text(row, 3))) ?? .minted,
+                firstSeenAt: Date(timeIntervalSince1970: sqlite3_column_double(row, 4)),
+                lastSeenAt: Date(timeIntervalSince1970: sqlite3_column_double(row, 5))
+            ))
+        }
+        return locations
+    }
+
+    // MARK: - Devices
+
+    enum DeviceTable: String, CaseIterable {
+        case devices
+        case sessions = "device_sessions"
+        case capabilities = "device_capabilities"
+        case instructions = "device_instructions"
+        case calls = "device_calls"
+    }
+
+    func upsertDeviceTable(_ table: DeviceTable, id: String, record: some Encodable) throws {
+        guard let db else { return }
+        let json = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        let sql = """
+        INSERT INTO \(table.rawValue) (id, record_json) VALUES (?, ?)
+        ON CONFLICT(id) DO UPDATE SET record_json = excluded.record_json;
+        """
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, id)
+        bindOptionalText(stmt, 2, json)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
+    func deleteFromDeviceTable(_ table: DeviceTable, id: String) throws {
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "DELETE FROM \(table.rawValue) WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, id)
+        guard try stepOnce(stmt) == SQLITE_DONE else {
+            throw SQLiteSessionCatalogError.stepFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_step")
+        }
+    }
+
+    /// A row that doesn't decode throws: skipping it could forget that a device was revoked.
+    func fetchDeviceTable<Record: Decodable>(_ table: DeviceTable, id: String? = nil) throws -> [Record] {
+        guard let db else { return [] }
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT record_json FROM \(table.rawValue) WHERE ?1 IS NULL OR id = ?1 ORDER BY id;", -1, &stmt, nil) == SQLITE_OK else {
+            throw SQLiteSessionCatalogError.prepareFailed(sqliteCode: sqliteExtendedCode(), operation: "sql_prepare")
+        }
+        bindOptionalText(stmt, 1, id)
+        var rows: [Data] = []
+        try forEachRow(stmt) { row in
+            rows.append(Data(String(cString: sqlite3_column_text(row, 0)).utf8))
+        }
+        return try rows.map { try JSONDecoder().decode(Record.self, from: $0) }
     }
 
     func fetchStateMeta(key: String) throws -> String? {

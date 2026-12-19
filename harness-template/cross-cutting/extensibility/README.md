@@ -97,7 +97,7 @@ Two guardrails worth stating as invariants. **Reserved admin namespaces stay adm
 Two systems — see [§Two hook systems](#two-hook-systems-kept-distinct). The plugin-SDK catalog, with **bold** = accepts a decision:
 
 ```
-Agent turn:    before_model_resolve, before_prompt_build, before_agent_start(compat),
+Agent turn:    before_model_resolve, before_prompt_build(compat), before_agent_start(compat),
                *before_agent_reply, agent_end
 Conversation:  model_call_started/ended, llm_input, llm_output
 Tools:         *before_tool_call, after_tool_call, *tool_result_persist, *before_message_write
@@ -107,6 +107,8 @@ Sessions:      session_start/end, before_compaction, after_compaction, before_re
 Subagents:     subagent_spawning, subagent_delivery_target, subagent_spawned, subagent_ended
 Lifecycle:     gateway_start, gateway_stop, *before_install
 ```
+
+Hooks marked `(compat)` exist for migrating older plugins only. In particular, `before_prompt_build` must not hand a plugin the assembled prompt string to mutate: new plugins contribute named sections through the prompt-composition seams ([system-prompt-composition.md](../../core/context-engine/system-prompt-composition.md)).
 
 The internal `HOOK.md` catalog is smaller and operator-facing: `command:new`, `command:reset`, `command:stop`, `command`, `session:compact:before`, `session:compact:after`, `session:patch`, `agent:bootstrap`, `gateway:startup`, `message:received`, `message:transcribed`, `message:preprocessed`, `message:sent`.
 

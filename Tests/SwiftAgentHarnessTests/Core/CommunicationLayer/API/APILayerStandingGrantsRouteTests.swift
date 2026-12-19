@@ -185,7 +185,7 @@ struct APILayerStandingGrantsRouteTests {
         let (session, hostID, model) = try await automationSession(gate: gate)
         let call = ToolCallRequest(id: "c1", name: "bash", arguments: .object(["command": .string("rm -rf build")]))
         let decision = await session.services.toolApprovalRuntimeService.reviewFlaggedCall(
-            conversationID: hostID, runID: nil, call: call, route: .user, isElevated: false,
+            conversationID: hostID, runID: nil, call: call, route: .user, isElevated: false, risk: .execute,
             transcript: [GatekeeperFixtures.userMessage("tidy up")]
         )
         guard case .deny? = decision else {

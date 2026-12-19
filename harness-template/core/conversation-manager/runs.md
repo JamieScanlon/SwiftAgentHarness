@@ -31,7 +31,7 @@ Three reasons the architecture commits to deriving:
 The segmentation rule applied to `rawEvents` to produce run boundaries:
 
 **Run starts:** the first entry carrying a new `runId` (see [§ Run id assignment](#run-id-assignment)). That is one of:
-- an `InputMessage` with `metadata.admission ∈ {start, followup}` and `trustClass ∈ {user, owner, channel-trusted, channel-untrusted, trigger}`, or
+- an `InputMessage` with `metadata.admission ∈ {start, followup}`, whatever its `trust` level, or
 - a `custom` entry with `customType: "run_continued"`, written when a [`continue`](#continue-resuming-a-failed-run-without-new-input) input opens a run without new content.
 
 Everything else with the same `runId` belongs to that run. That covers tool results feeding the next iteration, and **steered `InputMessage`s** (`metadata.admission: "steer"`), which join the live run instead of opening one (see [§ Input admission while a run is in flight](#input-admission-while-a-run-is-in-flight-steering)). Trust class alone never opens a run. A steered `user` message mid-run is part of the run it steered.
@@ -227,7 +227,7 @@ type PendingInput = {
   delivery: "steer" | "followup"
   targetRunId?: string           // steer: the run it was admitted against
   content: InputContent
-  trustClass: TrustClass
+  trust?: TrustLevel             // as set by the surface or trigger adapter; absent for direct API callers
   principal: string              // submitter identity, as tool policy sees it
   requester: RequesterCapture    // the submitter's authority, captured at admission (see § Requester authority)
   runOptions?: RunOptions        // followup only
@@ -707,7 +707,7 @@ Appends input to a conversation. If no run is in progress it starts one. If a ru
   kind?: "message" | "continue"  // default "message"; "continue" carries no content
   content?: InputContent         // text, image, or multi-part block; required for "message", forbidden for "continue"
   delivery?: "steer" | "followup" | "reject"   // used only if a run is in flight; default: conversation inputQueuePolicy
-  trustClass?: TrustClass        // defaults to "user" for direct API callers; overridden by trigger / channel surfaces
+  trust?: TrustLevel             // set server-side by the surface or trigger adapter from how the input was authenticated; absent for direct API callers (ranks as `user`)
   requestId?: string             // body spelling of the Idempotency-Key header; must match it when both are sent
   runOptions?: {
     model?: ModelQuery           // per-run model override; falls back to conversation routing

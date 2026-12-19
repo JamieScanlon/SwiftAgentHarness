@@ -421,7 +421,7 @@ public actor CapabilityRegistryTopicHub {
     private func trustTag(for payload: SubAgentsRegistryPayload?) -> CommEnvelopeTrustTag {
         guard let payload else { return .unknownRestricted }
         let tags = payload.entries.map { entry in
-            CommEnvelopeTrustTag.fromSubAgentTrustRaw(entry.defaultTrustLevel)
+            CommEnvelopeTrustTag(stored: entry.defaultTrustLevel)
         }
         return CommEnvelopeTrustTag.mostRestrictive(tags, fallback: .unknownRestricted)
     }
