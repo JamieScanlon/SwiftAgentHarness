@@ -84,14 +84,26 @@ At boot, the host app typically:
 
 A tool tagged `bounds-own-run-time` enforces its own wall-clock budget, so the per-call `toolCallTimeoutSeconds` doesn't apply to it; the watchdog still logs heartbeats. In-process local-agent delegates carry it, because each child run is bounded by its agent's `runTimeoutSeconds`. So does the computer-use family, because any of its calls can wait on the user and each is bounded by the session's end time and the specialist's idle timeout.
 
-A tool whose descriptor carries the `defer-loading` policy tag stays out of the model's tool list until the model loads it with `tool_search`. This keeps a large schema out of the prompt, and lets a cheaper tool for the job be seen first. Add `search-hint:<keywords>` to give the search words that aren't in the name or description.
+A tool whose descriptor carries the `loading:deferred` policy tag, and every MCP or device tool without `loading:eager`, stays out of the model's tool list until the model loads it with `tool_search`. This keeps a large schema out of the prompt, and lets a cheaper tool for the job be seen first. Add `search-hint:<keywords>` to give the search words that aren't in the name or description.
 
 - **Policy decides first.** Deferral applies to a tool the conversation would otherwise be offered. Its decision becomes `deferredUntilLoaded`, a hold rather than a policy block. A tool the mode or allow-list blocks is no candidate, so a search can't reveal it.
 - **`tool_search` is offered only while something is deferred.** It ranks candidates by query words: name 3, search hint 2, description 1, with an exact name loading just that tool. Matches are recorded in conversation metadata (`loadedDeferredToolNames`, which clients can't write). The snapshot is rebuilt before every model call, so loaded tools are callable on the next step and stay loaded for the conversation.
+- **The directory.** The system prompt lists what can be loaded (`DeferredToolDirectory`), by source. It takes 2% of the model's context window, between 1,000 and 4,000 tokens, or `agentHarness.deferredToolDirectoryTokens`. Sources that don't fit fall back to names, then the whole listing to one line per source. `MCPServerOptions.summary` adds what a server is for to its line and to no-match replies.
+- **Counts are of what is left.** Every count the model sees leaves out tools that are already loaded or always offered.
+- **A direct call loads too.** Calling a tool from the directory without searching runs it and loads it. Load events say which way it went: `via: "search"` or `"direct-call"`.
 - **Never stranded.** If policy blocks `tool_search` itself, nothing is deferred.
 - **Cache cost.** Loading a tool changes the tool list once, which re-writes the prompt cache from the tools onward.
 
 `DeferredToolLoading.resolve` applies these rules for both the model-facing snapshot (`buildToolTurnPolicySnapshot`) and the gateway's `effectiveEntriesForConversation`. `delegate_computer_use` is the first deferred tool.
+
+## Code mode
+
+With code mode on (`AgentHarnessConfiguration.codeMode`), the model gets one `code` tool and calls the others from a JavaScript program.
+
+- **Waiting.** When nested calls wait for an approval, a signal or a time, the program runs on until only those are left, then the `code` call parks once for all of them. The first to wake wakes the program, which replays its journal and goes on. A nested approval's key is `approval:<code call id>:c<n>`. Time spent waiting doesn't count against the program's deadline.
+- **After a crash.** The journal is kept in the catalog until the program settles. A nested call that was running when the process died reads as `interrupted` and isn't run again.
+- **The receipt.** `details.codeReceipt` on the result says how the program ended and lists its nested calls, with a digest of their arguments. Models and programs never see it.
+- **When the executor can't start.** `onExecutorFailure` decides at the start of a run: `.fail` (the default) ends the run with `code_executor_unavailable`; `.direct` offers the ordinary tools for that run and tells the model so. Later, one failed start is that call's error, and two in a row end the run.
 
 ## Halting-tool contract
 

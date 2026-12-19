@@ -54,62 +54,25 @@ sub-agent-pool sections it links to.
    `firstMessageId` and the `messageId` in the `201` response. Custom transcript rows don't otherwise expose an id
    that clients can anchor on.
 
-2. **Approval supersede isn't implemented.** The spec lets a steer from a principal with approval authority
-   resolve a call parked on approval as `superseded`. Swift has no in-loop parked-approval state for the steering
-   path. An exec approval waits inside the tool's own execution, so from the loop's point of view that call has
-   already started. Under `runtime.stopOnApprovalRequest` the run ends instead of parking. Either way, a steer
-   waits for the decision, which is what the spec prescribes for a steer from someone without approval authority.
-
-3. **No sub-agent auto-resume.** The sub-agent pool spec says auto-resume sends `continue`. Swift has no
+2. **No sub-agent auto-resume.** The sub-agent pool spec says auto-resume sends `continue`. Swift has no
    auto-resume, so nothing sends one. `Sources/SwiftAgentHarness/Core/SubAgentPool/README.md` notes the contract for when it lands.
 
-4. **Steer condition 5 (content check) doesn't consult the model.** `InputAdmissionRunTraits.acceptsImages` is
+3. **Steer condition 5 (content check) doesn't consult the model.** `InputAdmissionRunTraits.acceptsImages` is
    always `true`. The harness has no admission-time capability probe for the run's model, so an image steer is
    not refused there. Image handling falls back to the attachment pipeline at delivery.
 
-5. **A body may lower trust.** The spec never reads trust from a request body. Swift ignores any claim of more trust,
-   but honours `inputTrust` when it lowers the caller's own (`user-deferred`, `known-party`, `unknown-party`), so a
-   client that relays someone else's words can say so. `InputTrustRank.resolve` ranks the stored level as the spec
-   does, and an unrecognized value ranks lowest.
-
-6. **Principal.** A principal is `account:<uuid>` for an authenticated owner account, `sender:<id>` for a
+4. **Principal.** A principal is `account:<uuid>` for an authenticated owner account, `sender:<id>` for a
    channel sender named by an in-process channel dispatch, and otherwise the local caller (`local`).
 
-7. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's `content`).
+5. **Wire field names.** The request body keeps the existing `ChatRequest` names: `message` (the spec's `content`).
    `GET /inputs` reports `trust`, absent for a direct API caller. `runOptions.model` is a model slug.
 
-8. **Unknown chain opener.** A run's chain opener is remembered in memory and in the durable queue record (the
-   last 16 runs per conversation). If it's unknown, for example for a run from before this feature or one that
-   has aged out, `continue` treats the local principal as the opener. Only the local caller or an owner can then
-   continue that run.
+6. **A continue whose opener can't be checked right now** answers `503 AuthorityUnavailable` with `Retry-After`. The spec
+   names what a lost authority gets (`403`), and what restart and the followup queue do when the authority service is
+   unreachable, but not what a person's `continue` gets.
 
-9. **`continue` ignores `runOptions.maxIterations`.** The spec lets the caller override the model and narrow the
-   tool whitelist, and says run options are otherwise inherited. Swift inherits the resumed run's
-   `maxIterations` and silently drops a caller-supplied one rather than rejecting the request.
-
-### Questions for the spec
-
-1. **No error code for a blocked input at admission.** runs.md says inbound screening runs at admission "so input
-   that would be blocked is refused at admission rather than queued". The error list for `POST /messages`
-   defines no code for that refusal. Swift returns **`422 InputBlocked`** with `guardrailIds`. Input that would
-   start a run immediately is still screened at run start and answered with the blocked-guardrail reply, as
-   before, because that path already never saves the message. The spec should name the code and say whether the
-   start path should use it too.
-
-2. **Unknown chain opener.** The authority rule ("only that principal or an owner") doesn't say what happens when
-   the chain's original opener can't be determined. Swift's answer is departure 8.
-
-3. **`requestedBy` vs the opener's principal.** `run_continued.requestedBy` records who sent the `continue`. The
-   continued run acts as the chain opener. The spec doesn't say which principal later `continue`s of the
-   continued run should check against. Swift keeps the original chain opener through the whole chain.
-
-4. **Iteration cap on `continue`.** The spec lists what a caller may override (the model) and narrow (tools), but
-   doesn't say whether a `continue` carrying `maxIterations` is rejected or ignored. Swift ignores it (departure 9).
-
-5. **Screening twice.** "Nothing gets uploaded or screened twice" conflicts with the followup drain rule that
-   "starting a followup goes through every gate a fresh `appendInput` would". Swift reads gates as lifecycle,
-   budgets and lane admission, and doesn't re-run inbound guardrails on a queued input at delivery. The spec
-   should list which gates the drain re-runs.
+7. **No operator maximum for `maxIterations`.** The spec caps a run's `maxIterations` at the operator's maximum. The harness
+   has no such setting, so the number a caller sends is used as it is.
 
 ## Runs: restart recovery, parks and pause
 
@@ -122,7 +85,7 @@ communication-layer and triggers sections it links to.
 1. **Where the in-flight record lives.** The spec puts it on the conversation header. Swift keeps it in the
    admission catalog record (`PendingInputQueueRecord`, catalog `state_meta`), next to the pending queue and the
    request ids. That makes a followup start (queue entry, in-flight record, request id) one write, which is the
-   property the spec asks the header for.
+   property the spec asks the header for. The latest run's requester (`lastRun`) is kept there too.
 2. **No lease.** The host is single-process, so startup recovery doesn't take a lease on the in-flight record. A
    record whose `processEpoch` is the current process's is never treated as an orphan.
 3. **API keys and channel bindings have no revocation store.** Device sessions are checked against their records. For
@@ -136,116 +99,78 @@ communication-layer and triggers sections it links to.
    `runOptions.maxIterations`. Otherwise it gets the configured default, as any run does.
 6. **The notice in the registry projection.** The restart notice renders in the session-tree projection (the
    default). The legacy registry projection, used when `useSessionTreeProjection` is off, doesn't render it.
-7. **Graceful restarts and the crash-loop count.** A graceful restart neither counts toward nor resets
-   `crashRestarts`. The spec says graceful restarts don't count; it doesn't say whether they reset, and resetting
-   would let a crash-shutdown-crash pattern evade the limit.
-8. **Crash-loop alert content.** At the limit Swift logs an error naming the tool calls in flight in the last
+7. **Crash-loop alert content.** At the limit Swift logs an error naming the tool calls in flight in the last
    assistant turn. The spec asks for an alert naming the suspect calls across the chain; only the current turn's are
    listed.
-9. **A crash-loop count includes the progressed run's own crash.** Progress resets the count, but the crash that
-   interrupted the run that made progress still counts. For example: progress, crash, continue, crash is 2, not 1.
-10. **Recovery lane and sub-agent children.** A child's restart continuation runs on the sub-agent lane like any
+8. **Recovery lane and sub-agent children.** A child's restart continuation runs on the sub-agent lane like any
     child run, not on the `recovery` lane. A continued parent may be waiting on its child, so queuing the child
     behind other continuations can deadlock with a small lane.
-11. **Startup ordering.** Continuations and followups that recovery reserves wait for startup to finish
+9. **Startup ordering.** Continuations and followups that recovery reserves wait for startup to finish
     (`StartupGate`), so they never race the projection rebuild. `run.recovered` is published during startup, so it
     reaches only publishers bound before `resetConversationsFromCatalog`.
-12. **Cancelled tool results after a restart.** When a cancel is finished at startup, or a run without a runtime is
-    cancelled, the unpaired calls get a result saying the run was cancelled, tagged `outcome: interrupted` because
-    their effects are unknown.
-13. **In-process approval waits keep their runtime.** The spec has a parked run give up its runtime and lane
-    slot. Swift stores the wait durably (marker and park record) but, while the process lives, the approval waiter
-    keeps the runtime and its lane slot, and the decision resumes the same call. In-process sub-agent children are
-    awaited by their parent's spawn tool, so releasing the runtime would need delegation parks first. Only after a
-    restart does a park run without a runtime, and only then is its wake admitted like a continuation (requester
-    checked again). An in-process wake doesn't re-check the requester.
-14. **Who may supersede an approval park.** The spec says a principal with approval authority over the call. Swift
-    takes that to be the conversation's owner or the run's requester. Delegated approval routes (a sub-agent's card
-    shown on its root) aren't consulted.
-15. **Approvals that aren't tool calls.** Exec and slash-command approvals still wait in memory only; a restart
+10. **Waits in a live process keep their runtime.** The spec has a parked run give up its runtime and lane slot. Swift
+    stores the wait durably (marker and park record) but, while the process lives, the waiting call keeps both, and
+    the decision or signal resumes the same call. That holds for approvals, tool parks and programs. In-process
+    sub-agent children are awaited by their parent's spawn tool, so releasing the runtime would need delegation parks
+    first. Only a park re-armed after a restart is woken without a runtime.
+11. **Approvals that aren't tool calls.** Exec and slash-command approvals still wait in memory only; a restart
     loses them as before.
-16. **`stopOnApprovalRequest`.** Runtime policies that end the run on an approval request still end it; nothing is
+12. **`stopOnApprovalRequest`.** Runtime policies that end the run on an approval request still end it; nothing is
     parked for them.
-17. **A wake checked during shutdown stays parked.** If the authority check is still retrying when shutdown starts,
+13. **A wake checked during shutdown stays parked.** If the authority check is still retrying when shutdown starts,
     the run stays parked and the next process re-arms it. The decision itself was held in memory, so the next
     process asks again.
-18. **Refused-wake results.** The parked call gets a result that says it was cancelled and names `wake_refused`.
-    It isn't tagged `interrupted`, since an approval-parked call never started.
-19. **The batch doesn't settle before `run_parked`.** The spec settles the rest of the batch before the park is
+14. **The batch doesn't settle before `run_parked`.** The spec settles the rest of the batch before the park is
     written. Swift's serial dispatch appends a batch's results only once the batch finishes, so a call that ran
     before the parked one holds its result in memory. If the process dies while parked, that result is lost: on
     wake the call gets an `interrupted` result and doesn't run again. Without a restart nothing is lost.
-20. **Stored parks follow the policy in force.** A re-armed park ends at the earlier of its stored deadline and
-    `parkedAt + maxParkDuration` under the current `ParkPolicy`. An approval still pending at the deadline is
-    denied (source `park.deadline`) and the run wakes with reason `deadline`.
-21. **No lane slot at wake.** If the run lane has no slot when an admitted wake starts the runtime, the park is put
+15. **No lane slot at wake.** If the run lane has no slot when an admitted wake starts the runtime, the park is put
     back and the wake is tried again every 2 seconds, rather than queuing for a slot.
-22. **A wake settles its batch serially.** A batch with an approval-gated call is dispatched serially, so the woken
+16. **A wake settles its batch serially.** A batch with an approval-gated call is dispatched serially, so the woken
     run checks for steers before each later call, which matches a serial batch. The woken run's iteration budget is
     what remains of its `runOptions.maxIterations`, as for a continuation.
-23. **Harness-made decisions are used once.** A denial the harness made for an approval it abandoned (superseded,
-    cancelled, deadline) answers only the parked call. If the model makes the same call again in the run, a person
-    is asked again. A person's own decision still answers identical calls for the rest of the run, as before.
-24. **Tool parks keep their runtime too.** As with approvals (13), a tool park holds the run's runtime and lane
-    slot while the process lives, and only a park re-armed after a restart is woken without one.
-25. **How a tool parks and wakes.** A tool parks by returning a `ToolResult` that carries a `ToolPark`
+17. **How a tool parks and wakes.** A tool parks by returning a `ToolResult` that carries a `ToolPark`
     (`ToolPark.toolResult(toolCallId:)`), since SwiftAgentKit's tool protocol returns results only. When it runs
     again, the wake (`reason`, `signal`, checkpoint) is in the task-local `ToolParkWake.current` rather than added
     to its arguments, so the arguments still match the model's call.
-26. **Default signal rule.** A key with no declared rule may be signalled by whoever may cancel the run: the run
-    chain's requester or the conversation's owner. Approval keys (`approval:<call>`) can't be signalled through the
-    signal endpoint; approval decisions keep their own endpoint.
-27. **Signal request ids.** The request id is stored with the value it delivered, so a retry of that request is
-    answered `delivered` again and any other is `duplicate`. Once the run ends its signals are dropped, so a retry
-    after that gets `404`, not its first answer. `422 SignalInvalid` is never returned: keys have no schemas yet.
-28. **Cancel hooks.** A tool's `cancel` hook is registered on the host (`setToolParkCancelHook(toolName:_:)`) rather
+18. **`422 SignalInvalid` is never returned.** Signal keys have no schemas yet, so any JSON value is accepted.
+19. **Cancel hooks.** A tool's `cancel` hook is registered on the host (`setToolParkCancelHook(toolName:_:)`) rather
     than on the tool's registry entry, which SwiftAgentKit owns.
-29. **Parks in a parallel group.** The group's other results are written before its parked calls wait, so they
-    sit ahead of the parked calls' results in the log rather than in call order. Each parked call writes its own
-    `run_parked` entry rather than one entry listing the group.
-30. **In-process wakes are admitted too.** A wake of a run that still holds its runtime checks the requester again,
+20. **Parks in a parallel group.** The group's other results are written before its parked calls wait, so they sit ahead
+    of the parked calls' results in the log rather than in call order.
+21. **In-process wakes are admitted too.** A wake of a run that still holds its runtime checks the requester again,
     like one that reopens the runtime. A refused one cancels the run's other parks and ends the run `run_errored`
     (`wake_refused`), but the queue then takes the ordinary errored disposition (held), not the refused-restart
     one.
-31. **Loop failures are recorded.** A run the loop ends on a failure of its own (a tool timeout, a refused wake)
+22. **Loop failures are recorded.** A run the loop ends on a failure of its own (a tool timeout, a refused wake)
     now gets a `run_errored` entry carrying its terminal reason. Before, such a run had no closing entry and read
     back as `stale_running_reconciled`.
-32. **Where a pause parks.** The loop checks for a pause at the top of each iteration: at run start and after each
+23. **Where a pause parks.** The loop checks for a pause at the top of each iteration: at run start and after each
     batch, before anything the next model call reads (the conversation, its tools, the runtime policy), so a run
     resumed hours later works from what is current then. It doesn't park between the groups of a batch. Steers
     pending at that point wait out the pause, as they do behind any park, and are delivered first on resume.
-33. **Where the pause request lives.** `pauseRequested` is kept on the run's in-flight record in the admission
+24. **Where the pause request lives.** `pauseRequested` is kept on the run's in-flight record in the admission
     catalog, not on the conversation's state, so it isn't shown on the conversation resource.
-34. **Pausing a paused run** answers `202 pause-requested` again rather than an error; the spec names only a run
-    parked on something else (`409 RunParked`).
-35. **Resume answers before the wake.** `resume` returns `200 running` once the `resume` signal is committed. The
-    wake is then admitted like any wake, so a requester whose authority was revoked meanwhile still ends the run
-    `wake_refused` after that `200`.
-36. **Pause and resume request ids.** Both are kept on the run's in-flight record, scoped to the sender, for as long
-    as the run is in flight. A retry gets the original answer and changes nothing: a retried pause doesn't pause
-    the run again after a resume, and a retried resume doesn't resume a later pause. The same id used for a pause
-    and then a resume is `422` (`idempotency_key_reused`). After the run ends, a retry gets `409 RunNotInFlight`,
-    as signals get `404` (27).
-37. **Resume and the boundary don't race.** Clearing a pause that hasn't been reached and committing `resume` to a
+25. **Pause and resume request ids.** Both are kept on the run's in-flight record, scoped to the sender, for as long
+    as the run is in flight. A retry gets the original answer and changes nothing: a retried pause doesn't pause the
+    run again after a resume, and a retried resume doesn't resume a later pause. The same id used for a pause and then
+    a resume is `422` (`idempotency_key_reused`). After the run ends, a retry gets `409 RunNotInFlight`.
+26. **Resume and the boundary don't race.** Clearing a pause that hasn't been reached and committing `resume` to a
     stored pause happen in one admission step (`resumePause`), and the boundary takes the request and stores the
     park in one step (`beginPause`). Whichever comes first, the other sees it, so a resume is never answered
     `409 RunNotPaused` while the run parks.
-38. **A pause in the past.** A pause whose `until` is not in the future is refused with `400`, since it would expire
-    (and, by default, cancel the run) at once. That's also what a caller who sent seconds instead of milliseconds
-    gets.
-39. **Expiry acts on its own pause only.** An expiry ends the pause it was armed for (matched by `parkedAt`) and
+27. **Expiry acts on its own pause only.** An expiry ends the pause it was armed for (matched by `parkedAt`) and
     does nothing once the process is shutting down; the next process re-arms the park. A cancelling expiry takes
     the park first, so a resume that lands after it is answered `409 RunNotPaused` rather than having its run
     cancelled.
-40. **A pause asked for during a wake is kept.** Reopening a woken run keeps a `pauseRequested` (and request ids)
+28. **A pause asked for during a wake is kept.** Reopening a woken run keeps a `pauseRequested` (and request ids)
     written while the wake was being admitted, so the run pauses at its next boundary.
-41. **A second pause doesn't change `until`.** A pause sent while one is requested or in place answers `202` and
-    keeps the first one's `until`. The spec doesn't say whether a later `until` should replace it.
-42. **Park summaries.** `run.parked` and the state topic carry `{kind, toolCallIds, signals, until?, deadline}`.
-    The state topic lists every park the run holds (`parks`), since a parallel group can park several calls; the
-    spec speaks of "a park summary".
+29. **Signals during startup.** Until a conversation's records are loaded, a signal answers `404`. Only pause and resume
+    answer `503` with `Retry-After`, as the spec asks of them; it doesn't say what a signal gets.
+30. **An MCP server's question is answered like an approval.** Its signal rule is approval authority, judged at the risk
+    class `execute`, since a question has no risk of its own. A steer that replaces a tool park needs the same.
 
-### Gaps and questions for the spec
+### Gaps
 
 1. **In-process child completion after a restart.** The sub-agent pool spec says a continued child's completion
    is delivered to the parent exactly once through the async completion path. Swift's blocking delegation awaits the
@@ -260,31 +185,21 @@ communication-layer and triggers sections it links to.
 5. **Archive or delete while parked.** The spec cancels a parked run with reason `conversation_closed`. Swift
    doesn't hook archive or delete yet. A wake into an archived conversation is refused (`run_errored`,
    `wake_refused`), which ends the run but under the wrong marker.
-6. **Superseded results carry no outcome tag.** The transcript outcome vocabulary has `skipped` and `interrupted`
-   only. A superseded approval's result is a plain denied result whose text says it was superseded.
-7. **Children wakes.** `wake.children` (a delegation tool parking on its child runs) isn't implemented; in-process
+6. **Children wakes.** `wake.children` (a delegation tool parking on its child runs) isn't implemented; in-process
    sub-agent children are still awaited by the spawn tool.
-8. **`replay: "safe"`.** Tools can't declare replay safety yet, so a call cut off by a crash before its park was
+7. **`replay: "safe"`.** Tools can't declare replay safety yet, so a call cut off by a crash before its park was
    stored always gets an `interrupted` result, never a rerun.
-9. **Early signals.** A signal for a key no stored park declares is `not_found`; values that arrive before the
-   call parks aren't kept.
-10. **Branching at a parked call.** A branch taken where a parked call has no result isn't closed with an
+8. **Early signals.** A signal for a key no stored park declares is `not_found`; values that arrive before the
+   call parks aren't kept. The exception is `resume`, which is kept for a paused run that startup hasn't re-armed yet.
+9. **Branching at a parked call.** A branch taken where a parked call has no result isn't closed with an
     `interrupted` result yet.
-11. **Idle timeout and run deadline while parked.** Parks don't yet suspend the idle timeout, and an explicit run
+10. **Idle timeout and run deadline while parked.** Parks don't yet suspend the idle timeout, and an explicit run
     deadline isn't checked against a parked run's wall-clock time.
-12. **Key reuse within a run.** Signal keys are scoped to the run. A tool that parks again on a key that already
+11. **Key reuse within a run.** Signal keys are scoped to the run. A tool that parks again on a key that already
     took a value or closed waits until its deadline, and senders get `duplicate` or `closed`.
-13. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
+12. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
     sub-agent; nor do pause and resume. A paused local delegate is also still subject to the pool's idle timeout
-    (see gap 11).
-14. **Units of a pause's `until`.** The pause body types `until` as a number without units. Swift reads it as Unix
-    time in milliseconds.
-15. **Expiry at `until`.** The spec says a pause ends at its `until` or at `maxParkDuration`, and that
-    `onPauseExpiry` decides what happens on expiry. Swift applies `onPauseExpiry` at both, so with the default
-    (`cancel`) a pause with an `until` cancels the run at that time rather than resuming it. If `until` is meant as
-    "resume at", the spec should say so.
-16. **Pause and resume during startup.** Before startup re-arms a paused run, pause and resume answer
-    `409 RunNotInFlight`; the spec doesn't say whether that window should be `503` with `Retry-After`.
+    (see gap 10).
 
 ## Planning
 
@@ -313,27 +228,19 @@ Spec: `core/tool-system/schema-and-registration.md` § Callers, `deferred-tools.
    `loading:eager`, but there are no include/exclude selectors and no family grouping.
 4. **Validation errors don't carry the schema.** The spec has argument-validation failures echo the expected
    signature. Swift returns SwiftAgentKit's validation text unchanged.
-5. **Fixed directory budget.** The directory budget is 8,000 characters and doesn't scale with the context window.
-   The spec gives the tiers but no sizing rule.
-6. **No-match replies list connected sources only.** The spec also lists configured-but-disconnected servers and
-   their descriptions. The harness doesn't keep MCP server descriptions, and disconnected servers have no
-   registered tools to count.
-7. **A fork's loaded set comes from the journal.** The spec says the loaded set follows branching. Swift rebuilds
+5. **No-match replies list connected sources only.** The spec also lists servers that are configured but disconnected;
+   those have no registered tools to count. What a source is for is said only when the operator wrote it
+   (`MCPServerOptions.summary`), because a server's own description is third-party text.
+6. **A fork's loaded set comes from the journal.** The spec says the loaded set follows branching. Swift rebuilds
    it at the fork point from `deferred_tools_loaded` events instead of copying the parent's current set. A
    conversation whose loads predate those events falls back to the copied set.
-8. **`details` is not a separate channel.** Display data stays in `ToolResult.metadata` beside `structuredOutput`.
-   Surfaces already read metadata; programs read only `structuredOutput`.
-9. **Pin budget.** The spec names a shared byte budget for pinned deferred-source tools but no number. Swift uses
+7. **`details` holds only the code receipt.** Other display data stays in `ToolResult.metadata` beside
+   `structuredOutput`. Surfaces already read metadata; programs read only `structuredOutput`.
+8. **Pin budget.** The spec names a shared byte budget for pinned deferred-source tools but no number. Swift uses
     8 KB of definition JSON, allocated max-min fair across sources. Pins that don't fit stay deferred and are logged
     once.
-
-### Questions for the spec
-
-- `deferred-tools.md` says a load takes effect on the next step. It doesn't say whether a direct call to an unloaded
-  tool should count as a load for cache-break accounting. Swift counts it, because the next request's tool list
-  changes the same way.
-- The spec's no-match reply lists sources "with counts", but doesn't say whether pinned tools from a source count.
-  Swift counts only tools still loadable.
+9. **The directory's budget is estimated.** Tokens are counted as four characters each. A model whose context window isn't
+   known gets the smallest default, 1,000 tokens. The setting's name, `deferredToolDirectoryTokens`, is ours.
 
 ## Tool System: code mode
 
@@ -341,56 +248,41 @@ Spec: `core/tool-system/code-mode.md`.
 
 ### Departures and gaps
 
-1. **The deadline counts active time only.** Time a program spends parked doesn't count against `timeout_ms`; the
-   journal carries the active milliseconds across attempts. See the question below.
-2. **One parked call suspends the program.** When a nested call parks, the executor suspends the outer call on that
-   park alone. If two concurrent nested calls park, the second is re-dispatched when the program resumes and parks
-   again then.
-3. **Concurrent nested approvals share one durable park.** A nested approval parks the run under the outer call's
-   id. Two nested approvals waiting at once under one `code` call share that id, so the first decision's wake
-   removes both parks. The second wait still finishes in-process, but it wouldn't survive a restart.
-4. **Journals live with the conversation's engine artifacts.** They work on every persistence backend and are
-   deleted with the conversation. Evicting a conversation's engine artifacts through the API also drops the journals
-   of parked programs. A resume whose journal is gone fails with a journal error rather than running the program
-   again.
-5. **Memory cap.** WasmKit's resource limiter is SPI-only, so the hard memory ceiling is the module's linked
+1. **Memory cap.** WasmKit's resource limiter is SPI-only, so the hard memory ceiling is the module's linked
    `--max-memory` (256 MiB), with QuickJS's own allocator limit (64 MiB by default) enforced inside it.
-6. **`interruptBehavior: cancel` isn't modeled.** A pending steer never aborts a running program; the program's
+2. **`interruptBehavior: cancel` isn't modeled.** A pending steer never aborts a running program; the program's
    deadline bounds the wait, as for any `code` entry without that declaration.
-7. **Divergent replays don't abort leftover nested calls.** A refused replay ends the outer call with an error, but
-   nothing aborts nested calls an earlier attempt left running in another process.
-8. **Nested-call records have no usage.** Records carry parent id, arguments, outcome and duration. Per-call usage
-   isn't collected. The receipt is the outer result's `codeMode.nestedCalls` metadata plus the lifecycle events.
-9. **Discovery gaps.** `listTools(namespace)` returns signature lines without namespace instructions, and
+3. **Nested calls have no usage, and their events no arguments.** Per-call usage isn't collected, so the receipt leaves
+   `usage` out. The full record the spec sends to observability is the nested-call lifecycle event, which carries the
+   outcome, timing and parent id but not the arguments.
+4. **Discovery gaps.** `listTools(namespace)` returns signature lines without namespace instructions, and
    `searchTools` doesn't list configured-but-disconnected sources. Swift keeps neither MCP server instructions nor
    disconnected servers' descriptions.
-10. **Discovery functions return promises.** `listTools`, `searchTools`, `describeTool`, `store` and `load` are
-    awaited like tool calls, which keeps one calling convention in the prelude.
-11. **No freeform grammar input.** The program is always sent as a JSON string; SwiftAgentKit has no
+5. **No freeform grammar input.** The program is always sent as a JSON string; SwiftAgentKit has no
     grammar-constrained tool input.
-12. **No native provider binding.** The provider-run variant (allowed-callers on client tools) isn't implemented.
+6. **No native provider binding.** The provider-run variant (allowed-callers on client tools) isn't implemented.
     The harness executor is the only path.
-13. **Activation is per harness and per model.** `AgentHarnessConfiguration.codeMode` forces code mode on or off,
+7. **Activation is per harness and per model.** `AgentHarnessConfiguration.codeMode` forces code mode on or off,
     with per-model overrides. There is no per-agent-profile override yet.
-14. **Paths without nested approvals or events.** Batched model dispatch and the re-dispatch after a `code` call's
+8. **Paths without nested approvals or events.** Batched model dispatch and the re-dispatch after a `code` call's
     own approval build nested dispatchers without the approval handler or observer. Nested approvals there fail as
     "needs approval", and nested calls emit no events. `code` is serial-only, so batching never carries it.
-15. **JSON `null` in schema validation.** EasyJSON has no null case, so `JSONSchemaValidator` doesn't check
+9. **JSON `null` in schema validation.** EasyJSON has no null case, so `JSONSchemaValidator` doesn't check
     `"type": "null"`. Program values travel as JSON text, so a program's own `null`s survive.
-16. **Output budget in bytes.** `max_output_tokens` becomes a spill threshold at four bytes per token.
-
-### Questions for the spec
-
-- **Does parked time count against a program's deadline?** The divergence rules list "the deadline passed" as a
-  reason to refuse replay, which reads as wall-clock time from the first start. A program parked on a human
-  approval would then often expire while waiting. Swift counts active time only.
-- **How should two nested parks under one outer call be represented?** The runs spec parks a run per tool call id,
-  and the outer `code` call is the only id the provider knows.
-- **What should the receipt contain once the program finishes?** The spec says records are summarized to a receipt
-  but doesn't give the receipt's fields or say where it is stored relative to the outer result.
-- **Should a failure to start the engine withdraw code mode for the rest of the turn?** Swift reports the failure as
-  the `code` call's error and keeps offering `code`. The spec forbids a silent fallback but doesn't say whether an
-  announced fallback to the full catalog is allowed.
+10. **Output budget in bytes.** `max_output_tokens` becomes a spill threshold at four bytes per token, so text outside
+   ASCII spills sooner than four characters per token would.
+11. **A program waits like any other call.** While the process lives, a program that waits keeps the run's runtime (see
+    [waits in a live process](#runs-restart-recovery-parks-and-pause)). After a restart it is replayed from its journal.
+12. **Only approval keys are namespaced.** A nested tool that waits for a signal keeps the key it chose, because whoever
+    sends the signal knows only that key. Two nested calls that choose the same key wait on the same signal.
+13. **Changed tool declarations refuse a replay.** The spec lists the engine, the version, the budget and the order of the
+    calls. Swift also refuses when the declarations the program was written against have changed.
+14. **A question queued behind an automation's open card isn't stored.** An automation shows one card at a time. A nested
+    approval that waits its turn is kept in memory: the run reads as running, and a restart replays the program, which
+    asks again.
+15. **A wake queued behind another is kept in memory.** When two nested calls can go on at the same moment, the first wakes
+    the program and the second follows in the same process. After a crash between the two, the second reads as
+    interrupted.
 
 ## Tool System: automated approvals
 
@@ -423,6 +315,13 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
 - **Lost authority needs the host's checker.** A grant is invalidated when its maker loses approval authority over the
   automation. The harness checks at every use, but only a host that installs a requester-authority checker can report
   that a user or an API key has lost it. Without one, authority counts as still held.
+- **The person at the host may answer when owners can't be told apart.** Where every verdict is unknown, the spec admits
+  whoever opened the run. Swift also admits the local user, since that is who sits at the host. An authenticated
+  account facing a conversation without an owner counts as not the owner, except an automation's owner on its run.
+- **Names the spec leaves open.** A listed approver is `{principal, ceiling}` under `approvals.approvers`, and someone who
+  may not answer gets `403 ApprovalNotPermitted`. Command approvals count as `elevated`.
+- **A listed approver's allow always allows once.** Only the owner's answer writes a rule, so a listed approver can't
+  extend their own ceiling to later calls.
 - **Keeping cards out of the announce channel is the host's routing decision.** `AutomationApprovalRouting` answers
   whether an automation's owner can be reached, as the spec's routing seam does. Where the card then appears is up to
   the host.
@@ -493,31 +392,23 @@ is silent or ambiguous, and gaps worth revisiting. How to set decision models up
 |---|---|
 | Image assets | The spec's `ImageAsset { mediaType, blobRef }` is carried as inline bytes (`data: Data`), because the decide path has no blob-store resolver. Switch to `blobRef` once one exists. |
 | `parts` image encoding | Multipart with a JSON part named `request` plus one part per asset key. The spec doesn't fix the vendor layout. |
-| `images-array` encoding | `images` is ordered by sorted asset key. State strings exactly equal to an asset key are rewritten to that integer index. |
 | Decide bindings' `ModelProtocol` | Decide-only bindings carry the placeholder `.openAIAPI`. Nothing reads it, because non-`generate` rows are filtered out of every chat path (`ModelQuery`, slug index, `getAvailableModels`, `resolve`). |
 | Logprobs emulation rung | SwiftAgentKit has no logprobs API. The codec sends `logprobs` / `top_logprobs` in `additionalParameters` and reads `modelMetadata.top_logprobs`. No adapter fills that in today, so the rung is chosen only when a `generate` profile declares a `logprobs` feature. Otherwise the schema rung is used. |
-| 413 shrink retry | Image assets are re-encoded at half size, never below the binding's image window, and retried once. Assets are never dropped, because a gating question would lose its evidence. |
 | Endpoint paths | `serverURL` is the API root. A URL ending in the surface's endpoint path is trimmed at config time, and `DecisionEndpoint.url` leaves a base that already ends in the path unchanged. Both the decide call and the `v1/models` warm-up use it. |
 
 ### Selection, policy, and cost
 
 | Topic | Behavior |
 |---|---|
-| Stage-2 failure in a cascade | The call fails conservatively with `onError`. The stage-1 answer is kept on `DecisionOutcome.firstStage`, for audit only. |
-| Fallback with no `compatGroup` | A tuned role whose primary has no `compatGroup` has no legal fallback. |
-| Fallback on `auth-error` | Not a decide fallback trigger. This follows the spec's list. The `generate` path (`ProviderFailoverBridge`) does rotate on `auth-error`, so the two paths differ. |
-| `.unavailable` deferral | Also matches any uncalibrated result. |
-| Language strengths | A ranking preference (strong +, weak −, unlisted −), not a hard filter. Emulation is never chosen implicitly. |
-| Unknown cost | Unknown projections pass the role's `maxUSDPerCall`, and `BudgetAccounting.authorize` receives `nil`, so the budget policy's `projectedCostFallback` decides. |
-| Emulation cost | Emulated calls settle input tokens plus output tokens at the chat model's output price (`DecisionCostEstimator.settleEmulated`). Cost is unknown when the chat model has no output price. |
-| Echoed aliases | A response whose `model` is an alias is treated as untuned. A name counts as an alias when declared, when configured with `aliasOf`, or when it matches `*-latest` / `*-preview`. A versioned id that ends in `-preview` would be misread; pin a different name if that comes up. |
+| Assumed price for an unknown cost | The spec lets the operator state an assumed price without saying per what. Swift's `assumedUSDWhenUnknownProjectedCost` is one amount per call. A model query's price ceiling reads it in that ceiling's unit. |
+| Emulation cost | Reasoning tokens settle at their own price, but SwiftAgentKit reports no reasoning-token count today, so they are billed only where an adapter adds one. |
+| Declared aliases | The spec lets an answer count as tuned whenever its served version matches a tuned one. Swift never tunes an id the registry declares as an alias, even when the bands name it. |
 
 ### Use cases
 
 | Topic | Behavior |
 |---|---|
-| Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident concern would also land in the act band. The gate therefore requires `clear` as well as `act`, and evaluates concerns against the separate `denyPolicy`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
-| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`system`, `user-direct`, `known-party`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. On an automation's run, the automation's own prompt is sent as `automation_prompt` instead. |
+| Gatekeeper "user's messages" | The spec counts a message with no stored trust as the user's. Two kinds have none and aren't: an agent's brief to its sub-agent, and a compaction summary. Swift leaves both out. |
 | Gatekeeper wire contract | `approvalResolutionKind` and `approvalSource` gain `classifier`, and the lifecycle `source` is `runtime.approvalClassifier`. |
 | Model routing scope | Only the per-turn `main` model and `decide` rank stages are routed. `compactor`, `background-small`, and `subagent` aren't resolved through role bindings in this codebase. Cache warmth is approximated by "has history on the current model", because the Pool has no per-model cache telemetry. |
 | Route receipt schema | `openapi/schemas/ws/route-receipt-wire.schema.json`. The generated Python enum was updated by hand. The bundled TUI doesn't render receipts yet. |
@@ -547,8 +438,6 @@ fills), `execution-environments/README.md`, `computer-use/README.md` and the pro
 - **A masked field the page uncovers is blacked out, and a frame that can't be checked is dropped.** The managed browser
   obscures filled card and address fields in the page and checks them around every capture. A live view can therefore
   skip frames on a page that keeps changing its fields.
-- **Focus moving away mid-fill isn't a refusal.** The spec lists it as one. Values are written directly into the field
-  rather than typed, so focus doesn't affect where they go, and the fill still confirms the page kept them.
 - **Only an identifier is ever typed.** An identifier the page discards is typed as trusted input instead, as the spec
   allows. A password or card value the page discards is a refusal.
 - **Provider references resolve at catalog reset, not at an activation hook.** The harness has no separate
@@ -590,9 +479,8 @@ Spec: `cross-cutting/extensibility/mcp-client.md`, with `README.md`, `core/tool-
 - **SwiftAgentKit's types at the seam.** The harness uses the Kit's `JSONValue`, era, catalog and content types, and
   its era detection. EasyJSON can't represent `null`, so values are converted at the Tool System boundary, where a
   null member is left out.
-- **Refusing a request ends the call.** A modern server's `inputRequests` have no refusal, so a request for sampling,
-  or for a method the client doesn't know, fails the call with a fixed text. A link that is neither `https` nor
-  `http` on this machine is answered as cancelled.
+- **A link that can't be opened safely is answered as cancelled.** The person isn't asked about a link that is neither
+  `https` nor `http` on this machine, and the call goes on.
 - **Elicitation is offered to modern servers only.** A modern server's call ends while a person answers, so the wait
   can be parked and survive a restart. A legacy server asks inside an open call, which can't be parked, so the
   capability isn't declared to it. One that asks anyway is refused, and its call goes on.
@@ -637,15 +525,6 @@ Spec: `cross-cutting/extensibility/mcp-client.md`, with `README.md`, `core/tool-
   them. `MCPServerConnections.connect(configFileURL:)` does that by itself.
 - **Counters aren't published.** `MCPServerCounters` keeps per-server snapshots and logs era verdicts and demotions.
   It isn't wired to the lifecycle event stream or a REST route.
-
-### Questions for the spec
-
-- **What does a `200` with a JSON-RPC error mean during era detection?** The spec's table sends only a `400` without a
-  modern error on to `initialize`. Some legacy HTTP servers answer an unknown method with status `200` and "method not
-  found" in the body. SwiftAgentKit treats that as a refusal and tries `initialize`, so such servers connect. The
-  table should say so, or say that they need `protocol: legacy`.
-- **How does a client refuse an input request on the modern era?** The spec asks for sampling to be refused, and the
-  protocol has no such answer. The harness ends the call.
 
 ## Triggers
 
@@ -761,8 +640,6 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 1. **No compaction hooks.** The spec adds the workspace to `before_compaction` and `after_compaction`. Swift has no plugin
    hook system for them to run in.
 2. **No `sessionPatch`.** The spec renames its `permissionMode` to `mode`. Swift's slash commands have no such field.
-3. **Remotes that name a disk path, and shallow clones,** don't identify a project, because neither says the same thing on
-   another machine. Such a checkout gets an id of its own.
-4. **Agents' tasks don't report late after a Gateway crash.** A tool call that was with a device when the Gateway stopped
+3. **Agents' tasks don't report late after a Gateway crash.** A tool call that was with a device when the Gateway stopped
    gets its late report when the device is back. A task handed to an agent on a device ends as `interrupted`, and what
    the agent did isn't reported.
