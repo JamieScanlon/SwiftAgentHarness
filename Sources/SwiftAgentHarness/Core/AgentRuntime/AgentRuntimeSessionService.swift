@@ -167,7 +167,7 @@ public actor AgentRuntimeSessionService {
     }
 
     func cancelMessageStream() async {
-        cancelRuntimeMessageStream()
+        await cancelRuntimeMessageStream()
     }
 
     func serviceRuntimeSendMessageAndStreamResponse(
