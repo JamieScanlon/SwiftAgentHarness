@@ -190,7 +190,8 @@ public actor AgentRuntimeSessionService {
 
     /// Starts a run for `text`. `reservedRunID` is the id input admission reserved for it; `additionalUserMessages`
     /// are coalesced followups appended after the opening message, each its own user message. `inboundScreened`
-    /// skips the inbound guardrails for queued input, which admission already screened.
+    /// skips the inbound guardrails for queued input, which admission already screened; `blockedInput` says how a
+    /// block is answered otherwise.
     func sendMessageAndStreamResponse(
         _ text: String,
         images: [Message.Image],
@@ -200,6 +201,7 @@ public actor AgentRuntimeSessionService {
         additionalUserMessages: [Message] = [],
         inputMetadata: RunInputMetadata = RunInputMetadata(),
         inboundScreened: Bool = false,
+        blockedInput: BlockedInputHandling = .reply,
         durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         guard let conv = await modelConversation(id: conversationID) else {
@@ -215,6 +217,7 @@ public actor AgentRuntimeSessionService {
             additionalUserMessages: additionalUserMessages,
             inputMetadata: inputMetadata,
             inboundScreened: inboundScreened,
+            blockedInput: blockedInput,
             durableOpening: durableOpening
         )
     }
@@ -229,6 +232,7 @@ public actor AgentRuntimeSessionService {
         additionalUserMessages: [Message] = [],
         inputMetadata: RunInputMetadata = RunInputMetadata(),
         inboundScreened: Bool = false,
+        blockedInput: BlockedInputHandling = .reply,
         durableOpening: DurableRunOpening? = nil
     ) async throws -> ChatStreamResponse {
         let conversation = initial
@@ -252,6 +256,7 @@ public actor AgentRuntimeSessionService {
 
         var effectiveText = text
         var effectiveConfiguration = configurationApplyingInteractiveDefaults(configuration)
+        var acknowledgement: String?
 
         switch try await processControlInputBoundary(
             text: text,
@@ -264,15 +269,22 @@ public actor AgentRuntimeSessionService {
             effectiveText = modelText
             effectiveConfiguration.turnThinkingOverride = patch.turnThinkingOverride
             effectiveConfiguration.turnModelSlug = patch.turnModelSlug
-            if let preTurnAckContent, !preTurnAckContent.isEmpty {
-                try await savePreTurnAcknowledgement(preTurnAckContent, conversationID: conversation.id)
-            }
+            acknowledgement = preTurnAckContent
         case .passthrough:
             break
         }
 
-        if !inboundScreened, let blocked = await inboundGuardrailBlock(text: effectiveText, conversation: conversation) {
-            return blocked
+        // Before anything is written, so a refused input leaves no trace in the transcript.
+        if !inboundScreened, let ids = await inboundGuardrailBlockingIDs(text: effectiveText, conversation: conversation) {
+            switch blockedInput {
+            case .refuse:
+                throw InputAdmissionError.inputBlocked(guardrailIDs: ids)
+            case .reply:
+                return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
+            }
+        }
+        if let acknowledgement, !acknowledgement.isEmpty {
+            try await savePreTurnAcknowledgement(acknowledgement, conversationID: conversation.id)
         }
 
         let runID = reservedRunID ?? UUID()
@@ -331,6 +343,14 @@ public actor AgentRuntimeSessionService {
     struct RunOpening: Sendable {
         var anchorUserMessageID: UUID?
         var messageID: UUID
+    }
+
+    /// What a run start does with input an inbound guardrail blocks.
+    enum BlockedInputHandling: Sendable {
+        /// Admission owns the answer: the start throws `InputAdmissionError.inputBlocked`.
+        case refuse
+        /// The caller has only a reply stream, so the refusal is the reply.
+        case reply
     }
 
     /// What makes a run's opening durable before anything is acknowledged: the in-flight record (with its
@@ -937,15 +957,9 @@ extension AgentRuntimeSessionService: AgentRuntimeStreamingServicing {}
 // MARK: - Decision consumers at the turn boundary
 
 extension AgentRuntimeSessionService {
-    /// Inbound guardrail battery. A `block` verdict answers the turn without calling the model or saving the
-    /// message; `review` lets it through (the battery logs and records it). Child conversations are skipped because
-    /// their input is the parent model's own output.
-    func inboundGuardrailBlock(text: String, conversation: ModelConversation) async -> ChatStreamResponse? {
-        guard let ids = await inboundGuardrailBlockingIDs(text: text, conversation: conversation) else { return nil }
-        return Self.immediateTextResponse(GuardrailDecisionBattery.blockedInboundReply(ids), conversationID: conversation.id)
-    }
-
-    /// The ids of the inbound guardrails that block `text`, or `nil` when it may go through.
+    /// The ids of the inbound guardrails that block `text`, or `nil` when it may go through; `review` lets it through
+    /// (the battery logs and records it). Child conversations are skipped because their input is the parent model's
+    /// own output.
     func inboundGuardrailBlockingIDs(text: String, conversation: ModelConversation) async -> [String]? {
         guard let battery = deps.decisionConsumers.guardrails, conversation.parentConversationID == nil else { return nil }
         let patches = await DecisionRolePatchLoader.patches(for: conversation, modeRegistry: deps.modeRegistry, logger: deps.logger)

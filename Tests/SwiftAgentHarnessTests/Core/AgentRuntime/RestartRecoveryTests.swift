@@ -490,7 +490,7 @@ struct RestartRecoveryDerivationTests {
             try marker(.orphaned(runId: r2, cause: .shutdown, lastSeenAt: now, recoveredAt: now, action: .continued, reason: nil), sequence: 3),
             try marker(.restartContinued(runId: r3, continuesRunId: r2, actingAs: "a"), sequence: 4),
             try marker(.orphaned(runId: r3, cause: .crash, lastSeenAt: now, recoveredAt: now, action: .continued, reason: nil), sequence: 5),
-            try marker(.continued(runId: r4, continuesRunId: r3, requestedBy: "a"), sequence: 6),
+            try marker(.continued(runId: r4, continuesRunId: r3, requestedBy: "a", actingAs: "a"), sequence: 6),
         ]
         let scan = TranscriptRecoveryScan(entries: entries)
         #expect(scan.crashRestarts(endingAt: r1) == 1)
@@ -503,7 +503,7 @@ struct RestartRecoveryDerivationTests {
     @Test("the restart notice renders at a restart continuation's marker, and never for a requested continue")
     func noticeRendersForRestartOnly() throws {
         let restart = try marker(.restartContinued(runId: UUID(), continuesRunId: UUID(), actingAs: "a"), sequence: 1)
-        let requested = try marker(.continued(runId: UUID(), continuesRunId: UUID(), requestedBy: "a"), sequence: 2)
+        let requested = try marker(.continued(runId: UUID(), continuesRunId: UUID(), requestedBy: "a", actingAs: "a"), sequence: 2)
         let notice = try #require(RestartNotice.message(for: restart))
         #expect(notice.role == .system)
         #expect(HarnessInjectedMessageMetadata.isHarnessInjected(notice))

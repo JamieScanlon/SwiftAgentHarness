@@ -13,7 +13,10 @@ struct InputAdmissionErrorBody: Codable, Sendable, Equatable {
     var maxPending: Int?
     var inputId: UUID?
     var lifecycle: String?
+    /// Only an owner is told which guardrail fired.
     var guardrailIds: [String]?
+    /// Why a run chain's opener could not be acted for, such as `no_requester_capture`.
+    var reason: String?
 }
 
 /// `GET /conversations/{id}/inputs` entry. `content` and `idempotencyKey` are present only for the submitter or an owner.
@@ -222,7 +225,14 @@ enum APIInputAdmissionHTTP {
     }
 
     /// Maps admission failures to their HTTP status and body. `nil` for errors this layer does not own.
-    static func errorResponse(for error: Error, conversationID: UUID, resourceURL: String, ifMatch: String?) -> Response? {
+    /// `callerIsOwner` is the verdict for whoever sent the request; anything but a known owner gets no guardrail ids.
+    static func errorResponse(
+        for error: Error,
+        conversationID: UUID,
+        resourceURL: String,
+        ifMatch: String?,
+        callerIsOwner: Bool? = nil
+    ) -> Response? {
         if case let ConversationServiceError.conversationRunInProgress(_, activeRunID) = error {
             return errorResponse(for: InputAdmissionError.runInProgress(activeRunID: activeRunID), conversationID: conversationID, resourceURL: resourceURL, ifMatch: ifMatch)
         }
@@ -256,13 +266,14 @@ enum APIInputAdmissionHTTP {
         case .idempotencyKeyReused:
             status = .unprocessableEntity
         case let .inputBlocked(guardrailIDs):
-            body.guardrailIds = guardrailIDs
+            if callerIsOwner == true { body.guardrailIds = guardrailIDs }
             status = .unprocessableEntity
         case .invalidRequest, .requestIdMismatch:
             status = .badRequest
-        case .requesterNotAuthorized:
+        case let .requesterNotAuthorized(reason):
+            body.reason = reason
             status = .forbidden
-        case let .shuttingDown(retryAfterSeconds):
+        case let .shuttingDown(retryAfterSeconds), let .authorityUnavailable(retryAfterSeconds):
             var headers = HTTPHeaders()
             headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
             return json(.serviceUnavailable, body, extraHeaders: headers)
@@ -290,9 +301,12 @@ enum APIInputAdmissionHTTP {
         case .invalidRequest(let reason): reason
         case .conversationNotActive(let lifecycle): "Conversation is \(lifecycle.rawValue)."
         case .runPreconditionFailed: "The asserted run is not the one in flight."
-        case .inputBlocked(let ids): GuardrailDecisionBattery.blockedInboundReply(ids)
+        case .inputBlocked: "This message wasn't sent to the assistant because a guardrail blocked it."
         case .shuttingDown: "The process is shutting down. Retry with the same request id."
+        case .requesterNotAuthorized(InputAdmissionError.noRequesterCapture):
+            "Nobody is on record as having opened this run, so it can't be continued. Send new input instead."
         case .requesterNotAuthorized(let reason): "The run chain's original requester is no longer authorized (\(reason))."
+        case .authorityUnavailable: "The original requester's authority can't be checked right now. Retry with the same request id."
         case .requestIdMismatch: "The Idempotency-Key header and the requestId field differ."
         }
     }

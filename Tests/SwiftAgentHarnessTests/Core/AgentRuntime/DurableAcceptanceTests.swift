@@ -62,7 +62,6 @@ struct DurableAcceptanceTests {
                 conversationId: conversationID,
                 inputs: [withMark],
                 idempotency: [],
-                runChains: [],
                 inFlight: InFlightRunRecord(
                     runId: runID,
                     inputId: queued.inputId,

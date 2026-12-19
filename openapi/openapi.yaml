@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SwiftAgentHarness HTTP API
-  version: 1.46.0
+  version: 1.47.0
   description: |
     Control plane for SwiftAgentHarness (Vapor `/api` group). Does not include WebSocket `/ws` —
     see `asyncapi.yaml` and `schemas/ws/` for harness-shaped envelopes.
@@ -119,6 +119,8 @@ info:
     not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` with a `nonce` when `verification` would do).
 
     **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
+
+    **v1.47.0:** **`POST /conversations/{id}/messages`**: **422** `InputBlocked` now also answers input that would have started a run, and gives `guardrailIds` only to an owner; `RequesterNotAuthorized` carries **`reason`**; **503** `AuthorityUnavailable` for a `continue` whose original sender can't be checked right now; strict mode takes `If-Match: *` only with a request id.
 
 servers:
   - url: "{origin}/api"
@@ -1678,12 +1680,15 @@ paths:
         `kind: "continue"` carries no content. It opens a new run that resumes the latest errored, cancelled, or
         bounded run, acting with that run chain's original sender's trust; with nothing to resume it releases held
         inputs; with neither it returns **409 NothingToContinue**. Only the chain's original sender or an owner may
-        continue it.
+        continue it, and the original sender's authority is checked again first. `runOptions` may set the model and a
+        fresh `maxIterations`, and can only narrow the tools; without a `maxIterations` the resumed run's applies.
 
-        Inbound guardrails run at admission for input that would queue, so a blocked input is refused with
-        **422 InputBlocked** rather than queued.
+        Inbound guardrails run at admission, so a blocked input is refused with **422 InputBlocked** whether it would
+        have queued or started a run. Nothing is queued or appended.
 
-        Send `If-Match: "run-<runId>"` to assert which run is in flight when steering or queueing against it.
+        Send `If-Match: "run-<runId>"` to assert which run is in flight when steering or queueing against it. In
+        strict mode `If-Match: *`, which asserts nothing, is accepted only together with a request id (**428**
+        otherwise).
 
         Send a request id (`Idempotency-Key` header or `requestId` body field) so a retry after a lost response or a
         restart is answered with the original response instead of admitting the input twice. The id is stored in the
@@ -1727,8 +1732,9 @@ paths:
         "403":
           description: |
             `ContinueForbidden`: the caller may not resume this run chain. `RequesterNotAuthorized`: a `continue`
-            whose chain opener's captured authority no longer holds; the caller can send new input under their own
-            authority instead.
+            whose chain opener's captured authority no longer holds, or whose opener isn't on record (`reason`
+            `no_requester_capture`). Held inputs stay held; the caller can send new input under their own authority
+            instead.
           content:
             application/json:
               schema:
@@ -1753,7 +1759,7 @@ paths:
         "422":
           description: |
             `IdempotencyKeyReused`: the key was repeated with a different body. `InputBlocked`: an inbound guardrail
-            refused input that would have queued (body includes `guardrailIds`).
+            refused the input; `message` is safe to show the sender, and only an owner gets `guardrailIds`.
           content:
             application/json:
               schema:
@@ -1765,7 +1771,10 @@ paths:
               schema:
                 $ref: "#/components/schemas/HTTPPreconditionRequiredBody"
         "503":
-          description: "`ShuttingDown`: the process is draining for a restart. Retry with the same request id after `Retry-After`."
+          description: |
+            `ShuttingDown`: the process is draining for a restart. `AuthorityUnavailable`: the authority of the run
+            chain's original sender couldn't be checked for a `continue`. Retry either with the same request id after
+            `Retry-After`.
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
@@ -5231,6 +5240,7 @@ components:
             - InputBlocked
             - ShuttingDown
             - RequesterNotAuthorized
+            - AuthorityUnavailable
             - RequestIdMismatch
         message:
           type: string
@@ -5254,8 +5264,12 @@ components:
           enum: [archived, suspended, deleted]
         guardrailIds:
           type: array
+          description: The guardrails that blocked the input. Only an owner is told.
           items:
             type: string
+        reason:
+          type: string
+          description: Why a run chain's original sender could not be acted for, such as `no_requester_capture`.
 
     InputDelivery:
       type: string

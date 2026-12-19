@@ -28,24 +28,27 @@ extension AgentRuntimeSessionService {
             conversationID: conversationID,
             filter: ConversationRunListFilter(limit: 1)
         ).runs.first
-        guard let latest,
+        // Authority comes first: a refused `continue` releases nothing and learns nothing about the run.
+        var resumed: (last: LastRunRecord, chainOpener: InputSubmitter)?
+        if let latest {
+            resumed = try await authorityToContinue(latest.id, sender: command.submitter, conversation: conversation)
+        }
+        guard let latest, let resumed,
               Self.continuableOutcomes.contains(latest.outcome),
               Self.headHasWorkToResume(conversation.messages)
         else {
             guard await admission.hasHeldInputs(conversationID: conversationID) else {
                 throw InputAdmissionError.nothingToContinue
             }
+            guard command.runOptions?.isEmpty != false else {
+                throw InputAdmissionError.invalidRequest(
+                    reason: "no run to continue: held inputs keep the run options they were sent with, so runOptions can't apply"
+                )
+            }
             return try await releaseHeldInputsForContinue(command, conversationID: conversationID)
         }
 
-        let chain = await admission.runChain(conversationID: conversationID, runID: latest.id)
-        let chainOpener = chain?.chainOpener
-            ?? InputSubmitter(principal: InputSubmitter.localPrincipal, inputTrustRaw: nil, senderIsOwner: nil, origin: .interactive)
-        guard command.submitter.isOwner || command.submitter.principal == chainOpener.principal else {
-            throw InputAdmissionError.continueForbidden
-        }
-
-        let runOptions = PendingInputRunOptions(continuing: chain?.runOptions, override: command.runOptions)
+        let runOptions = PendingInputRunOptions(continuing: resumed.last.runOptions, override: command.runOptions)
         let runID = UUID()
         let markerID = UUID()
         let body = AppendInputResponseBody(.started(inputID: UUID(), runID: runID, messageID: markerID))
@@ -54,8 +57,7 @@ extension AgentRuntimeSessionService {
         }
         _ = try await admission.reserveContinue(
             conversationID: conversationID,
-            chainOpener: chainOpener,
-            runOptions: runOptions,
+            chainOpener: resumed.chainOpener,
             traits: await admissionRunTraits(for: conversation),
             unregisteredActiveRunID: await unregisteredActiveRunID(conversationID: conversationID),
             reservedRequest: requestBinding.map { ($0, body) },
@@ -69,12 +71,12 @@ extension AgentRuntimeSessionService {
         // Run start is the continued run's first steering boundary: held steers meant for this work land here.
         let heldSteers = await admission.drainSteering(conversationID: conversationID, runID: runID, closeIfEmpty: false)
 
-        let configuration = Self.turnConfiguration(continuing: chainOpener, runOptions: runOptions, request: command)
+        let configuration = Self.turnConfiguration(continuing: resumed.chainOpener, runOptions: runOptions, request: command)
         let durable = DurableRunOpening(
             inFlight: InFlightRunRecord(
                 runId: runID,
                 processEpoch: deps.restartRecovery.epoch,
-                requester: RequesterCapture(submitter: chainOpener, originSurface: command.configuration.originSurface),
+                requester: resumed.last.requester,
                 openedBy: .continue,
                 continueCause: .request,
                 continuesRunId: latest.id,
@@ -121,6 +123,7 @@ extension AgentRuntimeSessionService {
                         runId: runID,
                         continuesRunId: latest.id,
                         requestedBy: command.submitter.principal,
+                        actingAs: resumed.last.requester.principal,
                         id: markerID
                     )
                 )
@@ -162,6 +165,29 @@ extension AgentRuntimeSessionService {
         return AppendInputOutcome(response: body, stream: stream)
     }
 
+    /// Whose authority a `continue` of `runID` acts under, if `sender` may revive it: the run chain's opener, checked
+    /// again as restart recovery checks them. Nobody is assumed when no opener is on record.
+    private func authorityToContinue(
+        _ runID: UUID,
+        sender: InputSubmitter,
+        conversation: ModelConversation
+    ) async throws -> (last: LastRunRecord, chainOpener: InputSubmitter) {
+        guard let last = await deps.inputAdmission.lastRun(conversationID: conversation.id, runID: runID) else {
+            throw InputAdmissionError.requesterNotAuthorized(reason: InputAdmissionError.noRequesterCapture)
+        }
+        guard sender.isOwner || sender.principal == last.requester.principal else {
+            throw InputAdmissionError.continueForbidden
+        }
+        switch await checkRequesterAuthority(last.requester, conversation: conversation) {
+        case .holds(let verdict):
+            return (last, last.requester.submitter(ownerVerdict: .some(verdict)))
+        case .revoked(let reason):
+            throw InputAdmissionError.requesterNotAuthorized(reason: reason)
+        case .unavailable:
+            throw InputAdmissionError.authorityUnavailable(retryAfterSeconds: Self.continueAuthorityRetryAfterSeconds)
+        }
+    }
+
     /// With no run to resume, a `continue` releases held inputs: they drain as followups in acceptance order.
     private func releaseHeldInputsForContinue(_ command: AppendInputCommand, conversationID: UUID) async throws -> AppendInputOutcome {
         let admission = deps.inputAdmission
@@ -199,6 +225,8 @@ extension AgentRuntimeSessionService {
         )
         return AppendInputOutcome(response: body)
     }
+
+    static let continueAuthorityRetryAfterSeconds = 5
 
     static let continuableOutcomes: Set<ConversationRunOutcome> = [.errored, .cancelled, .bounded]
 

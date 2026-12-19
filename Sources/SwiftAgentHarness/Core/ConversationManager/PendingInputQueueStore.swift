@@ -10,26 +10,26 @@ struct PendingInputIdempotencyRecord: Codable, Sendable, Equatable {
     var expiresAt: Date
 }
 
-/// The original opener of the run chain a run belongs to, which `continue` authority keys on.
-struct PendingInputRunChain: Codable, Sendable, Equatable {
+/// What outlives the conversation's latest run once it ends: whose authority it ran under, which a later `continue` of
+/// it needs, and the options it opened with, which that `continue` inherits. Private, like the in-flight record.
+struct LastRunRecord: Codable, Sendable, Equatable {
     var runId: UUID
-    var chainOpener: InputSubmitter
-    /// The run options the run opened with, which a `continue` of it inherits.
+    /// The run chain's opener: a continued run's in-flight record carries the opener's capture, never the sender's.
+    var requester: RequesterCapture
     var runOptions: PendingInputRunOptions?
 }
 
-/// One conversation's durable admission state: the pending queue, retained idempotency keys, and the chain openers
-/// of its most recent runs.
+/// One conversation's durable admission state: the pending queue, retained idempotency keys, the run in flight with
+/// its waits, and the requester of the run that ended last.
 struct PendingInputQueueRecord: Codable, Sendable, Equatable {
-    static let retainedRunChains = 16
-
     var conversationId: UUID
     var inputs: [PendingInput]
     var idempotency: [PendingInputIdempotencyRecord]
-    var runChains: [PendingInputRunChain]
     /// The open run's private recovery record. Kept in the same catalog value as the queue and the request ids,
     /// so a followup start (queue entry, in-flight record, request id) commits in one write.
     var inFlight: InFlightRunRecord?
+    /// Kept until a later run ends. Readers match it by run id, so a run that ended without a capture has none.
+    var lastRun: LastRunRecord?
     /// The open run's stored waits. A park outlives the process that wrote it; only a wake reruns its call.
     var parks: [ParkRecord]
     /// Signal values committed for the open run, and its keys that closed.
@@ -39,18 +39,33 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         conversationId: UUID,
         inputs: [PendingInput] = [],
         idempotency: [PendingInputIdempotencyRecord] = [],
-        runChains: [PendingInputRunChain] = [],
         inFlight: InFlightRunRecord? = nil,
+        lastRun: LastRunRecord? = nil,
         parks: [ParkRecord] = [],
         signals: [StoredSignal] = []
     ) {
         self.conversationId = conversationId
         self.inputs = inputs
         self.idempotency = idempotency
-        self.runChains = runChains
         self.inFlight = inFlight
+        self.lastRun = lastRun
         self.parks = parks
         self.signals = signals
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case conversationId, inputs, idempotency, inFlight, lastRun, parks, signals
+    }
+
+    /// What stores written before ``LastRunRecord`` kept instead: the openers of recent runs, newest last.
+    private enum LegacyCodingKeys: String, CodingKey {
+        case runChains
+    }
+
+    private struct LegacyRunChain: Decodable {
+        var runId: UUID
+        var chainOpener: InputSubmitter
+        var runOptions: PendingInputRunOptions?
     }
 
     init(from decoder: any Decoder) throws {
@@ -58,20 +73,25 @@ struct PendingInputQueueRecord: Codable, Sendable, Equatable {
         conversationId = try c.decode(UUID.self, forKey: .conversationId)
         inputs = try c.decodeIfPresent([PendingInput].self, forKey: .inputs) ?? []
         idempotency = try c.decodeIfPresent([PendingInputIdempotencyRecord].self, forKey: .idempotency) ?? []
-        runChains = try c.decodeIfPresent([PendingInputRunChain].self, forKey: .runChains) ?? []
         inFlight = try c.decodeIfPresent(InFlightRunRecord.self, forKey: .inFlight)
+        lastRun = try c.decodeIfPresent(LastRunRecord.self, forKey: .lastRun)
         parks = try c.decodeIfPresent([ParkRecord].self, forKey: .parks) ?? []
         signals = try c.decodeIfPresent([StoredSignal].self, forKey: .signals) ?? []
+        if lastRun == nil,
+           let chain = try decoder.container(keyedBy: LegacyCodingKeys.self).decodeIfPresent([LegacyRunChain].self, forKey: .runChains)?.last {
+            lastRun = LastRunRecord(runId: chain.runId, requester: RequesterCapture(submitter: chain.chainOpener), runOptions: chain.runOptions)
+        }
     }
 
-    var isEmpty: Bool { inputs.isEmpty && idempotency.isEmpty && runChains.isEmpty && inFlight == nil && parks.isEmpty && signals.isEmpty }
+    var isEmpty: Bool {
+        inputs.isEmpty && idempotency.isEmpty && inFlight == nil && lastRun == nil && parks.isEmpty && signals.isEmpty
+    }
 
-    mutating func rememberRunChain(_ chain: PendingInputRunChain) {
-        runChains.removeAll { $0.runId == chain.runId }
-        runChains.append(chain)
-        if runChains.count > Self.retainedRunChains {
-            runChains.removeFirst(runChains.count - Self.retainedRunChains)
-        }
+    /// Clears the in-flight record of a run that reached its terminal entry, keeping its requester as ``lastRun``.
+    mutating func retireInFlight(runID: UUID) {
+        guard let ended = inFlight, ended.runId == runID else { return }
+        lastRun = ended.requester.map { LastRunRecord(runId: runID, requester: $0, runOptions: ended.runOptions) }
+        inFlight = nil
     }
 }
 

@@ -2426,7 +2426,20 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         let currentETag = APILayer.messageTailETag(lastMessageID: currentTailMessageID)
         let ifMatch = APILayer.ifMatchHeader(from: req.headers)
         let resourceURL = "/api/conversations/\(routingConversationID.uuidString)/messages"
-        if dependencies.httpPreconditions.strictMode, ifMatch == nil {
+        let requestID: String?
+        do {
+            requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: chatRequest.requestId)
+        } catch {
+            return APIInputAdmissionHTTP.errorResponse(
+                for: error,
+                conversationID: routingConversationID,
+                resourceURL: resourceURL,
+                ifMatch: ifMatch
+            ) ?? APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
+        }
+        // `*` asserts nothing about the log, so only a request id keeps a retry from posting twice.
+        let assertsNothing = ifMatch?.trimmingCharacters(in: .whitespaces) == "*" && requestID == nil
+        if dependencies.httpPreconditions.strictMode, ifMatch == nil || assertsNothing {
             return APILayer.preconditionRequiredResponse(resourceUrl: resourceURL, currentETag: currentETag)
         }
         // `run-<id>` asserts which run is in flight (checked under admission); `msg-<id>` asserts the log tail.
@@ -2495,17 +2508,6 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             authSource: APIInputAdmissionHTTP.authSource(source: source, origin: origin),
             automation: source?.automation
         )
-        let requestID: String?
-        do {
-            requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: chatRequest.requestId)
-        } catch {
-            return APIInputAdmissionHTTP.errorResponse(
-                for: error,
-                conversationID: routingConversationID,
-                resourceURL: resourceURL,
-                ifMatch: ifMatch
-            ) ?? APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
-        }
         let command = AppendInputCommand(
             conversationID: routingConversationID,
             kind: kind,
@@ -2537,7 +2539,8 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
                 for: error,
                 conversationID: routingConversationID,
                 resourceURL: resourceURL,
-                ifMatch: ifMatch
+                ifMatch: ifMatch,
+                callerIsOwner: senderIsOwner
             ) {
                 return response
             }

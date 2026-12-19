@@ -179,6 +179,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                     configuration: Configuration(runtimeConfiguration: configuration),
                     reservedRunID: runID,
                     inputMetadata: RunInputMetadata(opening: .input(.start, inputId: inputID)),
+                    blockedInput: .refuse,
                     durableOpening: durable
                 )
             } catch {
@@ -186,7 +187,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
                 throw Self.admissionError(for: error)
             }
             guard stream.runID == runID, let messageID = stream.messageID else {
-                // A control input or a guardrail answered without opening a run.
+                // A control input answered without opening a run.
                 await deps.inputAdmission.abandonReservation(conversationID: conversation.id, runID: runID)
                 let body = AppendInputResponseBody(.started(inputID: inputID, runID: stream.runID ?? runID, messageID: stream.messageID ?? UUID()))
                 return AppendInputOutcome(response: body, stream: stream)
@@ -592,7 +593,7 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
 
     /// Checks a captured requester against current state through the host's authority checker.
     func checkRequesterAuthority(_ capture: RequesterCapture?, conversation: ModelConversation) async -> RequesterAuthorityVerdict {
-        guard let capture else { return .revoked(reason: "no_requester_capture") }
+        guard let capture else { return .revoked(reason: InputAdmissionError.noRequesterCapture) }
         let context = RequesterAuthorityContext(
             conversationID: conversation.id,
             ownerAccountID: conversation.ownerAccountID,

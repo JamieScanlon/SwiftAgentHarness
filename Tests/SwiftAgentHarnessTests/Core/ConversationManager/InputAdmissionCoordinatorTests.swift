@@ -559,33 +559,70 @@ struct InputAdmissionQueueTests {
         #expect(await second.pendingInputs(conversationID: conversationID).map(\.content.text) == ["survives"])
     }
 
-    @Test("A run's chain opener and run options outlive the coordinator, so a later continue inherits them")
-    func runChainIsDurable() async throws {
+    @Test("An ended run's requester and options outlive the coordinator until a later run ends")
+    func lastRunIsDurable() async throws {
         let store = InMemoryPendingInputQueueStore()
         let conversationID = UUID()
         let options = PendingInputRunOptions(modelSlug: "m-1", maxIterations: 4, toolWhitelist: ["read_file"])
         let first = InputAdmissionCoordinator(store: store)
-        let decision = try await first.admit(S.request(conversationID: conversationID, submitter: S.bob, runOptions: options))
-        guard case .start(_, let runID, _) = decision else {
-            Issue.record("expected a run start, got \(decision)")
-            return
-        }
+        let runID = try await S.startRun(first, conversationID: conversationID)
+        await first.recordRunOpening(
+            conversationID: conversationID,
+            inFlight: InFlightRunRecord(
+                runId: runID, processEpoch: "e1", requester: RequesterCapture(submitter: S.bob), openedBy: .input, runOptions: options
+            ),
+            request: nil,
+            response: nil
+        )
+        #expect(await first.lastRun(conversationID: conversationID, runID: runID) == nil)
+        _ = await first.runEnded(conversationID: conversationID, runID: runID, disposition: .errored)
 
         let second = InputAdmissionCoordinator(store: store)
-        let chain = try #require(await second.runChain(conversationID: conversationID, runID: runID))
-        #expect(chain.chainOpener.principal == "bob")
-        #expect(chain.runOptions == options)
+        let last = try #require(await second.lastRun(conversationID: conversationID, runID: runID))
+        #expect(last.requester.principal == "bob")
+        #expect(last.runOptions == options)
+        #expect(await second.lastRun(conversationID: conversationID, runID: UUID()) == nil)
+        #expect(await second.inFlightRecord(conversationID: conversationID) == nil)
     }
 
-    @Test("A queued followup's run options travel to the run it opens")
-    func followupRunChainKeepsOptions() async throws {
-        let coordinator = InputAdmissionCoordinator(store: InMemoryPendingInputQueueStore())
+    @Test("A run that ended with no requester on record leaves none for a later continue")
+    func uncapturedRunLeavesNoLastRun() async throws {
+        let coordinator = InputAdmissionCoordinator()
         let conversationID = UUID()
-        let options = PendingInputRunOptions(maxIterations: 2)
-        let runID = try await S.startRun(coordinator, conversationID: conversationID)
-        _ = try await coordinator.admit(S.request(conversationID: conversationID, delivery: .followup, runOptions: options))
-        let next = try #require(await coordinator.runEnded(conversationID: conversationID, runID: runID, disposition: .completed))
-        #expect(await coordinator.runChain(conversationID: conversationID, runID: next.runID)?.runOptions == options)
+        for requester in [RequesterCapture(submitter: S.alice), nil] {
+            let runID = try await S.startRun(coordinator, conversationID: conversationID)
+            await coordinator.recordRunOpening(
+                conversationID: conversationID,
+                inFlight: InFlightRunRecord(runId: runID, processEpoch: "e1", requester: requester, openedBy: .input),
+                request: nil,
+                response: nil
+            )
+            _ = await coordinator.runEnded(conversationID: conversationID, runID: runID, disposition: .errored)
+            #expect(await coordinator.lastRun(conversationID: conversationID, runID: runID)?.requester.principal == requester?.principal)
+        }
+    }
+
+    @Test("A store written with run chains gives its newest chain as the last run")
+    func legacyRunChainsDecode() throws {
+        struct Legacy: Encodable {
+            struct Chain: Encodable {
+                var runId: UUID
+                var chainOpener: InputSubmitter
+                var runOptions: PendingInputRunOptions?
+            }
+            var conversationId = UUID()
+            var runChains: [Chain]
+        }
+        let newest = UUID()
+        let data = try JSONEncoder().encode(Legacy(runChains: [
+            .init(runId: UUID(), chainOpener: S.alice),
+            .init(runId: newest, chainOpener: S.bob, runOptions: PendingInputRunOptions(maxIterations: 3)),
+        ]))
+        let record = try JSONDecoder().decode(PendingInputQueueRecord.self, from: data)
+        #expect(record.lastRun?.runId == newest)
+        #expect(record.lastRun?.requester.principal == "bob")
+        #expect(record.lastRun?.runOptions?.maxIterations == 3)
+        #expect(try JSONDecoder().decode(PendingInputQueueRecord.self, from: JSONEncoder().encode(record)) == record)
     }
 
     @Test("The catalog store round-trips a record through state_meta")

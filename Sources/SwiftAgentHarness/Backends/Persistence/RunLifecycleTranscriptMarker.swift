@@ -38,7 +38,8 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     var requestedBy: String?
     /// `run_continued`: `request` or `restart`. `run_orphaned`: `crash` or `shutdown`.
     var cause: String?
-    /// `run_continued` with cause `restart`: the requester principal the continuation acts for.
+    /// `run_continued`: the chain opener's principal, whom the continued run acts for. Authority over the run is tested
+    /// against it, never against `requestedBy`.
     var actingAs: String?
     /// `run_orphaned`: when the interrupted run was last known to be alive.
     var lastSeenAt: Date?
@@ -87,10 +88,14 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         runId: UUID,
         continuesRunId: UUID,
         requestedBy: String,
+        actingAs: String,
+        cause: RunContinueCause = .request,
         id: UUID = UUID(),
         createdAt: Date = Date()
     ) -> RunLifecycleTranscriptMarkerPayload {
         var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_continued, runId: runId, createdAt: createdAt)
+        payload.cause = cause.rawValue
+        payload.actingAs = actingAs
         payload.id = id
         payload.continuesRunId = continuesRunId
         payload.requestedBy = requestedBy
@@ -105,10 +110,15 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         id: UUID = UUID(),
         createdAt: Date = Date()
     ) -> RunLifecycleTranscriptMarkerPayload {
-        var payload = continued(runId: runId, continuesRunId: continuesRunId, requestedBy: harnessRequester, id: id, createdAt: createdAt)
-        payload.cause = RunContinueCause.restart.rawValue
-        payload.actingAs = actingAs
-        return payload
+        continued(
+            runId: runId,
+            continuesRunId: continuesRunId,
+            requestedBy: harnessRequester,
+            actingAs: actingAs,
+            cause: .restart,
+            id: id,
+            createdAt: createdAt
+        )
     }
 
     /// The `requestedBy` of a continuation the harness sent itself.

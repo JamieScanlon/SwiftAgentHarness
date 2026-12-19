@@ -151,6 +151,14 @@ struct InputAdmissionHost {
         (try? await host.listMessages(conversationID: conversationID)) ?? []
     }
 
+    func markers() async -> [RunLifecycleTranscriptMarkerPayload] {
+        let entries = (try? await runtime.deps.persistenceDomain.readTranscriptEntries(conversationID: conversationID, request: .full)) ?? []
+        return entries.sorted { $0.sequence < $1.sequence }.compactMap { entry in
+            guard entry.type == .custom else { return nil }
+            return try? RunLifecycleTranscriptMarkerPayload.decode(from: entry.payloadJSON)
+        }
+    }
+
     func pending() async -> [PendingInput] {
         await runtime.pendingInputsForAPI(conversationID: conversationID)
     }
@@ -449,6 +457,24 @@ struct AgentRuntimeAdmissionScreeningTests {
         #expect(await fixture.llm.answeredUserTexts == ["hold first"])
     }
 
+    @Test("input that would start a run is refused before anything is written, and the conversation stays usable")
+    func blockedStartIsRefused() async throws {
+        let fixture = try await InputAdmissionHost.make(guardrails: Self.secretsBattery(counter: CallCounter()))
+        let before = await fixture.messages().count
+        await #expect(throws: InputAdmissionError.inputBlocked(guardrailIDs: ["secrets"])) {
+            _ = try await fixture.append("my key is sk-live-123", idempotencyKey: "k1")
+        }
+        #expect(await fixture.messages().count == before)
+        #expect(await fixture.latestRun() == nil)
+        #expect(await fixture.runtime.inFlightRunID(conversationID: fixture.conversationID) == nil)
+        #expect(await fixture.inputEvents(.inputReceived).isEmpty)
+
+        let next = try await fixture.append("no secrets here")
+        #expect(next.response.disposition == "started")
+        await fixture.awaitIdle()
+        #expect(await fixture.llm.answeredUserTexts == ["no secrets here"])
+    }
+
     @Test("a queued followup is screened once, at admission, not again at delivery")
     func queuedInputIsScreenedOnce() async throws {
         let counter = CallCounter()
@@ -472,7 +498,7 @@ struct AgentRuntimeAdmissionScreeningTests {
 
 @Suite("Continued run options")
 struct ContinuedRunOptionsTests {
-    @Test("a continued run inherits the resumed run's options; the caller swaps the model and can only narrow tools")
+    @Test("a continued run inherits the resumed run's options; the caller sets the model and cap and can only narrow tools")
     func inheritance() {
         let inherited = PendingInputRunOptions(modelSlug: "m-1", maxIterations: 4, toolWhitelist: ["read_file", "grep", "edit"])
         #expect(PendingInputRunOptions(continuing: inherited, override: nil) == inherited)
@@ -480,13 +506,13 @@ struct ContinuedRunOptionsTests {
             PendingInputRunOptions(
                 continuing: inherited,
                 override: PendingInputRunOptions(modelSlug: "m-2", maxIterations: 99, toolWhitelist: ["edit", "read_file", "shell"])
-            ) == PendingInputRunOptions(modelSlug: "m-2", maxIterations: 4, toolWhitelist: ["read_file", "edit"])
+            ) == PendingInputRunOptions(modelSlug: "m-2", maxIterations: 99, toolWhitelist: ["read_file", "edit"])
         )
         #expect(
             PendingInputRunOptions(continuing: nil, override: PendingInputRunOptions(maxIterations: 9, toolWhitelist: ["grep"]))
-                == PendingInputRunOptions(toolWhitelist: ["grep"])
+                == PendingInputRunOptions(maxIterations: 9, toolWhitelist: ["grep"])
         )
-        #expect(PendingInputRunOptions(continuing: nil, override: PendingInputRunOptions(maxIterations: 9)) == nil)
+        #expect(PendingInputRunOptions(continuing: nil, override: nil) == nil)
     }
 
     @Test("the continued turn applies the resolved options with the chain opener's trust")
@@ -561,6 +587,91 @@ struct AgentRuntimeContinueTests {
         #expect(byOwner.response.disposition == "started")
         await fixture.awaitIdle()
         #expect(await fixture.llm.answeredUserTexts == ["flaky start"])
+    }
+
+    @Test("a run continued by an owner still belongs to its opener, on its marker and for the next continue")
+    func continuedRunActsAsOpener() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("flaky start")
+        await fixture.awaitIdle()
+        let byOwner = try await fixture.continueRun(from: InputAdmissionHost.submitter("bob", owner: true))
+        await fixture.awaitIdle()
+        let continuedRunID = try #require(byOwner.response.runId)
+        let last = await fixture.runtime.deps.inputAdmission.lastRun(conversationID: fixture.conversationID, runID: continuedRunID)
+        #expect(last?.requester.principal == "alice")
+        let marker = try #require(await fixture.markers().last { $0.customType == "run_continued" })
+        #expect(marker.requestedBy == "bob")
+        #expect(marker.actingAs == "alice")
+
+        await #expect(throws: InputAdmissionError.continueForbidden) {
+            _ = try await fixture.continueRun(from: InputAdmissionHost.submitter("bob"))
+        }
+        await fixture.llm.heal()
+        #expect(try await fixture.continueRun().response.disposition == "started")
+        await fixture.awaitIdle()
+    }
+
+    @Test("with no opener on record a continue is refused, for an owner too, and held inputs stay held")
+    func continueWithoutCaptureRefuses() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        let opened = try await fixture.append("hold flaky")
+        _ = try await fixture.append("behind", delivery: .followup)
+        await fixture.runtime.deps.inputAdmission.updateInFlight(
+            conversationID: fixture.conversationID, runID: try #require(opened.response.runId)
+        ) { $0.requester = nil }
+        await fixture.llm.release()
+        await waitUntil(timeoutMS: 10_000) { await fixture.pending().first?.state == PendingInputState.held }
+        await fixture.awaitIdle()
+
+        for sender in [InputAdmissionHost.submitter("alice"), InputAdmissionHost.submitter("bob", owner: true)] {
+            await #expect(throws: InputAdmissionError.requesterNotAuthorized(reason: "no_requester_capture")) {
+                _ = try await fixture.continueRun(from: sender)
+            }
+        }
+        #expect(await fixture.pending().map(\.state) == [.held])
+    }
+
+    @Test("the opener's authority is checked again: revoked refuses, unreachable asks for a retry, and neither opens a run")
+    func continueRechecksOpener() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        let checker = ScriptedAuthorityChecker()
+        await fixture.host.setRequesterAuthorityChecker(checker)
+        let errored = try await fixture.append("flaky start")
+        await fixture.awaitIdle()
+        let owner = InputAdmissionHost.submitter("bob", owner: true)
+
+        checker.set(.revoked(reason: "grant_revoked"), for: "alice")
+        await #expect(throws: InputAdmissionError.requesterNotAuthorized(reason: "grant_revoked")) {
+            _ = try await fixture.continueRun(from: owner)
+        }
+        checker.set(.unavailable(reason: "offline"), for: "alice")
+        await #expect(throws: InputAdmissionError.authorityUnavailable(retryAfterSeconds: 5)) {
+            _ = try await fixture.continueRun(from: owner)
+        }
+        #expect(await fixture.latestRun()?.id == errored.response.runId)
+
+        checker.set(.holds(ownerVerdict: false), for: "alice")
+        await fixture.llm.heal()
+        #expect(try await fixture.continueRun(from: owner).response.disposition == "started")
+        await fixture.awaitIdle()
+    }
+
+    @Test("a stranger's continue after a completed run is forbidden and releases nothing")
+    func strangerReleasesNothing() async throws {
+        let fixture = try await InputAdmissionHost.make()
+        _ = try await fixture.append("hold first")
+        _ = try await fixture.append("waiting", delivery: .followup)
+        await fixture.runtime.deps.inputAdmission.hold(conversationID: fixture.conversationID, reason: PendingInputHeldReason.restart)
+        await fixture.llm.release()
+        await fixture.awaitIdle()
+        await #expect(throws: InputAdmissionError.continueForbidden) {
+            _ = try await fixture.continueRun(from: InputAdmissionHost.submitter("bob"))
+        }
+        #expect(await fixture.pending().map(\.state) == [.held])
+        await #expect(throws: InputAdmissionError.self) {
+            _ = try await fixture.continueRun(runOptions: PendingInputRunOptions(maxIterations: 3))
+        }
+        #expect(await fixture.pending().map(\.state) == [.held])
     }
 
     @Test("continue refuses after a completed run and while a run is in flight")

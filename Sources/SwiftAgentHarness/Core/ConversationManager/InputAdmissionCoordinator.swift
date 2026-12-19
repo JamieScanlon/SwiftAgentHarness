@@ -20,7 +20,7 @@ struct InputAdmissionRequest: Sendable {
     var startTraits: InputAdmissionRunTraits
     /// A run the runtime reports as streaming that admission has not registered (started by another path).
     var unregisteredActiveRunID: UUID?
-    /// Inbound guardrails already passed this content. Only screened input may queue.
+    /// Inbound guardrails already passed this content. Only screened input may queue; a start is screened by the runtime.
     var inboundScreened: Bool = false
     /// The operator resume scope in force at acceptance.
     var resumeScope: String?
@@ -85,12 +85,11 @@ struct RequestIdempotencyBinding: Sendable, Equatable {
 actor InputAdmissionCoordinator {
     struct LiveRun: Sendable, Equatable {
         var runID: UUID
+        /// The submitter the run acts for: a continued run's chain opener, never who sent the `continue`.
         var opener: InputSubmitter
         var traits: InputAdmissionRunTraits
         var admissionOpen = true
         var cancelling = false
-        /// The submitter of the run chain's original opener, which `continue` authority keys on.
-        var chainOpener: InputSubmitter
         /// The request id and response of the start this run was reserved for, until its in-flight record commits.
         /// A concurrent retry of the same request replays it instead of queueing a duplicate.
         var reservedRequest: (binding: RequestIdempotencyBinding, response: AppendInputResponseBody)?
@@ -98,7 +97,6 @@ actor InputAdmissionCoordinator {
         static func == (lhs: LiveRun, rhs: LiveRun) -> Bool {
             lhs.runID == rhs.runID && lhs.opener == rhs.opener && lhs.traits == rhs.traits
                 && lhs.admissionOpen == rhs.admissionOpen && lhs.cancelling == rhs.cancelling
-                && lhs.chainOpener == rhs.chainOpener
         }
     }
 
@@ -110,8 +108,6 @@ actor InputAdmissionCoordinator {
     private let publisher: Mutex<@Sendable (InputQueueEvent) async -> Void>
     private var records: [UUID: PendingInputQueueRecord] = [:]
     private var liveRuns: [UUID: LiveRun] = [:]
-    /// Original opener per run id, kept after the run ends so a `continue` can find its chain's authority.
-    private var chainsByRunID: [UUID: PendingInputRunChain] = [:]
 
     init(
         store: any PendingInputQueueStoring = InMemoryPendingInputQueueStore(),
@@ -154,17 +150,14 @@ actor InputAdmissionCoordinator {
         conversationID: UUID,
         runID: UUID,
         opener: InputSubmitter,
-        traits: InputAdmissionRunTraits,
-        chainOpener: InputSubmitter? = nil
+        traits: InputAdmissionRunTraits
     ) {
         if var live = liveRuns[conversationID], live.runID == runID {
             live.traits = traits
             liveRuns[conversationID] = live
             return
         }
-        let chain = chainOpener ?? opener
-        liveRuns[conversationID] = LiveRun(runID: runID, opener: opener, traits: traits, chainOpener: chain)
-        rememberChain(PendingInputRunChain(runId: runID, chainOpener: chain), conversationID: conversationID)
+        liveRuns[conversationID] = LiveRun(runID: runID, opener: opener, traits: traits)
     }
 
     /// Drops a reservation whose run never started. Inputs the caller had already taken off the queue go back in
@@ -214,20 +207,19 @@ actor InputAdmissionCoordinator {
         }
     }
 
-    /// `runID`'s chain opener and run options, from memory or the durable record.
-    func runChain(conversationID: UUID, runID: UUID) -> PendingInputRunChain? {
-        chainsByRunID[runID] ?? loadRecord(conversationID).runChains.last { $0.runId == runID }
+    /// The requester and options of the run that ended last, when that run is `runID`. `nil` means nobody's authority
+    /// is on record for it.
+    func lastRun(conversationID: UUID, runID: UUID) -> LastRunRecord? {
+        guard let last = loadRecord(conversationID).lastRun, last.runId == runID else { return nil }
+        return last
     }
 
-    /// The original opener of `runID`'s chain, from memory or the durable record.
-    func chainOpener(conversationID: UUID, runID: UUID) -> InputSubmitter? {
-        runChain(conversationID: conversationID, runID: runID)?.chainOpener
-    }
-
-    private func rememberChain(_ chain: PendingInputRunChain, conversationID: UUID) {
-        chainsByRunID[chain.runId] = chain
+    /// Clears the in-flight record of a run closed outside ``runEnded(conversationID:runID:disposition:followupDrain:)``,
+    /// keeping its requester for a later `continue`.
+    func retireInFlight(conversationID: UUID, runID: UUID) {
         var record = loadRecord(conversationID)
-        record.rememberRunChain(chain)
+        guard record.inFlight?.runId == runID else { return }
+        record.retireInFlight(runID: runID)
         saveRecord(record)
     }
 
@@ -269,8 +261,7 @@ actor InputAdmissionCoordinator {
                 var live = LiveRun(
                     runID: runID,
                     opener: request.submitter,
-                    traits: request.startTraits,
-                    chainOpener: request.submitter
+                    traits: request.startTraits
                 )
                 if let key = request.idempotencyKey {
                     live.reservedRequest = (
@@ -279,10 +270,6 @@ actor InputAdmissionCoordinator {
                     )
                 }
                 liveRuns[conversationID] = live
-                rememberChain(
-                    PendingInputRunChain(runId: runID, chainOpener: request.submitter, runOptions: request.runOptions),
-                    conversationID: conversationID
-                )
                 return .start(inputID: inputID, runID: runID, messageID: messageID)
             }
             // Held or still-waiting inputs drain first; the new input queues behind them whatever it asked for.
@@ -336,11 +323,9 @@ actor InputAdmissionCoordinator {
     }
 
     /// Reserves a run for a `continue`. Throws `RunInProgress` when a run is in flight; a continue is never a steer.
-    /// `runOptions` are the continued run's effective options, which a later `continue` of it inherits.
     func reserveContinue(
         conversationID: UUID,
         chainOpener: InputSubmitter,
-        runOptions: PendingInputRunOptions? = nil,
         traits: InputAdmissionRunTraits,
         unregisteredActiveRunID: UUID?,
         reservedRequest: (binding: RequestIdempotencyBinding, response: AppendInputResponseBody)? = nil,
@@ -349,13 +334,9 @@ actor InputAdmissionCoordinator {
         if let activeRunID = liveRuns[conversationID]?.runID ?? unregisteredActiveRunID {
             throw InputAdmissionError.runInProgress(activeRunID: activeRunID)
         }
-        var live = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        var live = LiveRun(runID: runID, opener: chainOpener, traits: traits)
         live.reservedRequest = reservedRequest
         liveRuns[conversationID] = live
-        rememberChain(
-            PendingInputRunChain(runId: runID, chainOpener: chainOpener, runOptions: runOptions),
-            conversationID: conversationID
-        )
         return runID
     }
 
@@ -655,7 +636,7 @@ actor InputAdmissionCoordinator {
         var ended = loadRecord(conversationID)
         if ended.inFlight?.runId == runID || ended.parks.contains(where: { $0.runId == runID })
             || ended.signals.contains(where: { $0.runId == runID }) {
-            if ended.inFlight?.runId == runID { ended.inFlight = nil }
+            ended.retireInFlight(runID: runID)
             ended.parks.removeAll { $0.runId == runID }
             ended.signals.removeAll { $0.runId == runID }
             saveRecord(ended)
@@ -705,16 +686,12 @@ actor InputAdmissionCoordinator {
             copy.deliveringToRunId = runID
             return copy
         }
-        let chain = PendingInputRunChain(runId: runID, chainOpener: head.submitter, runOptions: head.runOptions)
-        record.rememberRunChain(chain)
         saveRecord(record)
         liveRuns[conversationID] = LiveRun(
             runID: runID,
             opener: head.submitter,
-            traits: .permissive,
-            chainOpener: head.submitter
+            traits: .permissive
         )
-        chainsByRunID[runID] = chain
         return FollowupRunStart(runID: runID, inputs: batch)
     }
 
@@ -815,14 +792,12 @@ actor InputAdmissionCoordinator {
         interruptedRunID: UUID,
         runID: UUID,
         chainOpener: InputSubmitter,
-        runOptions: PendingInputRunOptions?,
         traits: InputAdmissionRunTraits,
         policy: InputQueuePolicy,
         recheck: @Sendable (PendingInput) -> Bool
     ) async {
-        let live = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        let live = LiveRun(runID: runID, opener: chainOpener, traits: traits)
         liveRuns[conversationID] = live
-        rememberChain(PendingInputRunChain(runId: runID, chainOpener: chainOpener, runOptions: runOptions), conversationID: conversationID)
         var record = loadRecord(conversationID)
         var converted: [PendingInput] = []
         for index in record.inputs.indices
@@ -1043,13 +1018,13 @@ actor InputAdmissionCoordinator {
     /// Registers a parked run left by an earlier process as the conversation's run in flight: followups queue
     /// behind it, and steers wait for its wake.
     func holdParkedRun(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter, traits: InputAdmissionRunTraits) {
-        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits)
     }
 
     /// Restart recovery deferred `runID` while its requester's authority could not be checked: the run counts as in
     /// flight, so steers wait for it and followups queue.
     func holdForDeferredRecovery(conversationID: UUID, runID: UUID, chainOpener: InputSubmitter, traits: InputAdmissionRunTraits) {
-        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits, chainOpener: chainOpener)
+        liveRuns[conversationID] = LiveRun(runID: runID, opener: chainOpener, traits: traits)
     }
 
     /// The queue disposition for an interrupted run that restart recovery did not continue. Returns the next
@@ -1067,7 +1042,7 @@ actor InputAdmissionCoordinator {
         var record = loadRecord(conversationID)
         if record.inFlight?.runId == interruptedRunID || record.parks.contains(where: { $0.runId == interruptedRunID })
             || record.signals.contains(where: { $0.runId == interruptedRunID }) {
-            if record.inFlight?.runId == interruptedRunID { record.inFlight = nil }
+            record.retireInFlight(runID: interruptedRunID)
             record.parks.removeAll { $0.runId == interruptedRunID }
             record.signals.removeAll { $0.runId == interruptedRunID }
             saveRecord(record)

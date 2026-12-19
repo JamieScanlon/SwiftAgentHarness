@@ -194,8 +194,8 @@ public struct PendingInputRunOptions: Codable, Sendable, Equatable {
         modelSlug == nil && maxIterations == nil && toolWhitelist == nil
     }
 
-    /// A continued run's options: those of the run it resumes, with the caller's model override and a whitelist
-    /// that can only narrow the inherited one. The caller can't change the iteration cap. `nil` when nothing is set.
+    /// A continued run's options: those of the run it resumes, with the caller's model and iteration cap where it sent
+    /// them, and a whitelist that can only narrow the inherited one. `nil` when nothing is set.
     public init?(continuing inherited: PendingInputRunOptions?, override: PendingInputRunOptions?) {
         let toolWhitelist: [String]? = switch (inherited?.toolWhitelist, override?.toolWhitelist) {
         case let (inherited?, narrowing?): inherited.filter(Set(narrowing).contains)
@@ -205,7 +205,7 @@ public struct PendingInputRunOptions: Codable, Sendable, Equatable {
         }
         let options = PendingInputRunOptions(
             modelSlug: override?.modelSlug ?? inherited?.modelSlug,
-            maxIterations: inherited?.maxIterations,
+            maxIterations: override?.maxIterations ?? inherited?.maxIterations,
             toolWhitelist: toolWhitelist
         )
         guard !options.isEmpty else { return nil }
@@ -448,17 +448,24 @@ public enum InputAdmissionError: Error, Sendable, Equatable {
     case conversationNotActive(lifecycle: ConversationLifecycleState)
     /// `412`: `If-Match: "run-<runId>"` named a run that is not the one in flight.
     case runPreconditionFailed(currentRunID: UUID?)
-    /// `422 InputBlocked`: an inbound guardrail blocked input that would have queued.
+    /// `422 InputBlocked`: an inbound guardrail refused the input. Nothing was queued or appended.
     case inputBlocked(guardrailIDs: [String])
     /// `503 ShuttingDown`: the process is draining for a restart. Retry with the same request id.
     case shuttingDown(retryAfterSeconds: Int)
-    /// `403 RequesterNotAuthorized`: the run chain opener's captured authority no longer holds.
+    /// `403 RequesterNotAuthorized`: the run chain opener's captured authority no longer holds, or
+    /// (``noRequesterCapture``) no opener is on record.
     case requesterNotAuthorized(reason: String)
+    /// `503 AuthorityUnavailable`: the opener's authority could not be checked just now. Not a refusal; retry.
+    case authorityUnavailable(retryAfterSeconds: Int)
     /// `400 RequestIdMismatch`: the `Idempotency-Key` header and the `requestId` field disagree.
     case requestIdMismatch
 
+    /// The `requesterNotAuthorized` reason for a run with no recorded opener.
+    public static let noRequesterCapture = "no_requester_capture"
+
     public var code: String {
         switch self {
+        case .authorityUnavailable: "AuthorityUnavailable"
         case .runInProgress: "RunInProgress"
         case .runNotInFlight: "RunNotInFlight"
         case .inputQueueFull: "InputQueueFull"

@@ -164,12 +164,16 @@ enum InputRouteSupport {
         conversationID: UUID,
         currentRunID: UUID? = nil,
         runtime: InputRouteRuntimeStub,
+        strictPreconditions: Bool = false,
         _ body: @escaping @Sendable (Application) async throws -> Void
     ) async throws {
         let conversation = ProtocolOnlyConversationGatewayStub(
             conversationsByID: [conversationID: Self.conversation(id: conversationID, currentRunID: currentRunID)]
         )
         let api = APILayer(port: 0)
+        if strictPreconditions {
+            await api.setHTTPPreconditionPolicySettings(.init(strictMode: true))
+        }
         try await withApp { app in
             await api.configureRoutesForTesting(
                 app: app,
@@ -370,6 +374,8 @@ struct APILayerInputAdmissionRouteTests {
             (.idempotencyKeyReused, .unprocessableEntity, "IdempotencyKeyReused"),
             (.conversationNotActive(lifecycle: .archived), .conflict, "ConversationNotActive"),
             (.inputBlocked(guardrailIDs: ["secrets"]), .unprocessableEntity, "InputBlocked"),
+            (.requesterNotAuthorized(reason: "no_requester_capture"), .forbidden, "RequesterNotAuthorized"),
+            (.authorityUnavailable(retryAfterSeconds: 5), .serviceUnavailable, "AuthorityUnavailable"),
         ]
         for (error, status, code) in cases {
             let runtime = InputRouteRuntimeStub { _ in throw error }
@@ -388,10 +394,53 @@ struct APILayerInputAdmissionRouteTests {
                         #expect(body["maxPending"] as? Int == 20)
                     }
                     if case .inputBlocked = error {
-                        #expect(body["guardrailIds"] as? [String] == ["secrets"])
+                        // This caller has no owner verdict, so it isn't told which check fired.
+                        #expect(body["guardrailIds"] == nil)
+                        #expect((body["message"] as? String)?.contains("secrets") == false)
+                    }
+                    if case .requesterNotAuthorized = error {
+                        #expect(body["reason"] as? String == "no_requester_capture")
+                    }
+                    if case .authorityUnavailable = error {
+                        #expect(res.headers.first(name: .retryAfter) == "5")
                     }
                 })
             }
+        }
+    }
+
+    @Test("Strict mode takes If-Match: * only with a request id, from the header or the body")
+    func strictWildcardNeedsRequestID() async throws {
+        let conversationID = UUID()
+        let cases: [(header: String?, body: String, status: HTTPStatus)] = [
+            (nil, #"{"message":"hi"}"#, .preconditionRequired),
+            ("r-1", #"{"message":"hi"}"#, .conflict),
+            (nil, #"{"message":"hi","requestId":"r-1"}"#, .conflict),
+        ]
+        for (header, json, status) in cases {
+            let runtime = InputRouteRuntimeStub { _ in throw InputAdmissionError.nothingToContinue }
+            try await InputRouteSupport.withRoutes(conversationID: conversationID, runtime: runtime, strictPreconditions: true) { app in
+                try await app.testing().test(.POST, "/api/conversations/\(conversationID.uuidString)/messages", beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.headers.replaceOrAdd(name: .ifMatch, value: "*")
+                    if let header { req.headers.replaceOrAdd(name: "Idempotency-Key", value: header) }
+                    req.body = .init(string: json)
+                }, afterResponse: { res async throws in
+                    #expect(res.status == status)
+                })
+            }
+        }
+    }
+
+    @Test("guardrail ids go only to a known owner")
+    func guardrailIDsAreOwnerOnly() throws {
+        for (verdict, expected) in [(true, ["secrets"]), (false, nil), (nil, nil)] as [(Bool?, [String]?)] {
+            let response = try #require(APIInputAdmissionHTTP.errorResponse(
+                for: InputAdmissionError.inputBlocked(guardrailIDs: ["secrets"]),
+                conversationID: UUID(), resourceURL: "/", ifMatch: nil, callerIsOwner: verdict
+            ))
+            let body = try JSONDecoder().decode(InputAdmissionErrorBody.self, from: #require(response.body.data))
+            #expect(body.guardrailIds == expected)
         }
     }
 

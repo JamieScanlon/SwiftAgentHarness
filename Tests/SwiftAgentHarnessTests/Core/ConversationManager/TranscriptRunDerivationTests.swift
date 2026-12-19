@@ -1074,6 +1074,7 @@ struct TranscriptRunDerivationTests {
             runId: continuedRunID,
             continuesRunId: erroredRunID,
             requestedBy: "local",
+            actingAs: "alice",
             createdAt: base.addingTimeInterval(2)
         ).encodedJSONString()
         try SessionTranscriptPayloadAllowlist.assertRunLifecycleMarkerPayloadAllowed(continuedMarker)

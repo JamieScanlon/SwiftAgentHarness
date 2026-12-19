@@ -180,7 +180,6 @@ extension AgentRuntimeSessionService {
         }
         if let terminal = scan.terminalByRunID[runID] {
             // The run ended; only clearing its record was lost.
-            await deps.inputAdmission.replaceInFlight(conversationID: conversationID, with: nil)
             let disposition: RunEndDisposition = switch terminal {
             case .run_errored?: .errored
             case .run_cancelled?: .cancelled(canceller: nil, pending: .keep)
@@ -618,7 +617,6 @@ extension AgentRuntimeSessionService {
             interruptedRunID: interrupted.runId,
             runID: runID,
             chainOpener: chainOpener,
-            runOptions: runOptions,
             traits: await admissionRunTraits(for: conversation),
             policy: await currentInputQueuePolicy(conversationID: conversationID),
             recheck: { held[$0.inputId] == true }
@@ -716,6 +714,8 @@ extension AgentRuntimeSessionService {
                 "[RestartRecovery] continuation start failed conversationID=\(conversationID.uuidString) runID=\(record.runId.uuidString): \(error)"
             )
             await releaseRecoveryLane(runID: record.runId)
+            // Its `run_continued` entry is written, so this run did open: someone may still `continue` it.
+            await admission.retireInFlight(conversationID: conversationID, runID: record.runId)
             await admission.abandonReservation(
                 conversationID: conversationID,
                 runID: record.runId,
