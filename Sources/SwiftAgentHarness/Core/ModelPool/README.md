@@ -11,7 +11,7 @@ Safe defaults (`ModelPoolBudgetConfiguration.safeDefaults`, enabled):
 - `maxUSDPerCall`: 1.00
 - `maxUSDPerConversation`: 10.00
 - `maxUSDGlobal`: 100.00
-- `denyWhenUnknownProjectedCost` → `projectedCostFallback`: deny when unknown
+- `denyWhenUnknownProjectedCost` → `projectedCostFallback`: deny when unknown (or `assumedUSDWhenUnknownProjectedCost`, a price to count the call at)
 
 Under strict authenticated tenancy (`TenancyPolicySettings.requireAuthenticatedOwnerOnMutations`), `maxUSDPerAccount` defaults to `maxUSDPerConversation` when unset in config. Explicit `settings.modelPoolBudget.maxUSDPerAccount` or `SAH_MODEL_POOL_MAX_USD_PER_ACCOUNT` still wins. When a per-account cap is active, calls without a resolved `ownerAccountID` are rejected (`LLMError.quotaExceeded`).
 

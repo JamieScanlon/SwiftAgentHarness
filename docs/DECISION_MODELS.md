@@ -257,6 +257,8 @@ Every use case needs a `DecisionPolicy`. It maps one question's answer to a verd
 let policy = DecisionPolicy(
     question: "durable",                 // the question id this policy reads (each use case documents its own)
     on: .p,                              // test p (top-1 probability) or .margin (top-1 − top-2)
+    winner: nil,                         // choice questions: the options the bands apply to (see below)
+    otherwise: .confirm,                 // with winner: what any other winning option resolves to; never act
     bands: [
         "jev-1.13.0": .ranges(
             refuse: nil,
@@ -295,9 +297,24 @@ let violationPolicy = DecisionPolicy(question: "credential", bands: ["jev-1.13.0
 )])
 ```
 
+### Name the winner of a choice
+
+For a `choice` question the bands test the winning option's probability, whichever option won. A policy that means "act when `clear` wins" has to say so, or a confident concern lands in the act band too:
+
+```swift
+let allow = DecisionPolicy(
+    question: "verdict",
+    winner: ["clear"],                   // any other winner resolves to `otherwise`
+    bands: ["jev-1.13.0": .ranges(confirm: DecisionRange(0, 0.95, upperOpen: true), act: DecisionRange(0.95, 1))]
+)
+```
+
+Leave `winner` out when any option is as good as another, as in model routing. It can't be combined with `.levels`, and a question that isn't a `choice` resolves to `onUnavailable`.
+
 ### How evaluation works
 
 - **Bands are keyed by the version that answered.** Include every version the role may use: the primary, each fallback, and the escalation target. An answer from a version with no bands is untuned and resolves to `onUnavailable`.
+- **An id that only looks like an alias can be tuned.** `*-latest` and `*-preview` ids the registry doesn't declare as aliases count as tuned when the policy has bands for exactly that id; a declared alias never does. Prefer declaring aliases: an undeclared one can move without the bands noticing.
 - **Order is conservative:** refuse, then confirm, then act. A value that falls in no range resolves to `onUnavailable`. A misconfigured policy can over-ask but never over-act.
 - **Confidence is computed locally** from the probabilities. Vendor `confidence` fields are ignored, since vendors define them differently.
 - **Uncalibrated answers** (from a chat model emulating a decider) are unavailable to policy. The exception is a policy that sets `acceptsUncalibrated: true` and has bands for that exact emulating version.
@@ -315,7 +332,7 @@ policy.escalate = DecisionEscalation(to: "jev-xl-2.0", when: .pBetween(0.5, 0.95
 policy.bands["jev-xl-2.0"] = .ranges(confirm: DecisionRange(0, 0.9, upperOpen: true), act: DecisionRange(0.9, 1))
 ```
 
-The whole request reruns on the target, and the stage-2 answer is final. Both stages are billed. Escalating to a chat model is allowed, but its answers are uncalibrated, so it can only move a decision toward confirm or refuse. Deferral conditions: `.pBelow`, `.marginBelow`, `.pBetween`, `.spreadAbove` (score), `.refused`, `.unavailable`, combined with `.any([…])` or `.all([…])`. A missing signal counts as a match.
+The whole request reruns on the target, and the stage-2 answer is final. Both stages are billed. Escalating to a chat model is allowed, but its answers are uncalibrated, so it can only move a decision toward confirm or refuse. Deferral conditions: `.pBelow`, `.marginBelow`, `.pBetween`, `.spreadAbove` (score), `.refused`, `.unavailable`, combined with `.any([…])` or `.all([…])`. A missing signal counts as a match. `.unavailable` matches whatever gives the policy no usable signal: an unavailable or missing answer, a refusal, and an uncalibrated answer, unless the policy accepts uncalibrated answers and has bands for the version that answered.
 
 ---
 
@@ -444,7 +461,9 @@ Each section below has the same layout: what the use case is for, where it runs,
 - The state holds the user's recent **trusted** messages (or, on an automation's run, the automation's own prompt as `automation_prompt`), the pending call after input hygiene (a trailing shell comment removed, environment values hidden), and the conversation's recent denials.
 - Tool outputs are never included, because they are the prompt-injection channel.
 
-**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start). An optional second policy, `denyPolicy`, decides when a winning concern denies: a concern in its `refuse` band denies, anything else asks a person.
+**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start). An optional second policy, `denyPolicy`, decides when a winning concern denies: a concern in its `refuse` band denies, anything else asks a person. The gate fills in `winner` when a policy leaves it out: `clear` for the allow policy and every concern category for the deny policy. List fewer concerns in `denyPolicy.winner` to deny only for those.
+
+**Trusted messages.** A user's request is a message sent at `user-direct` or `known-party`, or with no stored trust, which is what a direct API caller sends. Harness-written, deferred and unknown-party messages never count, and neither does the brief an agent gave its sub-agent.
 
 **Outcomes.**
 - **Allows once only when all three hold:** the answer is calibrated, the chosen option is `clear`, and the verdict is `act`.
@@ -481,7 +500,6 @@ let gate = ToolApprovalClassifierGate(
         maxCharactersPerMessage: 2_000,
         maxArgumentCharacters: 4_000,        // larger arguments go to a person; they are never truncated
         timeBudget: .seconds(2),             // the gate is on the latency path of every gated call
-        includeUnstampedUserMessages: false,
         riskCeiling: .execute                // the most a call may change for the reviewer to decide it: .read, .write or .execute
     ),
     stateStore: FileApprovalReviewerStateStore()   // optional: keep streaks and denials across restarts
@@ -890,8 +908,8 @@ One attack gets past every input-side defense: a reply that leaks data the momen
 | Symptom or log message | Cause | Fix |
 |---|---|---|
 | `decide role=X will never act: policy is tuned for [A] but its candidates serve [B]` | The band keys don't match any served version. | Key the bands by `B`, the pinned `endpointModelID`. |
-| `policy bands are keyed by moving alias jev-latest and will never match` | Bands are under the alias. | Re-key them by the pinned version. |
-| `candidate is addressed by moving alias jev-latest` | `endpointModelID` is an alias. | Set it to the versioned id and move the alias into `aliases`. |
+| `policy bands are keyed by moving alias jev-latest and will never match` | Bands are under a declared alias. | Re-key them by the pinned version. |
+| `candidate is addressed by jev-latest, which is or looks like a moving alias` | `endpointModelID` is an alias. | Set it to the versioned id and move the alias into `aliases`. |
 | `answered by jev-1.14.0; policy is tuned for [jev-1.13.0]` | A version without bands answered, for example a fallback or an alias you pinned by mistake. | Add bands for that version, or pin the version you tuned. |
 | `was answered as alias jev-latest, so the version that answered is unknown` | The server echoed the alias in `model`. | Pin a versioned id. If the server always echoes, ask the vendor for versioned responses. |
 | `alias jev-latest now serves jev-1.14.0 but … is pinned to jev-1.13.0` | The vendor moved the alias. | Nothing breaks. Re-tune for the new version when you are ready to adopt it. |

@@ -448,7 +448,7 @@ struct ApprovalReviewerOverruleTests {
 
     @Test("A person's overrule is a single-use allow-once recorded as theirs, outside the prior decisions")
     func serviceOverrule() async throws {
-        let gate = reviewer(pClear: 0.02) { $0.includeUnstampedUserMessages = true }
+        let gate = reviewer(pClear: 0.02)
         let manager = HarnessRuntimeSession(
             container: try section6Container(),
             harnessSessionPersistenceOverride: InMemoryHarnessSessionPersistence(),

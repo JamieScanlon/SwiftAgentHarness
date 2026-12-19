@@ -52,4 +52,10 @@ struct ProviderFailoverClassificationTests {
         #expect(ProviderFailoverBridge.bindingDecision(for: .transient) == .tryNextBinding)
         #expect(ProviderFailoverBridge.bindingDecision(for: .permanent) == .terminal)
     }
+
+    @Test("An authentication failure never switches binding; exhausted credit does")
+    func bindingBridgeAuth() {
+        #expect(ProviderFailoverBridge.bindingDecision(for: .authError) == .terminal)
+        #expect(ProviderFailoverBridge.bindingDecision(for: .credentialExhausted) == .tryNextBinding)
+    }
 }

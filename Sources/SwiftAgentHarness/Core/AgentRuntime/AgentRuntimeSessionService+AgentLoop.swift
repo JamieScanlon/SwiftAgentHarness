@@ -514,7 +514,7 @@ extension AgentRuntimeSessionService {
                     route: route,
                     isElevated: evaluation?.decision.isElevated ?? false,
                     isHumanOnly: evaluation?.entry.policyTags.contains(.humanOnly) ?? false,
-                    transcript: conversation?.messages ?? [],
+                    transcript: Self.reviewableTranscript(of: conversation),
                     iteration: iteration,
                     modelID: modelID,
                     runtimePolicy: runtimePolicy,

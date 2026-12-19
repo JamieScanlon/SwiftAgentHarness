@@ -177,7 +177,8 @@ extension ConversationToolDataService: ConversationsDataProviding {
                 enableTools: true,
                 enableAgents: true,
                 expectedPreviousTailHarnessMessageID: nil,
-                inputTrustRaw: nil
+                // The agent wrote this text, so it must not read as something the user asked for.
+                inputTrustRaw: TrustLevel.unknownParty.rawValue
             )
         )
         Task {

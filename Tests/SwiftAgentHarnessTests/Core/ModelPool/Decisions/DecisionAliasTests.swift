@@ -232,7 +232,7 @@ struct DecisionAliasDispatchTests {
         #expect(logs.messages(atLeast: .warning).contains { $0.contains("answered as alias jev-latest") })
     }
 
-    @Test("An undeclared *-preview id echoed back is untuned too")
+    @Test("An undeclared *-preview id is tuned when the policy has bands for exactly that id, and untuned otherwise")
     func movingAliasPatternEcho() async {
         let echoing = FakeDecisionProvider.constant(providerID: "systemone", pYes: 0.99, version: "jev-preview")
         let entries = runtime(endpointModelID: "jev-preview", aliases: []).registryEntries()
@@ -242,9 +242,11 @@ struct DecisionAliasDispatchTests {
             roles: RoleBindingResolver(settings: [.gatekeeper: RoleBinding(role: .gatekeeper, contract: .decide)]),
             logger: DecisionLogCapture().logger
         )
-        let outcome = await echoPool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, policy: bands("jev-preview"))
-        #expect(outcome.verdict == .confirm)
-        #expect(outcome.evaluation?.reason == .untunedVersion)
+        let exact = await echoPool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, policy: bands("jev-preview"))
+        #expect(exact.verdict == .act)
+        let other = await echoPool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, policy: bands("jev-1.13.0"))
+        #expect(other.verdict == .confirm)
+        #expect(other.evaluation?.reason == .untunedVersion)
     }
 
     @Test("Untuned warnings are per (role, version): a second version warns again")
@@ -327,7 +329,24 @@ struct DecisionBindingValidationTests {
         let validation = await pool(runtime(endpointModelID: "jev-latest", aliases: []), transport: vendorTransport(), logs: DecisionLogCapture())
             .validateBinding(role: .gatekeeper, policy: bands("jev-latest"))
         #expect(validation.problems.contains(.movingAliasEndpoint("jev-latest")))
-        #expect(validation.problems.contains(.bandsKeyedByAlias(alias: "jev-latest", pinnedVersion: nil)))
+        #expect(!validation.problems.contains(.bandsKeyedByAlias(alias: "jev-latest", pinnedVersion: nil)))
+        #expect(validation.canAct)
+    }
+
+    @Test("Bands keyed by an entry's own id never match when that id is declared an alias")
+    func declaredAliasEndpoint() async {
+        let entry = DecisionFixtures.decider("d-latest", lifecycle: ModelLifecycle(status: .active, aliasOf: "d"))
+        let dispatcher = ModelPoolDecisionDispatcher(
+            candidates: StaticContractCandidateSource([entry]),
+            providers: StaticDecisionProviderResolver(["decider": FakeDecisionProvider.constant(providerID: "decider", pYes: 0.99, version: "d-latest")]),
+            roles: RoleBindingResolver(settings: [.gatekeeper: RoleBinding(role: .gatekeeper, contract: .decide)]),
+            logger: DecisionLogCapture().logger
+        )
+        let validation = await dispatcher.validateBinding(role: .gatekeeper, policy: bands("d-latest"))
+        #expect(validation.problems.contains(.bandsKeyedByAlias(alias: "d-latest", pinnedVersion: nil)))
+        #expect(!validation.canAct)
+        let outcome = await dispatcher.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, policy: bands("d-latest"))
+        #expect(outcome.evaluation?.reason == .untunedVersion)
     }
 
     @Test("Fallbacks and the escalation target without bands are reported as untuned candidates")

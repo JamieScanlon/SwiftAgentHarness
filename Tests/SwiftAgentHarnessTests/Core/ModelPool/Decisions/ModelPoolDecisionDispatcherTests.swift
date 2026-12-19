@@ -26,6 +26,7 @@ private func dispatcher(
     emulator: (any DecisionEmulationLLMProviding)? = nil,
     scheduler: any ModelCallScheduling = NoOpModelCallScheduler(),
     budget: any BudgetAccounting = AlwaysAllowBudgetAccounting(),
+        budgetPolicy: BudgetPolicy = .disabled,
     receipts: InMemoryRouteReceiptRecorder = InMemoryRouteReceiptRecorder(),
     cache: DecisionResponseCache? = nil
 ) -> ModelPoolDecisionDispatcher {
@@ -35,7 +36,7 @@ private func dispatcher(
         roles: roles,
         emulator: emulator,
         scheduler: scheduler,
-        budgetAccounting: budget,
+        budgetAccounting: budget, budgetPolicy: budgetPolicy,
         receipts: receipts,
         cache: cache
     )
@@ -444,6 +445,24 @@ struct ModelPoolDecisionDispatcherTests {
         #expect(cappedOutcome.error == .noCandidate(role: .gatekeeper, localityRestricted: false))
     }
 
+    @Test("A role cap on a candidate with no price follows the budget's unknown-cost rule")
+    func roleCapUnknownCost() async {
+        let unpriced = DecisionFixtures.decider("unpriced", prices: [])
+        func answered(_ fallback: BudgetPolicy.ProjectedCostFallback) async -> Bool {
+            let pool = dispatcher(
+                entries: [unpriced],
+                providers: ["decider": FakeDecisionProvider.constant(providerID: "decider", pYes: 0.9)],
+                roles: gatekeeper(budget: RoleBudget(maxUSDPerCall: 0.01)),
+                budgetPolicy: .enabled(maxUSDPerCall: nil, maxUSDPerConversation: nil, projectedCostFallback: fallback)
+            )
+            return await pool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper).error == nil
+        }
+        #expect(await answered(.allowWhenUnknown))
+        #expect(await !answered(.denyWhenUnknown))
+        #expect(await answered(.assumeWhenUnknown(usd: 0.005)))
+        #expect(await !answered(.assumeWhenUnknown(usd: 0.5)))
+    }
+
     @Test("Budget accounting sees the projection and the input-token settlement")
     func budgetAccounting() async {
         let budget = RecordingBudget()
@@ -505,6 +524,27 @@ struct ModelPoolDecisionDispatcherTests {
         #expect(japanese.receipt.resolved?.modelID == "multi")
         let cheapest = await languagePool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, context: DecisionCallContext(language: "en"))
         #expect(cheapest.receipt.resolved?.modelID == "en-decider")
+    }
+
+    @Test("Language fit comes before every other preference: strong, then unlisted, then weak")
+    func languageOrder() async {
+        func decider(_ id: String, strong: [String] = [], weak: [String] = [], roles: [String] = []) -> ModelRegistryEntry {
+            DecisionFixtures.decider(id, provider: id, profile: DecisionProfiles.systemOne(languages: FeatureSupport(
+                params: ["strong": .array(strong.map { .string($0) }), "weak": .array(weak.map { .string($0) })]
+            )), roles: roles)
+        }
+        let entries = [decider("weak", weak: ["ja"], roles: ["gatekeeper"]), decider("unlisted", strong: ["en"]), decider("strong", strong: ["ja"])]
+        func winner(among entries: [ModelRegistryEntry]) async -> String? {
+            let providers = Dictionary(uniqueKeysWithValues: entries.map {
+                (ProviderID($0.slug), FakeDecisionProvider.constant(providerID: ProviderID($0.slug), pYes: 0.5) as any DecisionProviding)
+            })
+            let pool = dispatcher(entries: entries, providers: providers, roles: gatekeeper())
+            return await pool.decide(DecisionFixtures.yesNoRequest(), role: .gatekeeper, context: DecisionCallContext(language: "ja"))
+                .receipt.resolved?.modelID
+        }
+        #expect(await winner(among: entries) == "strong")
+        #expect(await winner(among: Array(entries.prefix(2))) == "unlisted")
+        #expect(await winner(among: Array(entries.prefix(1))) == "weak")
     }
 
     @Test("Invalid requests and policies fail before any dispatch")

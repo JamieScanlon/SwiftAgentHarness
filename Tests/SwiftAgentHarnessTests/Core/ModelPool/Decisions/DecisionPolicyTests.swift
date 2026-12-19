@@ -152,6 +152,65 @@ struct DecisionPolicyTests {
         #expect(short.evaluate(scored(1.6)).reason == .rangeGap)
     }
 
+    private func chose(_ choice: String, p: Double, version: String = "v1") -> DecisionResult {
+        let other = choice == "clear" ? "concern" : "clear"
+        return DecisionResult(
+            modelVersion: version, calibrated: true, guarantee: .calibratedDistribution,
+            answers: ["verdict": .choice(choice: choice, probabilities: [choice: p, other: 1 - p])]
+        )
+    }
+
+    @Test("Bands apply only when a named option wins; any other winner resolves to otherwise, never act")
+    func namedWinner() {
+        let bands = ["v1": DecisionBands.ranges(confirm: DecisionRange(0, 0.9, upperOpen: true), act: DecisionRange(0.9, 1))]
+        let unnamed = DecisionPolicy(question: "verdict", bands: bands)
+        #expect(unnamed.evaluate(chose("concern", p: 0.99)).verdict == .act)
+
+        var policy = DecisionPolicy(question: "verdict", winner: ["clear"], bands: bands)
+        #expect(policy.evaluate(chose("clear", p: 0.99)).verdict == .act)
+        #expect(policy.evaluate(chose("clear", p: 0.7)).reason == .band(.confirm))
+        #expect(policy.evaluate(chose("concern", p: 0.99)).verdict == .confirm)
+        #expect(policy.evaluate(chose("concern", p: 0.99)).reason == .otherWinner)
+        #expect(policy.evaluate(chose("concern", p: 0.99, version: "v2")).reason == .untunedVersion)
+        policy.otherwise = .refuse
+        #expect(policy.evaluate(chose("concern", p: 0.99)).verdict == .refuse)
+        policy.winner = ["clear", "concern"]
+        #expect(policy.evaluate(chose("concern", p: 0.99)).verdict == .act)
+    }
+
+    @Test("A named winner on a question that isn't a choice is unavailable")
+    func winnerNeedsChoice() {
+        var policy = DecisionFixtures.gatePolicy(versions: ["v1"])
+        policy.winner = ["yes"]
+        let evaluation = policy.evaluate(result(0.99))
+        #expect(evaluation.verdict == .confirm)
+        #expect(evaluation.reason == .unavailableAnswer)
+    }
+
+    @Test("Validation rejects a winner that could never apply")
+    func winnerValidation() {
+        let range = DecisionBands.ranges(act: DecisionRange(0.9, 1))
+        #expect(throws: DecisionPolicyValidationError.emptyWinner) {
+            try DecisionPolicy(question: "q", winner: [], bands: ["v1": range]).validate()
+        }
+        #expect(throws: DecisionPolicyValidationError.winnerWithScoreLevels(modelVersion: "v1")) {
+            try DecisionPolicy(question: "q", winner: ["a"], bands: ["v1": .levels([.act])]).validate()
+        }
+    }
+
+    @Test("A stored winner reads as one option or a list, and a policy stored without one still decodes")
+    func winnerDecoding() throws {
+        func decoded(_ winner: String) throws -> DecisionPolicy {
+            let json = #"{"question":"q","on":"p",\#(winner)"bands":{},"acceptsUncalibrated":false,"onUnavailable":"confirm","onRefusal":"confirm","onError":"confirm"}"#
+            return try JSONDecoder().decode(DecisionPolicy.self, from: Data(json.utf8))
+        }
+        #expect(try decoded(#""winner":"clear","otherwise":"refuse","#).winner == ["clear"])
+        #expect(try decoded(#""winner":"clear","otherwise":"refuse","#).otherwise == .refuse)
+        #expect(try decoded(#""winner":["a","b"],"#).winner == ["a", "b"])
+        #expect(try decoded("").winner == nil)
+        #expect(try decoded("").otherwise == .confirm)
+    }
+
     @Test("Load-time validation rejects overlapping and inverted ranges")
     func validation() throws {
         try DecisionFixtures.gatePolicy(versions: ["v1"]).validate()
@@ -180,10 +239,12 @@ struct DecisionPolicyTests {
 
     @Test("Policies round-trip through Codable")
     func codable() throws {
-        let policy = DecisionFixtures.gatePolicy(
+        var policy = DecisionFixtures.gatePolicy(
             versions: ["v1", "v2"],
             escalate: DecisionEscalation(to: "big", when: .any([.pBetween(0.4, 0.9), .refused()]))
         )
+        policy.winner = ["a", "b"]
+        policy.otherwise = .refuse
         let decoded = try JSONDecoder().decode(DecisionPolicy.self, from: JSONEncoder().encode(policy))
         #expect(decoded == policy)
     }
@@ -220,6 +281,21 @@ struct DeferralConditionTests {
         #expect(DeferralCondition.pBelow(0.5, question: "q").matches(result(["q": .unavailable(reason: .missingInResponse)])))
         #expect(DeferralCondition.spreadAbove(9, question: "q").matches(result(["q": .yesNo(pYes: 0.9)])))
         #expect(DeferralCondition.pBelow(0.5, question: "q").matches(result(["q": .yesNo(pYes: 0.99)], calibrated: false)))
+        #expect(DeferralCondition.pBelow(0.5, question: "q").matches(result(["q": .yesNo(pYes: .nan)])))
+    }
+
+    @Test("An uncalibrated answer is available only to a policy that accepts it and has bands for that version")
+    func uncalibratedWithTunedBands() {
+        let answered = result(["safe": .yesNo(pYes: 0.99)], calibrated: false)
+        let tuned = DecisionFixtures.gatePolicy(versions: ["v1"], acceptsUncalibrated: true)
+        #expect(!DeferralCondition.unavailable().matches(answered, defaultQuestion: "safe", policy: tuned))
+        #expect(!DeferralCondition.pBelow(0.5).matches(answered, defaultQuestion: "safe", policy: tuned))
+        for policy in [
+            DecisionFixtures.gatePolicy(versions: ["v1"]),
+            DecisionFixtures.gatePolicy(versions: ["v2"], acceptsUncalibrated: true),
+        ] {
+            #expect(DeferralCondition.unavailable().matches(answered, defaultQuestion: "safe", policy: policy))
+        }
     }
 
     @Test("Refused and unavailable conditions match their answer kinds")
@@ -229,6 +305,8 @@ struct DeferralConditionTests {
         #expect(DeferralCondition.unavailable(question: "q").matches(result(["q": .unavailable(reason: .invalidDistribution)])))
         #expect(DeferralCondition.unavailable(question: "q").matches(result(["q": .yesNo(pYes: 0.5)], calibrated: false)))
         #expect(!DeferralCondition.unavailable(question: "q").matches(result(["q": .yesNo(pYes: 0.5)])))
+        #expect(DeferralCondition.unavailable(question: "q").matches(result(["q": .refusal(reason: nil)])))
+        #expect(DeferralCondition.unavailable(question: "q").matches(result([:])))
     }
 
     @Test("any / all combine conditions")

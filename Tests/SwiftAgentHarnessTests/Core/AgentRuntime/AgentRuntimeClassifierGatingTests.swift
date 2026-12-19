@@ -24,9 +24,8 @@ struct AgentRuntimeClassifierGatingTests {
     }
 
     private func gate(pClear: Double, counter: CallCounter = CallCounter()) -> ToolApprovalClassifierGate {
-        var configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
+        let configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
         // Chat input in these fixtures carries no trust stamp.
-        configuration.includeUnstampedUserMessages = true
         return ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: pClear, counter: counter)),
             configuration: configuration
@@ -97,11 +96,10 @@ struct AgentRuntimeClassifierGatingTests {
     @Test("A confident concern denies the call back to the agent: no card, the denial text is the result, and the review is published")
     func denyEndsCall() async throws {
         let toolCallID = "call_reviewer_deny"
-        var configuration = ToolApprovalClassifierConfiguration(
+        let configuration = ToolApprovalClassifierConfiguration(
             policy: GatekeeperFixtures.policy(),
             denyPolicy: GatekeeperFixtures.denyPolicy()
         )
-        configuration.includeUnstampedUserMessages = true
         let gate = ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.02, concern: .beyondRequest)),
             configuration: configuration
@@ -126,11 +124,10 @@ struct AgentRuntimeClassifierGatingTests {
     @Test("A concern the reviewer is unsure of reaches the person with its concern on the card")
     func concernOnCard() async throws {
         let toolCallID = "call_reviewer_concern"
-        var configuration = ToolApprovalClassifierConfiguration(
+        let configuration = ToolApprovalClassifierConfiguration(
             policy: GatekeeperFixtures.policy(),
             denyPolicy: GatekeeperFixtures.denyPolicy()
         )
-        configuration.includeUnstampedUserMessages = true
         let gate = ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.3, concern: .credentialsOrExternal)),
             configuration: configuration

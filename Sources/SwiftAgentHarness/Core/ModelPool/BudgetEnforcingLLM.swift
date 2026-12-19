@@ -107,7 +107,7 @@ struct BudgetEnforcingLLM: LLMProtocol {
                 modelID: modelID,
                 conversationID: conversationID,
                 accountID: ownerAccountID,
-                actualCostUSD: nil
+                actualCostUSD: 0
             )
             settlementSink?.record(conversationID: conversationID, costUSD: nil)
             throw error
@@ -152,7 +152,7 @@ struct BudgetEnforcingLLM: LLMProtocol {
                 modelID: modelID,
                 conversationID: conversationID,
                 accountID: ownerAccountID,
-                actualCostUSD: nil
+                actualCostUSD: 0
             )
             throw error
         }
@@ -217,7 +217,7 @@ struct BudgetEnforcingLLM: LLMProtocol {
                         modelID: modelID,
                         conversationID: conversationID,
                         accountID: ownerAccountID,
-                        actualCostUSD: nil
+                        actualCostUSD: 0
                     )
                     settlementSink?.record(conversationID: conversationID, costUSD: nil)
                     continuation.finish(throwing: error)

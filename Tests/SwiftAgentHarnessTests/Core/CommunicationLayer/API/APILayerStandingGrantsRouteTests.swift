@@ -174,10 +174,9 @@ struct APILayerStandingGrantsRouteTests {
 
     @Test("A person overrules a reviewer denial once over REST; with no denial there is nothing to overrule")
     func overrule() async throws {
-        var configuration = ToolApprovalClassifierConfiguration(
+        let configuration = ToolApprovalClassifierConfiguration(
             policy: GatekeeperFixtures.policy(), denyPolicy: GatekeeperFixtures.denyPolicy()
         )
-        configuration.includeUnstampedUserMessages = true
         let gate = ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.02, concern: .destructive)),
             configuration: configuration

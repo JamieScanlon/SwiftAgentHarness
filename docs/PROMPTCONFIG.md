@@ -100,9 +100,10 @@ Cost ceilings for hosted-model calls. Omitting the object gives the safe default
 | `maxUSDPerConversation` | Double | `10.0` | Per-conversation ceiling. |
 | `maxUSDGlobal` | Double | `100.0` | Process-lifetime ceiling. |
 | `maxUSDPerAccount` | Double | `nil` | Per-account ceiling. When unset and tenancy requires authenticated owners, falls back to `maxUSDPerConversation`. |
-| `denyWhenUnknownProjectedCost` | Bool | `true` | Deny calls whose projected cost cannot be computed. |
+| `denyWhenUnknownProjectedCost` | Bool | `true` | What every cap does with a call whose cost can't be projected because a price is missing: deny it, or (when `false`) allow it. A role's own per-call cap follows the same rule. |
+| `assumedUSDWhenUnknownProjectedCost` | Double | `nil` | Count such a call as costing this much instead, both against the caps and as spend when its real cost stays unknown. Must be above zero. Replaces `denyWhenUnknownProjectedCost` when set. |
 
-Environment overrides (applied after config): `SAH_MODEL_POOL_BUDGET_DISABLED`, `SAH_MODEL_POOL_MAX_USD_PER_CALL`, `SAH_MODEL_POOL_MAX_USD_PER_CONVERSATION`, `SAH_MODEL_POOL_MAX_USD_GLOBAL`, `SAH_MODEL_POOL_MAX_USD_PER_ACCOUNT`, `SAH_MODEL_POOL_DENY_WHEN_UNKNOWN_PROJECTED_COST`.
+Environment overrides (applied after config): `SAH_MODEL_POOL_BUDGET_DISABLED`, `SAH_MODEL_POOL_MAX_USD_PER_CALL`, `SAH_MODEL_POOL_MAX_USD_PER_CONVERSATION`, `SAH_MODEL_POOL_MAX_USD_GLOBAL`, `SAH_MODEL_POOL_MAX_USD_PER_ACCOUNT`, `SAH_MODEL_POOL_DENY_WHEN_UNKNOWN_PROJECTED_COST`, `SAH_MODEL_POOL_ASSUMED_USD_WHEN_UNKNOWN_PROJECTED_COST`.
 
 ### `settings.modelPoolFailover`
 

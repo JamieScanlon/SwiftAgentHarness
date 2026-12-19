@@ -103,8 +103,7 @@ struct AgentRuntimeProvenanceTests {
     @Test("A reviewer allow is labelled with its receipt and covers that one call only")
     func reviewerAllow() async throws {
         let toolCallID = "call_reviewer_provenance"
-        var configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
-        configuration.includeUnstampedUserMessages = true
+        let configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy())
         let gate = ToolApprovalClassifierGate(
             dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.97)),
             configuration: configuration

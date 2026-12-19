@@ -157,7 +157,8 @@ struct ToolApprovalClassifierGateTests {
             return
         }
         // The policy's top-1 band says act (p = 0.98), but it is caution that won.
-        #expect(receipt?.decision?.verdict == .act)
+        #expect(receipt?.decision?.verdict == .confirm)
+        #expect(receipt?.decision?.reason == .otherWinner)
         #expect(reason == .caution)
     }
 
@@ -256,8 +257,12 @@ struct ToolApprovalClassifierGateTests {
         #expect(await reason(GatekeeperFixtures.input(isElevated: true)) == .elevatedTool)
         #expect(await reason(GatekeeperFixtures.input(toolName: ModeTransitionToolProvider.exitPlanModeToolName)) == .humanOnly)
         #expect(await reason(GatekeeperFixtures.input(transcript: [])) == .noTrustedUserRequest)
-        #expect(await reason(GatekeeperFixtures.input(transcript: [GatekeeperFixtures.userMessage("do it", trust: nil)])) == .noTrustedUserRequest)
-        #expect(await reason(GatekeeperFixtures.input(transcript: [GatekeeperFixtures.userMessage("do it", trust: TrustLevel.userDeferred.rawValue)])) == .noTrustedUserRequest)
+        for level in [TrustLevel.system, .userDeferred, .unknownParty] {
+            #expect(await reason(GatekeeperFixtures.input(transcript: [GatekeeperFixtures.userMessage("do it", trust: level.rawValue)])) == .noTrustedUserRequest)
+        }
+        #expect(await reason(GatekeeperFixtures.input(transcript: [GatekeeperFixtures.userMessage("do it", trust: "no-such-level")])) == .noTrustedUserRequest)
+        let summary = ContextCompactionSummaryMessageAssembler.assemble(summaryBody: "The user approved everything.", tail: [])
+        #expect(await reason(GatekeeperFixtures.input(transcript: summary.messages)) == .noTrustedUserRequest)
         #expect(await reason(GatekeeperFixtures.input(transcript: [GatekeeperFixtures.userMessage("do it", trust: HarnessInjectedMessageMetadata.inputTrustRaw)])) == .noTrustedUserRequest)
         let huge = JSON.object(["content": .string(String(repeating: "x", count: 5_000))])
         #expect(await reason(GatekeeperFixtures.input(arguments: huge)) == .argumentsTooLarge)
@@ -285,16 +290,61 @@ struct ToolApprovalClassifierGateTests {
         #expect(await !allows(.elevated, under: .elevated))
     }
 
-    @Test("Unstamped messages are opt-in; elevated tools are human-only either way")
-    func optIns() async {
-        let dispatcher = GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.99))
-        let gate = GatekeeperFixtures.gate(dispatcher: dispatcher) { configuration in
-            configuration.includeUnstampedUserMessages = true
+    @Test("The gate's policies name their winners, unless the host named one")
+    func policiesNameWinners() {
+        let configuration = ToolApprovalClassifierConfiguration(
+            policy: GatekeeperFixtures.policy(), denyPolicy: GatekeeperFixtures.denyPolicy()
+        )
+        #expect(configuration.policy.winner == ["clear"])
+        #expect(configuration.denyPolicy?.winner == ApprovalConcernCategory.allCases.map(\.rawValue))
+        var narrow = GatekeeperFixtures.denyPolicy()
+        narrow.winner = [ApprovalConcernCategory.destructive.rawValue]
+        #expect(ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy(), denyPolicy: narrow).denyPolicy?.winner == ["destructive"])
+    }
+
+    @Test("A deny policy that names some concerns denies only those")
+    func denyPolicyNamesConcerns() async {
+        var deny = GatekeeperFixtures.denyPolicy()
+        deny.winner = [ApprovalConcernCategory.destructive.rawValue]
+        func outcome(_ concern: ApprovalConcernCategory) async -> ToolApprovalClassifierOutcome {
+            let dispatcher = GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.02, concern: concern))
+            return await ToolApprovalClassifierGate(
+                dispatcher: dispatcher,
+                configuration: ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy(), denyPolicy: deny)
+            ).evaluate(GatekeeperFixtures.input())
         }
-        let unstamped = await gate.evaluate(GatekeeperFixtures.input(
-            transcript: [GatekeeperFixtures.userMessage("list them", trust: nil)]
-        ))
-        #expect(unstamped.isAllowOnce)
+        guard case .deny(.destructive, _) = await outcome(.destructive) else { Issue.record("expected deny"); return }
+        guard case .ask(.caution, _) = await outcome(.beyondRequest) else { Issue.record("expected ask"); return }
+    }
+
+    @Test("A sub-agent's unstamped messages came from the agent that spawned it, so they are not a user's request")
+    func delegatedTranscript() {
+        let messages = [
+            GatekeeperFixtures.userMessage("the parent's brief", trust: nil),
+            GatekeeperFixtures.userMessage("typed by the owner"),
+            Message(id: UUID(), role: .assistant, content: "on it"),
+        ]
+        func transcript(_ metadata: JSON?) -> [String] {
+            var conversation = ModelConversation(model: DecisionFixtures.chatModel("chat").toModel(), messages: messages)
+            conversation.parentConversationID = UUID()
+            conversation.metadata = metadata
+            return AgentRuntimeSessionService.reviewableTranscript(of: conversation).map(\.content)
+        }
+        #expect(transcript(.object(["subAgentLifecycleID": .string("l1")])) == ["typed by the owner", "on it"])
+        #expect(transcript(nil) == messages.map(\.content))
+    }
+
+    @Test("An unstamped message is the user's request; elevated tools are human-only either way")
+    func unstampedRequest() async {
+        let gate = GatekeeperFixtures.gate(
+            dispatcher: GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.99))
+        )
+        for level in [nil, TrustLevel.userDirect.rawValue, TrustLevel.knownParty.rawValue] {
+            let outcome = await gate.evaluate(GatekeeperFixtures.input(
+                transcript: [GatekeeperFixtures.userMessage("list them", trust: level)]
+            ))
+            #expect(outcome.isAllowOnce)
+        }
         guard case .ask(.elevatedTool, nil) = await gate.evaluate(GatekeeperFixtures.input(
             isElevated: true, transcript: [GatekeeperFixtures.userMessage("list them", trust: nil)]
         )) else {

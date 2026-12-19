@@ -42,6 +42,18 @@ struct ModelPoolBudgetConfigurationTests {
         #expect(fallback == .allowWhenUnknown)
     }
 
+    @Test("An assumed price takes the place of the deny flag; a price that isn't positive is ignored")
+    func assumedPrice() {
+        func fallback(_ value: Any) -> BudgetPolicy.ProjectedCostFallback {
+            ModelPoolBudgetConfiguration.configuration(
+                fromSettingsJSON: ["modelPoolBudget": ["assumedUSDWhenUnknownProjectedCost": value]]
+            ).resolvedPolicy().projectedCostFallback
+        }
+        #expect(fallback(0.02) == .assumeWhenUnknown(usd: 0.02))
+        #expect(fallback(0) == .denyWhenUnknown)
+        #expect(BudgetPolicy.disabled.projectedCostFallback == .allowWhenUnknown)
+    }
+
     @Test("strict tenancy defaults per-account cap to per-conversation when unset")
     func strictTenancyDefaultsPerAccountCap() {
         let strict = TenancyPolicySettings(requireAuthenticatedOwnerOnMutations: true)

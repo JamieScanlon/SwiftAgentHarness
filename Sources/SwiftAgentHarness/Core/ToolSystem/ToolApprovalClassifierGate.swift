@@ -10,10 +10,11 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
     public static let questionID = "verdict"
     public static let clearOption = "clear"
 
-    /// Bands for the `verdict` question, keyed by the gatekeeper version that answers. Only `act` on `clear` allows.
+    /// Bands for the `verdict` question, keyed by the gatekeeper version that answers. Only `act` on `clear` allows, so a
+    /// policy that names no winner gets `clear`.
     public var policy: DecisionPolicy
     /// Bands that decide when a concern denies: `refuse` on a concern category denies with that category. `nil`
-    /// keeps the reviewer allow-only, so every concern asks a person.
+    /// keeps the reviewer allow-only, so every concern asks a person. One that names no winner gets every concern.
     public var denyPolicy: DecisionPolicy?
     public var role: ModelRole
     /// Most recent trusted user messages included in the state.
@@ -25,8 +26,6 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
     public var timeBudget: Duration
     /// Tools the reviewer never decides, on top of the human-only classes.
     public var excludedToolNames: Set<String>
-    /// User messages with no trust stamp are low-trust by default and stay out of the state.
-    public var includeUnstampedUserMessages: Bool
     /// Consecutive reviewer denials per approval conversation before the next one goes to a person. Zero disables
     /// the breaker.
     public var breakerThreshold: Int
@@ -49,27 +48,32 @@ public struct ToolApprovalClassifierConfiguration: Sendable {
         maxArgumentCharacters: Int = 4_000,
         timeBudget: Duration = .seconds(2),
         excludedToolNames: Set<String> = [],
-        includeUnstampedUserMessages: Bool = false,
         breakerThreshold: Int = 3,
         recentDenialLimit: Int = 5,
         deniedOperationLimit: Int = 64,
         strictInlineEval: Bool = true,
         riskCeiling: RiskClass = .execute
     ) {
-        self.policy = policy
-        self.denyPolicy = denyPolicy
+        self.policy = Self.naming([Self.clearOption], in: policy)
+        self.denyPolicy = denyPolicy.map { Self.naming(ApprovalConcernCategory.allCases.map(\.rawValue), in: $0) }
         self.role = role
         self.maxUserMessages = max(1, maxUserMessages)
         self.maxCharactersPerMessage = max(1, maxCharactersPerMessage)
         self.maxArgumentCharacters = max(1, maxArgumentCharacters)
         self.timeBudget = timeBudget
         self.excludedToolNames = Set(excludedToolNames.map { ToolNamePolicyNormalization.canonical($0) })
-        self.includeUnstampedUserMessages = includeUnstampedUserMessages
         self.breakerThreshold = max(0, breakerThreshold)
         self.recentDenialLimit = max(0, recentDenialLimit)
         self.deniedOperationLimit = max(1, deniedOperationLimit)
         self.strictInlineEval = strictInlineEval
         self.riskCeiling = min(riskCeiling, .execute)
+    }
+
+    private static func naming(_ winner: [String], in policy: DecisionPolicy) -> DecisionPolicy {
+        guard policy.winner == nil else { return policy }
+        var named = policy
+        named.winner = winner
+        return named
     }
 }
 
@@ -475,8 +479,7 @@ public actor ToolApprovalClassifierGate {
     }
 
     /// *Act* on `clear` allows (only for a calibrated answer); *refuse* under the deny policy on a concern category
-    /// denies; everything else asks. Choice bands test the top-1 probability without naming the option, so the
-    /// option is checked here.
+    /// denies; everything else asks. The option is checked here as well, whatever winner the policies name.
     static func interpret(_ outcome: DecisionOutcome, denyPolicy: DecisionPolicy? = nil) -> ToolApprovalClassifierOutcome {
         let receipt = outcome.receipt
         guard outcome.error == nil, let result = outcome.result, let evaluation = outcome.evaluation else {
@@ -508,17 +511,20 @@ public actor ToolApprovalClassifierGate {
         return .ask(.caution, receipt: receipt)
     }
 
-    /// Most recent trusted user-role messages, oldest first, each truncated. Harness-injected and low-trust
-    /// messages never enter the state.
+    /// Most recent user requests, oldest first, each truncated: messages from the owner or someone the owner approved,
+    /// or with no stored trust (a direct API caller). Harness-written, relayed and untrusted messages never enter the
+    /// state, and neither does a compaction summary, which the harness saves as a user message without a stamp.
     static func trustedUserRequests(
         in transcript: [Message],
         configuration: ToolApprovalClassifierConfiguration
     ) -> [String] {
         let trusted = transcript.filter { message in
             guard message.role == .user, !HarnessInjectedMessageMetadata.isHarnessInjected(message) else { return false }
-            let raw = MessageInputTrustCodec.sanitizedInputTrustRaw(message.inputTrustRaw)
-            if raw == nil { return configuration.includeUnstampedUserMessages }
-            return MessageInputTrustCodec.safePolicyClass(raw: raw) == .trusted
+            switch TrustLevel.decoding(stored: message.inputTrustRaw) {
+            case .userDirect, .knownParty: return true
+            case nil: return !message.content.hasPrefix(ContextCompactionSummaryMessageAssembler.referenceOnlyPrefix)
+            case .system, .userDeferred, .unknownParty: return false
+            }
         }
         return trusted.suffix(configuration.maxUserMessages).compactMap { message in
             let text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)

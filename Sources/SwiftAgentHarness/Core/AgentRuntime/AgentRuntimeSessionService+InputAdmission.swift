@@ -730,6 +730,14 @@ extension AgentRuntimeSessionService: AgentRuntimeInputAdmissionServicing {
         return parentID
     }
 
+    /// The transcript the approval reviewer may look for a user's request in. A sub-agent's unstamped messages were
+    /// written by the agent that spawned it, so they are left out.
+    static func reviewableTranscript(of conversation: ModelConversation?) -> [Message] {
+        guard let conversation else { return [] }
+        guard delegatingParent(of: conversation) != nil else { return conversation.messages }
+        return conversation.messages.filter { $0.role != .user || TrustLevel.decoding(stored: $0.inputTrustRaw) != nil }
+    }
+
     static func fallbackTerminalCategory(_ state: AgentRuntimeTerminalState) -> ConversationRunTerminalCategory {
         switch state {
         case .completed: .naturalStop

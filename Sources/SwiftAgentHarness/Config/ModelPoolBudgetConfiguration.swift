@@ -8,6 +8,8 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
     public var maxUSDGlobal: Double?
     public var maxUSDPerAccount: Double?
     public var denyWhenUnknownProjectedCost: Bool
+    /// What a call with no projectable cost is counted as. Takes the place of ``denyWhenUnknownProjectedCost`` when set.
+    public var assumedUSDWhenUnknownProjectedCost: Double?
 
     public static let safeDefaults = ModelPoolBudgetConfiguration(
         enabled: true,
@@ -24,7 +26,8 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
         maxUSDPerConversation: Double?,
         maxUSDGlobal: Double?,
         maxUSDPerAccount: Double?,
-        denyWhenUnknownProjectedCost: Bool
+        denyWhenUnknownProjectedCost: Bool,
+        assumedUSDWhenUnknownProjectedCost: Double? = nil
     ) {
         self.enabled = enabled
         self.maxUSDPerCall = maxUSDPerCall
@@ -32,6 +35,7 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
         self.maxUSDGlobal = maxUSDGlobal
         self.maxUSDPerAccount = maxUSDPerAccount
         self.denyWhenUnknownProjectedCost = denyWhenUnknownProjectedCost
+        self.assumedUSDWhenUnknownProjectedCost = assumedUSDWhenUnknownProjectedCost
     }
 
     public static func load(from document: PromptConfigDocument, logger: Logger? = nil) -> ModelPoolBudgetConfiguration {
@@ -59,7 +63,8 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
             maxUSDPerConversation: maxUSDPerConversation,
             maxUSDGlobal: maxUSDGlobal,
             maxUSDPerAccount: maxUSDPerAccount,
-            denyWhenUnknownProjectedCost: denyWhenUnknown
+            denyWhenUnknownProjectedCost: denyWhenUnknown,
+            assumedUSDWhenUnknownProjectedCost: parseDouble(raw["assumedUSDWhenUnknownProjectedCost"]).flatMap { $0 > 0 ? $0 : nil }
         )
     }
 
@@ -82,6 +87,7 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
         }
         if let override = serverConfig.modelPoolDenyWhenUnknownProjectedCostOverride {
             resolved.denyWhenUnknownProjectedCost = override
+            resolved.assumedUSDWhenUnknownProjectedCost = nil
         }
         return resolved
     }
@@ -95,7 +101,8 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
                 maxUSDPerConversation: maxUSDPerConversation,
                 maxUSDGlobal: maxUSDGlobal,
                 maxUSDPerAccount: maxUSDPerAccount,
-                denyWhenUnknownProjectedCost: denyWhenUnknownProjectedCost
+                denyWhenUnknownProjectedCost: denyWhenUnknownProjectedCost,
+                assumedUSDWhenUnknownProjectedCost: assumedUSDWhenUnknownProjectedCost
             )
         }
         var resolved = self
@@ -113,6 +120,10 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
         }
         if let value = parseEnvBool(env["SAH_MODEL_POOL_DENY_WHEN_UNKNOWN_PROJECTED_COST"]) {
             resolved.denyWhenUnknownProjectedCost = value
+            resolved.assumedUSDWhenUnknownProjectedCost = nil
+        }
+        if let value = parseEnvDouble(env["SAH_MODEL_POOL_ASSUMED_USD_WHEN_UNKNOWN_PROJECTED_COST"]), value > 0 {
+            resolved.assumedUSDWhenUnknownProjectedCost = value
         }
         return resolved
     }
@@ -131,9 +142,12 @@ public struct ModelPoolBudgetConfiguration: Sendable, Equatable {
         } else {
             effectiveMaxUSDPerAccount = nil
         }
-        let fallback: BudgetPolicy.ProjectedCostFallback = denyWhenUnknownProjectedCost
-            ? .denyWhenUnknown
-            : .allowWhenUnknown
+        let fallback: BudgetPolicy.ProjectedCostFallback
+        if let assumed = assumedUSDWhenUnknownProjectedCost {
+            fallback = .assumeWhenUnknown(usd: assumed)
+        } else {
+            fallback = denyWhenUnknownProjectedCost ? .denyWhenUnknown : .allowWhenUnknown
+        }
         return .enabled(
             maxUSDPerCall: maxUSDPerCall,
             maxUSDPerConversation: maxUSDPerConversation,
