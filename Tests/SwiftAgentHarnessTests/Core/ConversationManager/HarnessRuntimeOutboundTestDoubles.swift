@@ -60,7 +60,8 @@ enum HarnessRuntimeOutboundTestDoubles {
             status: ToolApprovalResolutionStatus,
             source: String,
             reason: String?,
-            kind: ToolApprovalResolutionKind
+            kind: ToolApprovalResolutionKind,
+            supersededBy: ParkWaker?
         ) async { unimplementedVoid() }
         func forgetToolApprovalResolution(
             conversationID: UUID,

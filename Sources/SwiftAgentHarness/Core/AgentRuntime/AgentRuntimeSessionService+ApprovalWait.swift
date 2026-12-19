@@ -258,7 +258,7 @@ extension AgentRuntimeSessionService {
             )
         } catch {
             if let runID = request.runID, let parkID = request.parkCall.id {
-                _ = await wakeInProcessPark(conversationID: request.conversationID, runID: runID, toolCallID: parkID, reason: .cancelled)
+                _ = await wakeInProcessPark(conversationID: request.conversationID, runID: runID, toolCallID: parkID, event: ParkWakeEvent(reason: .cancelled))
             }
             return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
         }
@@ -267,7 +267,7 @@ extension AgentRuntimeSessionService {
                 conversationID: request.conversationID,
                 runID: request.runID,
                 toolCallID: parkID,
-                reason: Self.wakeReason(for: resolution)
+                event: Self.wakeEvent(for: resolution)
             ) {
             case .proceed:
                 break

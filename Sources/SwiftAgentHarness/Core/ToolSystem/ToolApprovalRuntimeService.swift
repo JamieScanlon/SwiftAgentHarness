@@ -808,7 +808,8 @@ actor ToolApprovalRuntimeService {
         status: ToolApprovalResolutionStatus,
         source: String,
         reason: String?,
-        kind: ToolApprovalResolutionKind
+        kind: ToolApprovalResolutionKind,
+        supersededBy: ParkWaker? = nil
     ) async {
         guard await stateStore.resolution(conversationID: conversationID, runID: runID, binding: binding, route: route)?.status == .pending
         else { return }
@@ -823,7 +824,8 @@ actor ToolApprovalRuntimeService {
             kind: kind,
             decision: status == .approved ? .allowOnce : .deny,
             policyReason: ToolAvailabilityBlockReason.approvalRequired.rawValue,
-            publicationSource: source
+            publicationSource: source,
+            supersededBy: supersededBy
         )
     }
 
@@ -942,7 +944,8 @@ actor ToolApprovalRuntimeService {
         modelID: UUID? = nil,
         approvalSpec: ToolApprovalContractSpec? = nil,
         lifecycleEmitter: AgentRuntimeLifecycleEmitter? = nil,
-        decidedBy: ApprovalDeciderIdentity? = nil
+        decidedBy: ApprovalDeciderIdentity? = nil,
+        supersededBy: ParkWaker? = nil
     ) async {
         let toolCallId = await stateStore.recordedToolCallId(
             conversationID: conversationID,
@@ -962,7 +965,8 @@ actor ToolApprovalRuntimeService {
             reason: reason,
             kind: kind,
             decision: decision,
-            decidedBy: decidedBy
+            decidedBy: decidedBy,
+            supersededBy: supersededBy
         )
         if kind == .manual, status != .pending, !ApprovalParkSource.harnessDecided.contains(source) {
             await recordPersonApprovalDecision(conversationID: conversationID)

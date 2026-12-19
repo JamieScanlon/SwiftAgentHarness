@@ -6,6 +6,8 @@ import SwiftAgentKit
 struct ParkWakeEvent: Sendable {
     var reason: ParkWakeReason
     var signal: ToolParkSignal?
+    /// Who ended the wait by deciding an approval or by steering. Who sent a signal is stored with the signal.
+    var wokenBy: ParkWaker?
 }
 
 /// The in-process waits of parked tool calls. A slot is opened before the park is stored, so a wake that lands
@@ -191,7 +193,7 @@ extension AgentRuntimeSessionService {
         if event.reason == .signal, event.signal == nil {
             event.signal = await committedSignal(for: record, conversationID: conversationID)
         }
-        let wake = await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: event.reason)
+        let wake = await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
         await waiters.close(key)
         switch wake {
         case .abortedByShutdown:
@@ -419,7 +421,7 @@ extension AgentRuntimeSessionService {
     func wakePark(conversationID: UUID, runID: UUID, toolCallID: String?, event: ParkWakeEvent) async {
         if await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: toolCallID ?? ParkRecord.pauseWaitKey), event) { return }
         await deps.restartRecovery.startupFinished.wait()
-        await wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: event.reason)
+        await wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
     }
 
     /// The wake a run reopened for a parked tool call carries for it: the signal value committed for one of the
@@ -502,7 +504,7 @@ extension AgentRuntimeSessionService {
                   let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
                   Self.hasCancelAuthority(submitter, over: inFlight)
             else { return .forbidden }
-            return await deliverResume(conversationID: conversationID, runID: runID, requestId: requestId, principal: submitter.principal)
+            return await deliverResume(conversationID: conversationID, runID: runID, requestId: requestId, sender: submitter)
         }
         guard let park = await admission.parks(conversationID: conversationID).first(where: {
             $0.runId == runID && $0.kind == .tool && $0.wake.signals.contains(key)
@@ -533,12 +535,14 @@ extension AgentRuntimeSessionService {
             }
             valueJSON = sealed
         }
+        let sentBy: ParkWaker? = if case .submitter(let submitter) = sender { ParkWaker(submitter) } else { nil }
         let delivered = await admission.deliverSignal(
             conversationID: conversationID,
             runID: runID,
             key: key,
             valueJSON: valueJSON,
-            requestId: requestId
+            requestId: requestId,
+            sentBy: sentBy
         )
         guard delivered.result == .delivered, delivered.park != nil, let toolCallID = park.waitID else {
             return delivered.result
@@ -620,7 +624,7 @@ extension AgentRuntimeSessionService {
                     conversationID: conversationID,
                     runID: runID,
                     toolCallID: toolCallID,
-                    event: ParkWakeEvent(reason: .superseded)
+                    event: ParkWakeEvent(reason: .superseded, wokenBy: ParkWaker(submitter))
                 )
             }
         }

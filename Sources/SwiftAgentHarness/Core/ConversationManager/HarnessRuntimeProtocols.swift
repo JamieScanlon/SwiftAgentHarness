@@ -114,7 +114,8 @@ protocol ToolApprovalRuntimeServicing: Sendable {
         status: ToolApprovalResolutionStatus,
         source: String,
         reason: String?,
-        kind: ToolApprovalResolutionKind
+        kind: ToolApprovalResolutionKind,
+        supersededBy: ParkWaker?
     ) async
     /// Forgets a decided approval once its call has consumed it, so the same call can be asked about again.
     func forgetToolApprovalResolution(

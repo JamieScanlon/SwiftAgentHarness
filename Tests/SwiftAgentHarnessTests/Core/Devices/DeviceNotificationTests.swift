@@ -67,23 +67,132 @@ struct DeviceNotificationTests {
         for origin in [RunLaneOriginKind.interactive, .subagentSpawn, .planExitDenialResume] { #expect(kind(origin, .naturalStop) == nil) }
     }
 
-    @Test("A wake is news after a real wait that no person ended")
+    @Test("A wake is news after a real wait on anything but the owner")
     func whichWakes() {
         let now = Date()
-        func park(_ kind: ParkKind, signals: [String] = [], waited: TimeInterval = 600) -> ParkRecord {
-            ParkRecord(
+        func isNews(
+            _ kind: ParkKind, _ reason: ParkWakeReason, byOwner: Bool? = nil, signals: [String] = [], asks: Bool = false,
+            waited: TimeInterval = 600
+        ) -> Bool {
+            var park = ParkRecord(
                 runId: UUID(), toolCallIds: ["t"], kind: kind, wake: ParkWakeSources(signals: signals), deadline: now, onInput: .wait,
                 parkedAt: now.addingTimeInterval(-waited)
             )
+            if asks { park.elicitationJSON = "{}" }
+            return park.isNewsWhenWoken(reason, endedByOwner: byOwner, at: now)
         }
-        #expect(park(.tool, signals: ["ci"]).isNewsWhenWoken(.signal, at: now))
-        #expect(park(.tool).isNewsWhenWoken(.until, at: now))
-        #expect(park(.pause).isNewsWhenWoken(.until, at: now))
-        #expect(!park(.tool, waited: 5).isNewsWhenWoken(.until, at: now))
-        #expect(!park(.pause).isNewsWhenWoken(.signal, at: now))
-        #expect(!park(.approval).isNewsWhenWoken(.signal, at: now))
-        #expect(!park(.tool).isNewsWhenWoken(.superseded, at: now))
-        #expect(!park(.tool, signals: [DeviceCalls.signalKey("c")]).isNewsWhenWoken(.signal, at: now))
+        #expect(isNews(.tool, .signal, signals: ["ci"]))
+        #expect(isNews(.tool, .until))
+        #expect(isNews(.pause, .until))
+        #expect(isNews(.tool, .signal, signals: [DeviceCalls.signalKey("c")]))
+        #expect(!isNews(.tool, .until, waited: 59))
+        #expect(isNews(.tool, .until, waited: 60))
+        for (kind, reason) in [(ParkKind.approval, ParkWakeReason.signal), (.tool, .signal), (.pause, .signal), (.tool, .superseded), (.approval, .superseded)] {
+            #expect(isNews(kind, reason, byOwner: false))
+            #expect(!isNews(kind, reason, byOwner: false, waited: 5))
+            #expect(!isNews(kind, reason, byOwner: true))
+        }
+        // It waited for the owner, who didn't answer in time.
+        #expect(!isNews(.approval, .deadline))
+        #expect(!isNews(.tool, .deadline, asks: true))
+        #expect(!isNews(.tool, .cancelled, byOwner: false))
+    }
+
+    @Test("The owner is known by account or verdict; where nobody owns the conversation, the opener and the person at the host stand in")
+    func whoIsTheOwner() {
+        let account = UUID()
+        func capture(_ principal: String, owner: Bool? = nil) -> RequesterCapture {
+            RequesterCapture(submitter: InputAdmissionHost.submitter(principal, owner: owner))
+        }
+        func waker(_ principal: String, owner: Bool? = nil) -> ParkWaker { ParkWaker(InputAdmissionHost.submitter(principal, owner: owner)) }
+        #expect(ParkWaker(ApprovalDeciderIdentity(principal: .account(account))).isOwner(accountID: account, opener: nil))
+        #expect(!ParkWaker(ApprovalDeciderIdentity(principal: .account(UUID()))).isOwner(accountID: account, opener: nil))
+        #expect(waker("sender:U1", owner: true).isOwner(accountID: account, opener: nil))
+        #expect(!waker("sender:U1", owner: false).isOwner(accountID: nil, opener: capture("sender:U1")))
+        #expect(!waker("account:b").isOwner(accountID: account, opener: capture("account:b")))
+        #expect(waker("api-key:k").isOwner(accountID: nil, opener: capture("api-key:k")))
+        #expect(!waker("api-key:k").isOwner(accountID: nil, opener: capture("api-key:k", owner: false)))
+        #expect(!waker("api-key:k").isOwner(accountID: nil, opener: capture("api-key:other")))
+        #expect(ParkWaker(.host).isOwner(accountID: nil, opener: nil))
+    }
+
+    private func connectedPhone(to gateway: RestartHost) async throws -> RecordingTransport {
+        let phone = try await gateway.host.devices.enrolled(name: "Phone", deviceClass: .phone).identity
+        let transport = RecordingTransport()
+        #expect(await gateway.host.deviceConnections.connect(phone, over: transport.transport) != nil)
+        return transport
+    }
+
+    private func passTenMinutes(_ gateway: RestartHost) async {
+        await gateway.runtime.deps.restartRecovery.setClock { Date().addingTimeInterval(600) }
+    }
+
+    private static let bob = UUID()
+    private static let approverBob = InputAdmissionHost.submitter("account:\(bob.uuidString.lowercased())")
+
+    enum Ending: CaseIterable { case ownerAnswers, approverAnswers, ownerSteers, approverSteers }
+
+    @Test("An approval that someone else settled is news for the owner, and one the owner settled isn't", arguments: Ending.allCases)
+    func approvalSettled(_ ending: Ending) async throws {
+        let policy = ToolPolicyConfiguration(
+            approvalRequiredToolNames: [ApprovalScriptedLLM.toolName], approvalTimeoutMilliseconds: 3_600_000,
+            approvalApprovers: [ApprovalApprover(principal: Self.approverBob.principal, ceiling: .elevated)]
+        )
+        let gateway = try await RestartRecoveryStore().boot(
+            metadata: .object([InputQueuePolicy.metadataKey: .object(["collaborativeSteering": .boolean(true)])]),
+            createConversation: true, toolPolicy: policy, model: ApprovalScriptedLLM()
+        )
+        let phone = try await connectedPhone(to: gateway)
+        let id = try await gateway.conversationID()
+        let runID = try #require(try await gateway.append("look it up", conversationID: id).response.runId)
+        await waitUntil(timeoutMS: 10_000) { !(await gateway.admissionRecord(id)?.parks ?? []).isEmpty }
+        await passTenMinutes(gateway)
+        switch ending {
+        case .ownerAnswers, .approverAnswers:
+            try await gateway.host.toolApprovalRuntimeService.resolveToolApprovalForAPI(
+                conversationID: id, runID: runID, toolName: ApprovalScriptedLLM.toolName, route: .user, status: .approved,
+                source: "test", reason: nil,
+                decidedBy: ending == .ownerAnswers ? .host : ApprovalDeciderIdentity(principal: .account(Self.bob))
+            )
+        case .ownerSteers, .approverSteers:
+            _ = try await gateway.runtime.appendInput(AppendInputCommand(
+                conversationID: id, text: "never mind", delivery: .steer,
+                submitter: ending == .ownerSteers ? InputAdmissionHost.submitter("account-alice") : Self.approverBob,
+                configuration: AgentRuntimeTurnConfiguration(originSurface: InteractiveSurfaceID.rest)
+            ))
+        }
+        await gateway.awaitIdle(id)
+        let isNews = ending == .approverAnswers || ending == .approverSteers
+        #expect((await gateway.transcriptMarkers(id)).contains { $0.customType == "run_woken" })
+        #expect(notifications(phone).map(\.kind) == (isNews ? [.woken] : []))
+        #expect(notifications(phone).allSatisfy { $0.runId == runID })
+    }
+
+    enum Sender: CaseIterable { case owner, someoneElse, webhook }
+
+    @Test("A signal is news unless the owner sent it, also after a restart", arguments: Sender.allCases, [false, true])
+    func signalled(by sender: Sender, afterRestart: Bool) async throws {
+        let store = try RestartRecoveryStore()
+        let model = ApprovalScriptedLLM(callToolName: ParkingTool.toolName)
+        let rule: SignalAuthorizationRule = sender == .webhook ? .webhookRoute("ci") : .principals(["account-alice", "account-bob"])
+        let tool = ParkingTool(log: ParkingToolLog(), rule: rule)
+        var gateway = try await store.boot(createConversation: true, model: model, tools: [tool])
+        let id = try await gateway.conversationID()
+        let runID = try #require(try await gateway.append("run the job", conversationID: id).response.runId)
+        await waitUntil(timeoutMS: 10_000) { [gateway] in !(await gateway.admissionRecord(id)?.parks ?? []).isEmpty }
+        let key = try #require(await gateway.admissionRecord(id)?.parks.first?.wake.signals.first)
+        if afterRestart { gateway = try await store.boot(model: model, tools: [tool]) }
+        let phone = try await connectedPhone(to: gateway)
+        await passTenMinutes(gateway)
+        let from: SignalSender = switch sender {
+        case .owner: .submitter(InputAdmissionHost.submitter("account-alice"))
+        case .someoneElse: .submitter(InputAdmissionHost.submitter("account-bob"))
+        case .webhook: .webhook(route: "ci")
+        }
+        #expect(await gateway.host.signalRun(conversationID: id, runID: runID, key: key, value: .string("ok"), sender: from) == .delivered)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await gateway.awaitIdle(id)
+        #expect(notifications(phone).map(\.kind) == (sender == .owner ? [] : [.woken]))
     }
 
     @Test("A trigger's finished run reaches the owner's device, and a message typed by the owner doesn't", arguments: [true, false])

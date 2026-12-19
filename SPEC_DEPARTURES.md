@@ -556,86 +556,73 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 
 ### Departures
 
-1. **The Gateway's device id.** The machine running the Gateway is always the device `gateway`. It isn't enrolled and
-   has no key. The spec doesn't say what a workspace on the Gateway's own disk names.
-2. **`DeviceRecord.principal`.** A device record carries the principal it signs in as. The spec puts the principal only
-   on the session, which leaves nothing to say whose device it is before the first sign-in.
-3. **Two key types.** `publicKey` is `ed25519:…` or `p256:…`, because a Secure Enclave only holds P-256 keys.
-4. **Tokens don't survive a Gateway restart.** Sessions are stored and tokens aren't, so after a restart a device signs
+1. **Tokens don't survive a Gateway restart.** Sessions are stored and tokens aren't, so after a restart a device signs
    in again with its key. A lapsed token answers `DeviceTokenExpired`; only a revoked one answers `DeviceRevoked`.
-5. **A local token stands for the local owner, not for a device session.** The spec has a loopback credential mint a
+2. **A local token stands for the local owner, not for a device session.** The spec has a loopback credential mint a
    session for "the implicit local device". A caller with the token file's token counts as the Gateway's own device
    without a session record. The peer's OS user isn't checked: a token file is the only local credential.
-6. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
+3. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
    account token alone isn't enough. Listing and revoking work with an account token, so a lost phone can be cut off
    from anywhere.
-7. **Presence is new here.** The spec derives device presence from an existing client-presence map. Swift had none, so
+4. **Presence is new here.** The spec derives device presence from an existing client-presence map. Swift had none, so
    the map of live connections in `DeviceConnections` is that map. A WebSocket ping every 30 seconds takes the place of
    a TTL. Connections without a device session aren't in it.
-8. **State topics don't replay.** `devices/registry` and `attention` answer a subscribe with the current value whatever
+5. **State topics don't replay.** `devices/registry` and `attention` answer a subscribe with the current value whatever
    `since` says. Only the latest value matters.
-9. **Closing a socket cancels the run only for callers without a device.** The older behaviour stays for clients that
+6. **Closing a socket cancels the run only for callers without a device.** The older behaviour stays for clients that
    don't sign in with a device key. A device's connection can drop and come back while its runs carry on.
-10. **Device call ids.** The spec uses the `tool_use` id. Some models reuse those within a conversation, so Swift's id is
-    `conversation/run/tool_use id/random`. It stays the same across reconnects and restarts.
-11. **Offers travel over the socket.** The spec publishes the capability manifest through an ordinary RPC. Swift sends it
-    in the `device_host` frame, checked against the same session and grants, because the offer and "this connection
-    takes calls" belong together. A device has one hosting connection; the latest wins.
-12. **A long device call parks even while its device stays connected,** shortly before the tool-call time limit would end
-    it. The spec parks only on a drop.
-13. **A step-up proof also signs when it was made.** The spec signs approval, decision and nonce, and limits the proof to
-    five minutes after the local verification. Only the device knows when that was, so the time is signed along.
-14. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
+7. **Offers travel over the socket.** The spec publishes the capability manifest through an ordinary RPC. Swift sends it
+   in the `device_host` frame, checked against the same session and grants, because the offer and "this connection
+   takes calls" belong together. A device has one hosting connection; the latest wins.
+8. **A long device call parks even while its device stays connected,** shortly before the tool-call time limit would end
+   it. The spec parks only on a drop.
+9. **A step-up proof also signs when it was made.** The spec signs approval, decision and nonce, and limits the proof to
+   five minutes after the local verification. Only the device knows when that was, so the time is signed along.
+10. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
     one of them or inside one. The device checks again on every call.
-15. **Elevated commands go to one chosen machine.** `toolPolicy.elevated.path` is `gateway` (the default) or
+11. **Elevated commands go to one chosen machine.** `toolPolicy.elevated.path` is `gateway` (the default) or
     `device:<id>`, for all sandbox backends together; the spec allows a choice per backend. The device must offer to run
     commands. A command the sandbox denied isn't sent to another machine by itself: the model has to ask for that. In a
     device's workspace there is no elevation unless a path to a device is set.
-16. **The address on an agent's card is the one its agent card gives.** SwiftAgentKit keeps the configured server address
+12. **The address on an agent's card is the one its agent card gives.** SwiftAgentKit keeps the configured server address
     to itself. A remote agent could name another address than the one the work goes to.
-17. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
+13. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
     same across devices and restarts. The same call asked about twice in one run has one id.
-18. **What an answer covers.** Rules and standing grants for file and shell tools hold only for the machine they were
+14. **What an answer covers.** Rules and standing grants for file and shell tools hold only for the machine they were
     given for. Rules given before devices existed hold for the Gateway.
-19. **Slash commands can't carry a verification,** so a device that has to verify the person first is refused there and
+15. **Slash commands can't carry a verification,** so a device that has to verify the person first is refused there and
     has to answer from its card.
-20. **Trust of device events.** An event from an enrolled device is `known-party`, or `unknown-party` when the device says
+16. **Trust of device events.** An event from an enrolled device is `known-party`, or `unknown-party` when the device says
     the text comes from a stranger. Like a scheduled trigger's text, it isn't the owner's own words, so it never counts as
     `user-direct`. Devices that may only show things can't send events.
-21. **Display hosts still get the old initiator names.** A lease's initiator is `{trust, ownerVerdict}` here, and travels
+17. **Display hosts still get the old initiator names.** A lease's initiator is `{trust, ownerVerdict}` here, and travels
     to a display host as `operator`, `non-owner` or `trigger`, because hosts already in use know only those.
-22. **Displays use channels, not calls.** The spec sends display actions to a device as `invoke` requests. Swift opens a
+18. **Displays use channels, not calls.** The spec sends display actions to a device as `invoke` requests. Swift opens a
     channel on the same connection and speaks the display-host protocol over it, as with any other display host. Display
     actions therefore aren't in the device's call journal. A lease survives a short drop; a batch that was running when
     the connection dropped fails, without saying how far it got, and isn't sent again.
-23. **Agents on devices don't report progress.** The device answers once, with the final report, so an agent on a device
+19. **Agents on devices don't report progress.** The device answers once, with the final report, so an agent on a device
     has no idle timeout. The host grace (ten minutes) and the offering's own timeout bound it. The call isn't a park: a
     Gateway restart ends it as `interrupted`.
-24. **Models on devices don't stream.** The whole answer arrives at once. A model is offered only while its device is
+20. **Models on devices don't stream.** The whole answer arrives at once. A model is offered only while its device is
     connected, unlike a tool, because the spec has models follow presence.
-25. **A conversation on a device's model is never moved to another model.** When the device is away the call fails, rather
+21. **A conversation on a device's model is never moved to another model.** When the device is away the call fails, rather
     than falling back to a vendor's model, which would send a private conversation somewhere its owner didn't choose.
     For the same reason a device's copy of a model isn't merged with a vendor's copy.
-26. **Which hosts are local.** `ModelManager(localHosts:)` says whether the Gateway's own models, and which devices' models,
+22. **Which hosts are local.** `ModelManager(localHosts:)` says whether the Gateway's own models, and which devices' models,
     satisfy `local-only`. By default all do. A model on a host that isn't local has no locality, so a role that asks for
     one refuses it.
-27. **What counts as news.** A notification goes out for the end of a run that a trigger or a finished background task
-    started, and when a run carries on after waiting at least a minute for something other than a person or a dropped
-    device. The end of a run the owner started by hand isn't announced. Notifications aren't stored: with no device
-    connected they go to the host's push hook, and without a hook they are lost.
-28. **Device health is counted in memory.** Availability, drops and latency start afresh with each Gateway process.
-29. **Events without a device.** `deviceId` is missing from an event about a device tool that the device no longer
+23. **The end of a run someone started by hand is never announced,** even when they have since moved to another device.
+    The spec rules it out only on the attended device, and doesn't name the other case as news.
+24. **Device health is counted in memory.** Availability, drops and latency start afresh with each Gateway process.
+25. **Events without a device.** `deviceId` is missing from an event about a device tool that the device no longer
     offers, because only the offer ties the tool's name to a device. Everything else names a device or `gateway`.
-30. **The outbox doesn't send in strict order.** Answers to approvals go ahead of messages, because a message may wait for
-    the run an answer unblocks. Messages of one conversation keep their order; a busy conversation doesn't hold up others.
-    A message goes out with `If-Match: *`, so it is added after whatever was said since, and its request id keeps it
-    from being posted twice.
-31. **A device keeps the last full state of a conversation, not its events.** It resumes from the last transcript
+26. **A device keeps the last full state of a conversation, not its events.** It resumes from the last transcript
     sequence it saw. Progress of a running turn isn't kept.
-32. **The Gateway's own process can still start a pairing** once devices exist, and so can a caller with the local token.
+27. **The Gateway's own process can still start a pairing** once devices exist, and so can a caller with the local token.
     The spec closes the bootstrap path after the first device. Pairing isn't that path: it still needs a new device to
     present the code.
-33. **First-device codes are made when the server starts,** and work only for a direct connection from the same machine.
+28. **First-device codes are made when the server starts,** and work only for a direct connection from the same machine.
     A request that came through a proxy is refused, since its real origin can't be known. After
     `DeviceService.reopenEnrollment()` the server has to start again to show a new code.
 

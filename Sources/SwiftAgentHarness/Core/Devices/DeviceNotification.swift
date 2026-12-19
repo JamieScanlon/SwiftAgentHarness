@@ -49,13 +49,15 @@ extension ParkRecord {
     /// Shorter waits are part of a run the person is still following.
     private static let briefWait: TimeInterval = 60
 
-    /// Whether the owner should hear that this wait is over. Not when a person ended it, and not when a device that had
-    /// dropped out came back with its answer.
-    func isNewsWhenWoken(_ reason: ParkWakeReason, at now: Date = Date()) -> Bool {
-        guard now.timeIntervalSince(parkedAt) >= Self.briefWait else { return false }
+    /// Whether the owner should hear that this wait is over. Not when it was the owner it waited for.
+    /// - Parameter endedByOwner: Whether the person who ended the wait is the owner; `nil` when no person is known to have.
+    func isNewsWhenWoken(_ reason: ParkWakeReason, endedByOwner: Bool?, at now: Date) -> Bool {
+        guard reason != .cancelled, now.timeIntervalSince(parkedAt) >= Self.briefWait else { return false }
+        if let endedByOwner { return !endedByOwner }
         switch (kind, reason) {
-        case (_, .superseded), (_, .cancelled), (.approval, _), (.pause, .signal): return false
-        default: return !wake.signals.contains { $0.hasPrefix(DeviceCalls.signalPrefix) }
+        // A question nobody answered in time was the owner's to answer.
+        case (.approval, _), (_, .superseded), (.pause, .signal): return false
+        default: return elicitationJSON == nil
         }
     }
 }
@@ -80,6 +82,21 @@ extension DeviceConnections {
 }
 
 extension AgentRuntimeSessionService {
+    func isNews(_ event: ParkWakeEvent, ending park: ParkRecord, conversationID: UUID) async -> Bool {
+        var waker = event.wokenBy
+        if waker == nil, event.reason == .signal {
+            for key in park.wake.signals where waker == nil {
+                waker = await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key)?.sentBy
+            }
+        }
+        var endedByOwner: Bool?
+        if let waker, let conversation = await modelConversation(id: conversationID) {
+            let opener = await deps.inputAdmission.inFlightRecord(conversationID: conversationID)?.requester
+            endedByOwner = waker.isOwner(accountID: conversation.ownerAccountID, opener: opener)
+        }
+        return park.isNewsWhenWoken(event.reason, endedByOwner: endedByOwner, at: deps.restartRecovery.now)
+    }
+
     func notifyOwner(_ kind: DeviceNotification.Kind, conversationID: UUID, runID: UUID?) async {
         // What a sub-agent's own conversation does is its parent's to report.
         guard let conversation = await modelConversation(id: conversationID), conversation.parentConversationID == nil else { return }

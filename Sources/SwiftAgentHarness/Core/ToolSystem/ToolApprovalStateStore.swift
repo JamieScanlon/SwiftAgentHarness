@@ -24,6 +24,8 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
     let decision: ApprovalDecision?
     /// The person who answered, when the surface authenticated them.
     let decidedBy: ApprovalDeciderIdentity?
+    /// Whose message replaced the wait, when one did.
+    let supersededBy: ParkWaker?
 
     init(
         status: ToolApprovalResolutionStatus,
@@ -32,7 +34,8 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
         reason: String?,
         kind: ToolApprovalResolutionKind,
         decision: ApprovalDecision? = nil,
-        decidedBy: ApprovalDeciderIdentity? = nil
+        decidedBy: ApprovalDeciderIdentity? = nil,
+        supersededBy: ParkWaker? = nil
     ) {
         self.status = status
         self.decidedAt = decidedAt
@@ -41,6 +44,7 @@ struct ToolApprovalResolution: Sendable, Codable, Equatable {
         self.kind = kind
         self.decision = decision
         self.decidedBy = decidedBy
+        self.supersededBy = supersededBy
     }
 }
 
@@ -327,6 +331,7 @@ actor ToolApprovalStateStore {
         kind: ToolApprovalResolutionKind = .manual,
         decision: ApprovalDecision? = nil,
         decidedBy: ApprovalDeciderIdentity? = nil,
+        supersededBy: ParkWaker? = nil,
         decidedAt: Date = Date()
     ) async {
         let key = ToolApprovalStateKey(
@@ -348,7 +353,8 @@ actor ToolApprovalStateStore {
             reason: reason,
             kind: kind,
             decision: resolvedDecision,
-            decidedBy: decidedBy
+            decidedBy: decidedBy,
+            supersededBy: supersededBy
         )
         resolutions[key] = resolution
         spent.remove(key)

@@ -56,6 +56,7 @@ extension AgentRuntimeSessionService {
             runID: runID,
             requestId: requestId,
             principal: requester.principal,
+            sentBy: ParkWaker(requester),
             clearingRequest: true
         )
         switch outcome {
@@ -98,12 +99,13 @@ extension AgentRuntimeSessionService {
     }
 
     /// The signal endpoint's `resume` for a paused run. The caller has checked who sent it.
-    func deliverResume(conversationID: UUID, runID: UUID, requestId: String?, principal: String?) async -> SignalDeliveryResult {
+    func deliverResume(conversationID: UUID, runID: UUID, requestId: String?, sender: InputSubmitter) async -> SignalDeliveryResult {
         let outcome = await deps.inputAdmission.resumePause(
             conversationID: conversationID,
             runID: runID,
             requestId: requestId,
-            principal: principal,
+            principal: sender.principal,
+            sentBy: ParkWaker(sender),
             clearingRequest: false
         )
         switch outcome {
@@ -157,7 +159,7 @@ extension AgentRuntimeSessionService {
             await waiters.close(key)
             throw CancellationError()
         }
-        let wake = await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: nil, reason: event.reason)
+        let wake = await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: nil, event: event)
         await waiters.close(key)
         switch wake {
         case .proceed:

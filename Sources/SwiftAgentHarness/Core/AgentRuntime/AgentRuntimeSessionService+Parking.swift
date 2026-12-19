@@ -130,7 +130,7 @@ extension AgentRuntimeSessionService {
             )
             guard !holdsRuntime else { return }
             await self.deps.restartRecovery.startupFinished.wait()
-            await self.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: .deadline)
+            await self.wakeParkedRun(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: ParkWakeEvent(reason: .deadline))
         }
     }
 
@@ -146,11 +146,11 @@ extension AgentRuntimeSessionService {
 
     /// The in-process side of a wake: admitted like any wake (except a cancel or a supersede, which act for whoever
     /// sent them), then the park is consumed and `run_woken` appended.
-    func wakeInProcessPark(conversationID: UUID, runID: UUID?, toolCallID: String?, reason: ParkWakeReason) async -> InProcessWake {
+    func wakeInProcessPark(conversationID: UUID, runID: UUID?, toolCallID: String?, event: ParkWakeEvent) async -> InProcessWake {
         guard let runID else { return .proceed }
         if await isAbortedByShutdown(conversationID: conversationID, runID: runID) { return .abortedByShutdown }
         let toolCallIDs = toolCallID.map { [$0] }
-        if reason != .cancelled, reason != .superseded,
+        if event.reason != .cancelled, event.reason != .superseded,
            let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
            let conversation = await modelConversation(id: conversationID) {
             switch await wakeAuthority(inFlight, conversation: conversation) {
@@ -173,8 +173,8 @@ extension AgentRuntimeSessionService {
             kind: toolCallID == nil ? .pause : nil
         )
         guard let woken = removed.first else { return .proceed }
-        await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: woken.toolCallIds, reason: reason)
-        if removed.contains(where: { $0.isNewsWhenWoken(reason) }) {
+        await appendWoken(conversationID: conversationID, runID: runID, toolCallIDs: woken.toolCallIds, reason: event.reason)
+        if await isNews(event, ending: woken, conversationID: conversationID) {
             await notifyOwner(.woken, conversationID: conversationID, runID: runID)
         }
         let stillParked = await deps.inputAdmission.parks(conversationID: conversationID).contains { $0.runId == runID }
@@ -184,7 +184,12 @@ extension AgentRuntimeSessionService {
         return .proceed
     }
 
-    static func wakeReason(for resolution: ToolApprovalResolution) -> ParkWakeReason {
+    static func wakeEvent(for resolution: ToolApprovalResolution) -> ParkWakeEvent {
+        let decider = resolution.isPersonDecision ? resolution.decidedBy.map { ParkWaker($0) } : nil
+        return ParkWakeEvent(reason: wakeReason(for: resolution), wokenBy: resolution.supersededBy ?? decider)
+    }
+
+    private static func wakeReason(for resolution: ToolApprovalResolution) -> ParkWakeReason {
         switch resolution.source {
         case ApprovalParkSource.superseded: return .superseded
         case ApprovalParkSource.cancelled, ApprovalParkSource.waitCancelled: return .cancelled
@@ -321,7 +326,7 @@ extension AgentRuntimeSessionService {
                 conversationID: conversationID,
                 runID: runID,
                 toolCallID: toolCallID,
-                event: ParkWakeEvent(reason: Self.wakeReason(for: resolution))
+                event: Self.wakeEvent(for: resolution)
             )
         }
     }
@@ -330,7 +335,8 @@ extension AgentRuntimeSessionService {
 
     /// Admits a wake like a continuation (the requester is checked again), then reopens the runtime against the
     /// head. The runtime reruns the parked call, which now finds its decision, and settles the rest of the batch.
-    func wakeParkedRun(conversationID: UUID, runID: UUID, toolCallID: String?, reason: ParkWakeReason) async {
+    func wakeParkedRun(conversationID: UUID, runID: UUID, toolCallID: String?, event: ParkWakeEvent) async {
+        let reason = event.reason
         let isThisPark: @Sendable (ParkRecord) -> Bool = { park in
             park.runId == runID && (toolCallID.map { park.waitID == $0 } ?? (park.kind == .pause))
         }
@@ -345,7 +351,7 @@ extension AgentRuntimeSessionService {
         if await holdsRuntime(conversationID: conversationID, runID: runID) {
             // The run is live in this process but not yet waiting on this park (a sibling's wake reopened it): try
             // again once its wait has begun.
-            retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+            retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
             return
         }
 
@@ -374,6 +380,8 @@ extension AgentRuntimeSessionService {
         case .admitted(let verdict):
             ownerVerdict = verdict
         }
+        // Asked before the run goes on, because a run that ends takes its stored signals with it.
+        let isNews = await isNews(event, ending: claimed, conversationID: conversationID)
         let parkedCallIDs = claimed.kind == .pause ? [] : claimed.toolCallIds
         if claimed.kind == .tool || claimed.nestedCallID != nil {
             await stageResumedWake(claimed, reason: reason, conversationID: conversationID)
@@ -428,7 +436,7 @@ extension AgentRuntimeSessionService {
             if case ConversationServiceError.runtimeLaneUnavailable = error {
                 // No slot yet: the run stays parked and the wake is tried again.
                 await deps.inputAdmission.restorePark(conversationID: conversationID, park: claimed)
-                retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, reason: reason)
+                retryWake(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
                 return
             }
             deps.logger?.warning("[Park] wake failed conversationID=\(conversationID.uuidString) runID=\(runID.uuidString): \(error)")
@@ -452,18 +460,18 @@ extension AgentRuntimeSessionService {
         let cancel = wakingRuns.removeValue(forKey: runID) ?? nil
         await setResourceRunStatus(.running, conversationID: conversationID)
         await publishParkEvent(.runWoken, conversationID: conversationID, runID: runID, toolCallID: parkedCallIDs.first, reason: reason.rawValue)
-        if claimed.isNewsWhenWoken(reason) { await notifyOwner(.woken, conversationID: conversationID, runID: runID) }
+        if isNews { await notifyOwner(.woken, conversationID: conversationID, runID: runID) }
         Self.drain(stream)
         if cancel != nil {
             try? await cancelActiveRunForAPI(conversationID: conversationID, runID: runID)
         }
     }
 
-    private func retryWake(conversationID: UUID, runID: UUID, toolCallID: String?, reason: ParkWakeReason) {
+    private func retryWake(conversationID: UUID, runID: UUID, toolCallID: String?, event: ParkWakeEvent) {
         Task.detached { [weak self] in
             try? await Task.sleep(for: .seconds(Self.wakeRetryDelay))
             // Through the in-process wait first: the run may have reopened and be waiting on this park.
-            await self?.wakePark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: ParkWakeEvent(reason: reason))
+            await self?.wakePark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
         }
     }
 
@@ -556,7 +564,10 @@ extension AgentRuntimeSessionService {
         for park in parks {
             let risk = park.approval?.placement?.risk ?? (park.approval?.isElevated == true ? .elevated : .execute)
             guard await hasApprovalAuthority(submitter, over: inFlight, conversationID: conversationID, risk: risk) else { continue }
-            await resolveParkedApproval(park, status: .denied, source: ApprovalParkSource.superseded, reason: "superseded_by_newer_message")
+            await resolveParkedApproval(
+                park, status: .denied, source: ApprovalParkSource.superseded, reason: "superseded_by_newer_message",
+                supersededBy: ParkWaker(submitter)
+            )
         }
     }
 
@@ -587,7 +598,8 @@ extension AgentRuntimeSessionService {
         status: ToolApprovalResolutionStatus,
         source: String,
         reason: String,
-        kind: ToolApprovalResolutionKind = .runtimeAuto
+        kind: ToolApprovalResolutionKind = .runtimeAuto,
+        supersededBy: ParkWaker? = nil
     ) async {
         guard let approval = park.approval else { return }
         await toolApproval.resolvePendingToolApproval(
@@ -598,7 +610,8 @@ extension AgentRuntimeSessionService {
             status: status,
             source: source,
             reason: reason,
-            kind: kind
+            kind: kind,
+            supersededBy: supersededBy
         )
     }
 

@@ -926,6 +926,7 @@ actor InputAdmissionCoordinator {
         runID: UUID,
         requestId: String?,
         principal: String?,
+        sentBy: ParkWaker? = nil,
         clearingRequest: Bool
     ) -> ResumeOutcome {
         var record = loadRecord(conversationID)
@@ -939,7 +940,7 @@ actor InputAdmissionCoordinator {
             if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
                 return stored.valueJSON == nil ? .notPaused : .alreadyResumed
             }
-            record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: "{}", at: now(), requestId: requestId))
+            record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: "{}", at: now(), requestId: requestId, sentBy: sentBy))
             outcome = .woke(park)
         } else if clearingRequest, inFlight.pauseRequested != nil {
             inFlight.pauseRequested = nil
@@ -1038,7 +1039,8 @@ actor InputAdmissionCoordinator {
         runID: UUID,
         key: String,
         valueJSON: String,
-        requestId: String? = nil
+        requestId: String? = nil,
+        sentBy: ParkWaker? = nil
     ) -> (result: SignalDeliveryResult, park: ParkRecord?) {
         var record = loadRecord(conversationID)
         if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
@@ -1049,7 +1051,9 @@ actor InputAdmissionCoordinator {
         guard record.inFlight?.runId == runID,
               let park = record.parks.first(where: { $0.runId == runID && $0.wake.signals.contains(key) })
         else { return (.notFound, nil) }
-        record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: valueJSON, at: now(), requestId: requestId))
+        record.signals.append(StoredSignal(
+            runId: runID, key: key, valueJSON: valueJSON, at: now(), requestId: requestId, sentBy: sentBy
+        ))
         saveRecord(record)
         return (.delivered, park)
     }

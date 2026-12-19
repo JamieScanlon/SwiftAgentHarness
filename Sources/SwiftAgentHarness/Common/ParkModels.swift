@@ -482,4 +482,32 @@ struct StoredSignal: Codable, Sendable, Equatable {
     var at: Date
     /// The request id the value was delivered under, so a retry of that request gets its original answer.
     var requestId: String?
+    /// The person who sent it; `nil` for a webhook or a device.
+    var sentBy: ParkWaker?
+}
+
+/// The person whose answer, signal or message ended a wait.
+struct ParkWaker: Codable, Sendable, Equatable {
+    var principal: String
+    /// Whether they own the conversation; `nil` when the host couldn't tell.
+    var ownsConversation: Bool?
+
+    init(_ submitter: InputSubmitter) {
+        principal = submitter.principal
+        ownsConversation = submitter.senderIsOwner
+    }
+
+    init(_ decider: ApprovalDeciderIdentity) {
+        principal = decider.principal.inputPrincipal
+    }
+
+    /// Whether this is the person a conversation's news goes to. Where nobody is known to own it, that is the person at
+    /// the host and whoever opened the run.
+    func isOwner(accountID: UUID?, opener: RequesterCapture?) -> Bool {
+        if principal == InputSubmitter.ownerPrincipal(accountID: accountID) { return true }
+        if let ownsConversation { return ownsConversation }
+        if principal == InputSubmitter.localPrincipal { return true }
+        guard accountID == nil, let opener, !opener.isDelegation, opener.ownerVerdict == nil else { return false }
+        return principal == opener.principal
+    }
 }

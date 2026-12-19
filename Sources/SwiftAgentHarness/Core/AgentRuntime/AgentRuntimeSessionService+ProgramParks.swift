@@ -127,16 +127,16 @@ extension AgentRuntimeSessionService {
         } else if case .asking = current.state {
             // The nested call reads the state as soon as it resumes.
         } else {
-            let reason = Self.wakeReason(for: state)
-            Task { await parkWaiters.fire(key, ParkWakeEvent(reason: reason)) }
+            let event = Self.wakeEvent(for: state)
+            Task { await parkWaiters.fire(key, event) }
         }
     }
 
-    private static func wakeReason(for state: ProgramApprovalWait.State) -> ParkWakeReason {
+    private static func wakeEvent(for state: ProgramApprovalWait.State) -> ParkWakeEvent {
         switch state {
-        case .settled(.decided(let resolution), _): wakeReason(for: resolution)
-        case .settled(.abandoned(_, let metadata), _): metadata.outcome == .cancelled ? .cancelled : .superseded
-        case .settled, .asking, .queued, .asked: .signal
+        case .settled(.decided(let resolution), _): wakeEvent(for: resolution)
+        case .settled(.abandoned(_, let metadata), _): ParkWakeEvent(reason: metadata.outcome == .cancelled ? .cancelled : .superseded)
+        case .settled, .asking, .queued, .asked: ParkWakeEvent(reason: .signal)
         }
     }
 
@@ -246,7 +246,7 @@ extension AgentRuntimeSessionService {
         }
         let park = await nestedParks(programCallID: programCallID, conversationID: conversationID, runID: runID)
             .first { $0.nestedCallID == nestedCallID }
-        switch await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: nestedCallID, reason: event.reason) {
+        switch await wakeInProcessPark(conversationID: conversationID, runID: runID, toolCallID: nestedCallID, event: event) {
         case .abortedByShutdown:
             // Shutdown kept the parks for the next process; this result is never written.
             for (key, wait) in programApprovals where callIDs[key] != nil { wait.task?.cancel() }
