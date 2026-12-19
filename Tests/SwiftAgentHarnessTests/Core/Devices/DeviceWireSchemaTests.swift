@@ -121,6 +121,13 @@ struct DeviceWireSchemaTests {
                 placement: ToolCallPlacement(risk: .write, deviceId: "dev_1", deviceName: "Mac"),
                 requestedAt: Date(timeIntervalSince1970: 1_000), expiresAt: Date(timeIntervalSince1970: 2_000), authority: .needsVerification, nonce: "n"
             )]),
+            .approvals([DeviceApprovalCard(
+                approvalId: "a|c", conversationId: UUID(), title: "Delegate",
+                placement: ToolCallPlacement(
+                    risk: .execute, agent: ToolCallAgent(name: "Researcher", transport: .a2a, endpoint: URL(string: "https://a.example"))
+                ),
+                requestedAt: Date(timeIntervalSince1970: 1_000), authority: .allowed
+            )]),
         ]
         for frame in frames {
             #expect(try schema.problems(frame.json) == [])

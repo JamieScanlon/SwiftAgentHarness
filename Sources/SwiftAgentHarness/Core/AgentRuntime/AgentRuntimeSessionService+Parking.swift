@@ -210,7 +210,7 @@ extension AgentRuntimeSessionService {
             runID: park.runId,
             call: call,
             route: approval.route,
-            isHumanOnly: approval.isHumanOnly ?? false
+            isHumanOnly: approval.isHumanOnly ?? false || approval.placement?.risk == .elevated
         )
         let placed = await toolApproval.placeCall(
             call, entry: nil, isElevated: approval.isElevated, known: approval.placement,

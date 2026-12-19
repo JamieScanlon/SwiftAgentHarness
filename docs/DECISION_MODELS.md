@@ -1,7 +1,7 @@
 # Decision Models
 
 **Date Created:** 2026-10-22
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-18
 **Classification:** Permanent
 
 How SwiftAgentHarness uses decision models ("deciders"), how to set them up, and how to turn on each use case.
@@ -465,6 +465,7 @@ Each section below has the same layout: what the use case is for, where it runs,
 | `breakerTripped` | The denial streak reached the threshold. |
 | `humanOnly`, `elevatedTool` | Human-only classes (plan exits, secrets, permission settings, OS scripting, inline evaluation, elevated tools, tools tagged `human-only`) never reach the reviewer. |
 | `incompleteBinding` | The command can't identify one concrete action (a bare shell, `env` with assignments, a multiplexer). |
+| `aboveRiskCeiling` | The call can change more than `riskCeiling` lets the reviewer decide. |
 | `excludedTool`, `parentRoute` | Excluded tools and calls routed to a parent always go to a person. |
 
 **Setup.**
@@ -480,7 +481,8 @@ let gate = ToolApprovalClassifierGate(
         maxCharactersPerMessage: 2_000,
         maxArgumentCharacters: 4_000,        // larger arguments go to a person; they are never truncated
         timeBudget: .seconds(2),             // the gate is on the latency path of every gated call
-        includeUnstampedUserMessages: false
+        includeUnstampedUserMessages: false,
+        riskCeiling: .execute                // the most a call may change for the reviewer to decide it: .read, .write or .execute
     ),
     stateStore: FileApprovalReviewerStateStore()   // optional: keep streaks and denials across restarts
 )

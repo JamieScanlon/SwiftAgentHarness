@@ -264,6 +264,27 @@ struct ToolApprovalClassifierGateTests {
         #expect(await dispatcher.requests.isEmpty)
     }
 
+    @Test("The reviewer decides nothing above the class its configuration names, and never an elevated call")
+    func riskCeiling() async {
+        let dispatcher = GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.99))
+        func allows(_ risk: RiskClass, under ceiling: RiskClass) async -> Bool {
+            let configuration = ToolApprovalClassifierConfiguration(policy: GatekeeperFixtures.policy(), riskCeiling: ceiling)
+            var input = GatekeeperFixtures.input()
+            input.risk = risk
+            let outcome = await ToolApprovalClassifierGate(dispatcher: dispatcher, configuration: configuration).evaluate(input)
+            if case .ask(let reason, let receipt) = outcome {
+                #expect(reason == .aboveRiskCeiling && receipt == nil && reason.isEligibilitySkip)
+            }
+            return outcome.isAllowOnce
+        }
+        #expect(await allows(.read, under: .read))
+        #expect(await !allows(.write, under: .read))
+        #expect(await allows(.write, under: .write))
+        #expect(await !allows(.execute, under: .write))
+        #expect(await allows(.execute, under: .execute))
+        #expect(await !allows(.elevated, under: .elevated))
+    }
+
     @Test("Unstamped messages are opt-in; elevated tools are human-only either way")
     func optIns() async {
         let dispatcher = GatekeeperFixtures.dispatcher(provider: GatekeeperFixtures.provider(pClear: 0.99))

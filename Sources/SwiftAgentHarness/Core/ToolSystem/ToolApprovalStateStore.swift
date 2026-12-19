@@ -120,7 +120,8 @@ struct ToolApprovalContractSpec: Sendable, Codable, Equatable {
     mutating func place(_ placed: PlacedToolCall) {
         approvalID = placed.approvalID
         placement = placed.placement
-        presentation = (presentation ?? .standard(title: title)).appendingContext([placed.placement.cardLine])
+        presentation = (presentation ?? .standard(title: title))
+            .appendingContext([placed.placement.cardLine] + (placed.brief.map { ["What is sent: \($0)"] } ?? []))
     }
 
     /// Adds what the card should say beyond the ordinary prompt, and drops *allow always* where it isn't offered.
@@ -140,6 +141,16 @@ struct PlacedToolCall: Sendable, Equatable {
     var placement: ToolCallPlacement
     /// The conversation the call runs in, which a sub-agent's card isn't shown in.
     var conversationID: UUID
+    /// What a delegate call hands to the agent.
+    var brief: String?
+
+    static let maxBriefCharacters = 4_000
+
+    static func brief(_ call: ToolCallRequest) -> String {
+        let text = SubAgentSpawnService.delegateInstructions(from: call.arguments)
+        guard text.count > maxBriefCharacters else { return text }
+        return "\(text.prefix(maxBriefCharacters))… (\(text.count - maxBriefCharacters) more characters)"
+    }
 }
 
 struct ToolApprovalTimedOutResolution: Sendable, Equatable {
@@ -231,15 +242,17 @@ actor ToolApprovalStateStore {
     // MARK: - Where a call runs
 
     func place(
-        _ placement: ToolCallPlacement, callIn callConversationID: UUID,
+        _ placement: ToolCallPlacement, callIn callConversationID: UUID, brief: String? = nil,
         conversationID: UUID, runID: UUID?, binding: ToolCallApprovalBinding, route: ToolApprovalRoute
     ) async -> PlacedToolCall {
         let key = ToolApprovalStateKey(conversationID: conversationID, runID: runID, binding: binding, route: route)
-        if let earlier = placements[key]?.placement, earlier.deviceId != placement.deviceId {
-            // The answer was for another machine.
+        if let earlier = placements[key]?.placement, earlier.deviceId != placement.deviceId || earlier.isForAnotherAgent(than: placement) {
+            // The answer was for another machine, or for an agent that has moved since.
             await forgetResolution(conversationID: conversationID, runID: runID, binding: binding, route: route)
         }
-        let placed = PlacedToolCall(approvalID: key.coordinatorID, placement: placement, conversationID: callConversationID)
+        let placed = PlacedToolCall(
+            approvalID: key.coordinatorID, placement: placement, conversationID: callConversationID, brief: brief
+        )
         placements[key] = placed
         return placed
     }

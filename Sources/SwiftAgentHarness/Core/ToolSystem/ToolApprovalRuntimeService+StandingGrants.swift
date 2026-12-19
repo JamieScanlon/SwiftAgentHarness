@@ -152,7 +152,8 @@ extension ToolApprovalRuntimeService {
                     mintedBy: grant.mintingDecision.decidedBy.principal.displayName,
                     mintedAt: grant.mintedAt,
                     useNumber: grant.useCount + 1
-                )
+                ),
+                riskCeiling: grant.riskCeiling
             )
         }
     }
@@ -184,6 +185,7 @@ extension ToolApprovalRuntimeService {
               await automationApprovalAuthority.holdsApprovalAuthority(identity.principal, over: definition)
         else { return .notGrantable }
         let placement = await stateStore.placement(conversationID: conversationID, runID: runID, binding: binding, route: route)
+        guard placement?.risk != .elevated else { return .notGrantable }
         let grant = await standingGrants.mint(
             definition: definition,
             binding: binding,
@@ -196,7 +198,8 @@ extension ToolApprovalRuntimeService {
                 toolCallID: toolCallID
             ),
             expiresAt: expiresAt,
-            deviceID: placement?.deviceId
+            deviceID: placement?.deviceId,
+            risk: placement?.risk ?? .execute
         )
         await standingGrants.removeDenied(automation: reference, binding: binding)
         await publishStandingGrantEvent(StandingGrantTransition(kind: .minted, grant: grant), conversationID: conversationID)
@@ -237,7 +240,8 @@ extension ToolApprovalRuntimeService {
                 toolCallID: row.toolCallID
             ),
             expiresAt: expiresAt,
-            deviceID: row.placement?.deviceId
+            deviceID: row.placement?.deviceId,
+            risk: row.placement?.risk ?? .execute
         )
         await standingGrants.removeDenied(automation: row.automation, binding: row.binding)
         await publishStandingGrantEvent(StandingGrantTransition(kind: .minted, grant: grant), conversationID: row.conversationID)

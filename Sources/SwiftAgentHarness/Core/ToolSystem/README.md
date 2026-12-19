@@ -1,7 +1,7 @@
 # Tool System
 
 **Date Created:** 2026-06-20
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-18
 **Classification:** Permanent
 
 This folder implements the harness **Tool System** spec. Model-driven tool visibility, policy, and dispatch shaping route through canonical `RegisteredToolDescriptor` → `ToolRegistryEntry` projection seams, while execution remains in **SwiftAgentKit** (`ToolManager`). The harness consumes canonical registered descriptors (`allRegisteredTools`) and supplies policy + result shaping overlays. In-process tool providers live in this folder (`ConversationsToolProvider`, `AgentPlanToolProvider`, `TerminationToolProvider`, and others).
@@ -113,6 +113,7 @@ Rules come from [`ProjectInstructionContentScanner`](../Memory/ProjectInstructio
 
 - Approval-gated tools are **advertised** to the model (`isAdvertisedToModel`); dispatch enforces approval when the model calls them (harness snapshot gate + live pre-dispatch evaluator backed by `ToolSystemGateway` and `ToolApprovalStateStore`).
 - `tool.approvalRequired` always includes structured approval contract metadata and timeout/default-action semantics.
+- Every ask has a risk class, `read < write < execute < elevated`, worked out per call by `ToolRegistryEntry.riskClass(for:)` and `ToolCallPlacement.risk`: elevation first, then what the tool declares (a `risk:` policy tag), then `read` for a call that only reads, else `execute`. It doesn't decide whether to ask. It limits who may answer: a device up to its ceiling, a standing grant up to the class it was given for, and the reviewer up to `riskCeiling`.
 - Pending approvals are recorded in `ToolApprovalStateStore` and auto-resolve by policy timeout (`autoDeny` / `autoApprove`) with canonical `tool.approvalResolved` emission.
 - API-driven approval resolution (`POST /api/conversations/{id}/tool-approvals`) and timeout-driven resolution route through `ConversationToolModePolicyService` (`ConversationToolModePolicyServicing`) backed by **`ConversationToolModePolicyRuntimeService`**, with runtime approval state in `ToolApprovalRuntimeService`.
 - Classifier-assisted gating (optional, `ToolApprovalClassifierGate` on the `gatekeeper` decide role): after the rules resolve a model call to *ask* (deny rules and the killswitch have already won), the agent loop asks the gate before waiting on or parking for the human. A calibrated `clear` answer inside the policy's act band becomes an `allow-once` resolution with kind/source `classifier` and a reason carrying the version, band, and route-receipt id; it never mints a durable grant. Anything else (caution, untuned version, uncalibrated, refusal, error, timeout, unbound role) leaves the call with the human; an answer from a version the policy has no bands for asks with reason `untuned-version`, not `not-in-act-band`. The gate checks once, on first use, that the policy's bands cover a version the bound deciders serve and logs an error when they cannot; `prepare()` runs that check at startup plus an alias-drift probe. Setup walkthrough: [docs/DECISION_MODELS.md](../../../../docs/DECISION_MODELS.md#tool-call-gatekeeper). The state holds only trusted user messages and the pending call, never tool outputs. Hosts enable it by passing a gate to `HarnessRuntimeSession` / `makeProduction`; `nil` keeps the layer off.

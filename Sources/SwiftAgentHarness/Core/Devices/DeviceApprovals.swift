@@ -1,28 +1,71 @@
 import EasyJSON
 import Foundation
 
+/// The agent a delegate call hands its work to.
+public struct ToolCallAgent: Codable, Sendable, Equatable {
+    public var name: String
+    /// `a2a`, `acp-stdio`, `custom-endpoint`, `device` or `in-process`.
+    public var transport: String
+    /// Where the work is sent, without credentials or a query. Only for an agent reached over the network.
+    public var endpoint: String?
+
+    init(name: String, transport: SubAgentTransportKind, endpoint: URL? = nil) {
+        self.name = name
+        self.transport = transport.rawValue
+        self.endpoint = endpoint.flatMap(Self.shown)
+    }
+
+    private static func shown(_ url: URL) -> String? {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        parts.user = nil
+        parts.password = nil
+        parts.query = nil
+        parts.fragment = nil
+        return parts.string
+    }
+
+    var leavesHarness: Bool {
+        switch SubAgentTransportKind(rawOrAlias: transport) {
+        case .a2a, .customEndpoint, .unknown: true
+        case .acpStdio, .device, .inProcess: false
+        }
+    }
+}
+
 /// Where a tool call runs and how much it can change, settled before anyone is asked about it.
 public struct ToolCallPlacement: Codable, Sendable, Equatable {
     public var risk: RiskClass
     /// The device the call runs on. Absent for the Gateway.
     public var deviceId: String?
     public var deviceName: String?
+    /// The agent that gets the work, when the call delegates.
+    public var agent: ToolCallAgent?
 
-    init(risk: RiskClass, deviceId: String? = nil, deviceName: String? = nil) {
+    init(risk: RiskClass, deviceId: String? = nil, deviceName: String? = nil, agent: ToolCallAgent? = nil) {
         self.risk = risk
         self.deviceId = deviceId
         self.deviceName = deviceName
+        self.agent = agent
     }
 
     static func risk(of entry: ToolRegistryEntry?, isElevated: Bool, arguments: JSON) -> RiskClass {
         if isElevated { return .elevated }
         if case .object(let fields) = arguments, case .boolean(true)? = fields["elevated"] { return .elevated }
-        if let risk = entry?.risk { return risk }
-        // A tool that doesn't say what it changes may do anything inside the sandbox.
-        return entry?.effectClass == .readOnly ? .read : .execute
+        return entry?.riskClass(for: arguments) ?? .execute
     }
 
-    var cardLine: String { "Runs on: \(deviceName ?? deviceId ?? "the Gateway")" }
+    func isForAnotherAgent(than other: ToolCallPlacement) -> Bool {
+        guard let agent, let another = other.agent else { return false }
+        return agent != another
+    }
+
+    var cardLine: String {
+        if let agent, agent.leavesHarness {
+            return "Sends work to: the agent \"\(agent.name)\" at \(agent.endpoint ?? "an address it didn't give")"
+        }
+        let machine = "Runs on: \(deviceName ?? deviceId ?? "the Gateway")"
+        return agent.map { "\(machine), by the agent \"\($0.name)\"" } ?? machine
+    }
 }
 
 /// An open question on a device's screen.

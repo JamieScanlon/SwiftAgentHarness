@@ -32,7 +32,7 @@ enum ShellCommandChainParser {
                 index = command.index(after: index)
                 continue
             }
-            if character == "\n" || character == ";" {
+            if character == "\n" || character == "\r\n" || character == ";" {
                 flush()
                 index = command.index(after: index)
                 continue

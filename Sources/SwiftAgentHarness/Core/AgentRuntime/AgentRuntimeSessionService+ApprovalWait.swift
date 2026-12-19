@@ -70,7 +70,7 @@ extension AgentRuntimeSessionService {
             runID: request.runID,
             call: call,
             route: request.route,
-            isHumanOnly: request.isHumanOnly
+            isHumanOnly: request.isHumanOnly || placed.placement.risk == .elevated
         )
         let canAskPerson = request.canAskPerson && (automation?.canAskPerson ?? true)
         // Rules already resolved this call to *ask* (deny rules and the killswitch won earlier) and no prior decision
@@ -82,6 +82,7 @@ extension AgentRuntimeSessionService {
             call: call,
             route: request.route,
             isElevated: request.isElevated,
+            risk: placed.placement.risk,
             isHumanOnly: request.isHumanOnly,
             transcript: request.transcript,
             canAskPerson: canAskPerson,

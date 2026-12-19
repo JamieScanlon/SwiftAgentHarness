@@ -662,17 +662,21 @@ public actor OrchestratorRuntimeService {
             logger?.warning("[OrchestratorRuntimeService] \(diagnostic)")
         }
         var publishable: [LocalAgentDefinition] = []
+        var readOnlyAgents: Set<String> = []
         for definition in localAgents.definitions {
-            guard (try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID)) != nil else {
+            guard let profile = try? await deps.modeRegistry.resolve(modeId: definition.modeProfileID) else {
                 logger?.error(
                     "[OrchestratorRuntimeService] local agent '\(definition.displayName)' not published: unknown modeProfileId '\(definition.modeProfileID)'"
                 )
                 continue
             }
             publishable.append(definition)
+            if InProcessLocalAgentToolProvider.hasOnlyReadingTools(definition, profile: profile.tools) {
+                readOnlyAgents.insert(definition.toolName)
+            }
         }
         guard !publishable.isEmpty else { return nil }
-        return InProcessLocalAgentToolProvider(definitions: publishable, logger: logger)
+        return InProcessLocalAgentToolProvider(definitions: publishable, readOnlyAgents: readOnlyAgents, logger: logger)
     }
 
     private func toolSchemaDispatchMaps(

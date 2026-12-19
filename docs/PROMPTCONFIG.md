@@ -146,7 +146,7 @@ Tool-system policy. **Omitting `toolPolicy` entirely means no restriction** (all
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `sensitive` | [String] | `[]` | Tools flagged sensitive (diagnostic classification). |
-| `requireApproval` (alias `approvalRequired`) | [String] | `[]` | Tools requiring explicit approval before dispatch. |
+| `requireApproval` (alias `approvalRequired`) | [String] | `[]` | Tools requiring explicit approval before dispatch. Handing work to a remote agent (A2A, ACP or a custom endpoint) or to an agent on a device always asks, listed or not, until the person allows that agent always. |
 | `escalationRequired` | [String] | `[]` | Tools blocked unless the invocation is elevated. |
 | `elevated` | [String] **or** object | `[]` | Shorthand array = statically elevated tools. Object form below. |
 | `elevated.tools` | [String] | `[]` | Statically elevated tools. |

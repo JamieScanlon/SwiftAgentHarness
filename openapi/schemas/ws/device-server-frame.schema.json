@@ -213,6 +213,35 @@
                   },
                   "deviceName": {
                     "type": "string"
+                  },
+                  "agent": {
+                    "type": "object",
+                    "description": "The agent that gets the work, when the call delegates.",
+                    "required": [
+                      "name",
+                      "transport"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "transport": {
+                        "type": "string",
+                        "enum": [
+                          "a2a",
+                          "acp-stdio",
+                          "custom-endpoint",
+                          "device",
+                          "in-process",
+                          "unknown"
+                        ]
+                      },
+                      "endpoint": {
+                        "type": "string",
+                        "description": "Where the work is sent, without credentials or a query. Only for an agent reached over the network."
+                      }
+                    },
+                    "additionalProperties": false
                   }
                 },
                 "additionalProperties": false

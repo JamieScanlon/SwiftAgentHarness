@@ -75,8 +75,15 @@ actor ToolApprovalRuntimeService {
         }
         placement.deviceName = nil
         if let id = placement.deviceId { placement.deviceName = (try? await deps.devices.device(id))?.name }
+        if let entry, ToolRegistryResultFormattingPolicy.isDelegateTool(entry: entry) {
+            placement.agent = ToolCallAgent(
+                name: entry.name,
+                transport: SubAgentTransportKind.resolve(for: entry),
+                endpoint: await subAgentSpawnService?.subAgentPool.endpoint(of: entry)
+            )
+        }
         return await stateStore.place(
-            placement, callIn: conversationID,
+            placement, callIn: conversationID, brief: placement.agent == nil ? nil : PlacedToolCall.brief(call),
             conversationID: approvalConversationID, runID: runID, binding: .from(call: call), route: route
         )
     }
@@ -466,6 +473,7 @@ actor ToolApprovalRuntimeService {
         call: ToolCallRequest,
         route: ToolApprovalRoute,
         isElevated: Bool,
+        risk: RiskClass,
         isHumanOnly: Bool = false,
         transcript: [Message],
         canAskPerson: Bool = true,
@@ -483,6 +491,7 @@ actor ToolApprovalRuntimeService {
                 arguments: call.arguments,
                 route: route,
                 isElevated: isElevated,
+                risk: risk,
                 transcript: transcript,
                 rolePatches: await DecisionRolePatchLoader.patches(
                     for: conversationID,
@@ -726,8 +735,10 @@ actor ToolApprovalRuntimeService {
                 await grantDurableToolRule(
                     toolName: toolName,
                     conversationID: conversationID,
-                    // Answered by tool name alone on the Gateway, it has always covered the whole tool.
-                    arguments: approvalID != nil || placement?.deviceId != nil ? callArguments : arguments,
+                    // Answered by tool name alone on the Gateway, it has always covered the whole tool. For an agent
+                    // it covers that agent: no two briefs are the same.
+                    arguments: placement?.agent != nil ? nil
+                        : approvalID != nil || placement?.deviceId != nil ? callArguments : arguments,
                     deviceID: placement?.deviceId
                 )
             case .minted, .notGrantable:

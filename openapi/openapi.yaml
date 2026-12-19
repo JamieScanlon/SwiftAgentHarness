@@ -118,7 +118,7 @@ info:
     `delivered` or `duplicate`; an approval nobody waits for any more is a `409` (`ApprovalClosed`). A device that may
     not decide gets a `403` (`DeviceNotPermitted`, or `DeviceVerificationRequired` with a `nonce` when `verification` would do).
 
-    **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took.
+    **v1.46.0:** **`GET /devices/{deviceId}/health`** says how much of the time a device could be reached, and how its calls went and how long they took. Handing work to a remote agent (A2A, ACP or a custom endpoint) asks for approval, and `placement.agent` names the agent, its transport and its address. A `StandingGrant` carries the `risk` it was given for.
 
 servers:
   - url: "{origin}/api"
@@ -5908,6 +5908,10 @@ components:
         deviceID:
           type: string
           description: The device the operation was approved for. Absent for the Gateway. The grant covers no other machine.
+        risk:
+          type: string
+          enum: [read, write, execute, elevated]
+          description: How much the operation could change when it was approved. The grant decides nothing above it. Absent from older grants, which go up to `execute`.
 
     ToolApprovalOverruleRequest:
       type: object
@@ -6264,6 +6268,19 @@ components:
           description: The device the call runs on. Absent for the Gateway.
         deviceName:
           type: string
+        agent:
+          type: object
+          required: [name, transport]
+          description: The agent that gets the work, when the call delegates.
+          properties:
+            name:
+              type: string
+            transport:
+              type: string
+              enum: [a2a, acp-stdio, custom-endpoint, device, in-process, unknown]
+            endpoint:
+              type: string
+              description: Where the work is sent, without credentials or a query. Only for an agent reached over the network.
 
     DeviceVerification:
       type: object

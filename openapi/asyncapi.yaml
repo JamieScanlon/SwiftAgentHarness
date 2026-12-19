@@ -35,6 +35,7 @@ info:
     Outbound server frames are harness-shaped only:
     topic envelopes (`kind: snapshot|event|lagging`), control responses
     (`kind: error`, `kind: dedupe_result`) and device frames.
+    An approval's placement names the `agent` when the call hands work to one.
 
 servers:
   production:

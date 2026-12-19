@@ -136,6 +136,34 @@ struct StandingGrantRuntimeTests {
         #expect(configuration.priorDecisions.standingGrants.first?.citation.automationName == "Nightly report")
     }
 
+    @Test("A grant names how much its operation could change, and an elevated call gets none")
+    func riskCeiling() async throws {
+        func place(_ fixture: Fixture, _ call: ToolCallRequest, isElevated: Bool) async {
+            let entry = ToolRegistryEntry(definition: ToolDefinition(name: "bash", description: "", parameters: [], type: .function), source: .local)
+            _ = await fixture.service.placeCall(
+                call, entry: entry, isElevated: isElevated, conversationID: fixture.hostID, approvalConversationID: fixture.hostID,
+                runID: fixture.runID, route: .user
+            )
+        }
+        let reading = try await fixture()
+        await place(reading, await ask(reading, command: "git status"), isElevated: false)
+        try await allowAlways(reading)
+        let grant = try #require(await reading.session.standingGrants().first)
+        #expect(grant.risk == .read)
+        #expect(await priorDecisions(reading).standingGrants.map(\.riskCeiling) == [.read])
+
+        let elevated = try await fixture()
+        await place(elevated, await ask(elevated, command: "git status"), isElevated: true)
+        try await allowAlways(elevated)
+        #expect(await elevated.session.standingGrants().isEmpty)
+
+        // A grant stored before classes were recorded.
+        var stored = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(grant)) as? [String: Any])
+        stored["risk"] = nil
+        let old = try JSONDecoder().decode(StandingGrant.self, from: JSONSerialization.data(withJSONObject: stored))
+        #expect(old.riskCeiling == .execute)
+    }
+
     @Test("A later start under the grant is matched with its provenance and counted")
     func usesAreCounted() async throws {
         let fixture = try await fixture()

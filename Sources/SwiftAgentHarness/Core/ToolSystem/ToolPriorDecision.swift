@@ -104,10 +104,13 @@ public struct ToolPriorDecisions: Sendable, Equatable {
 public struct ToolStandingGrantMatchCandidate: Sendable, Equatable {
     public let binding: ToolCallApprovalBinding
     public let citation: ToolStandingGrantCitation
+    /// The most a call may be able to change for the grant to decide it.
+    public let riskCeiling: RiskClass
 
-    public init(binding: ToolCallApprovalBinding, citation: ToolStandingGrantCitation) {
+    public init(binding: ToolCallApprovalBinding, citation: ToolStandingGrantCitation, riskCeiling: RiskClass = .execute) {
         self.binding = binding
         self.citation = citation
+        self.riskCeiling = riskCeiling
     }
 }
 
@@ -173,6 +176,8 @@ enum ToolPriorDecisionMatcher {
         /// Whether a rule over a bare tool name can cover the call. Calls whose approval depends on the arguments
         /// (a schedule targeting another conversation, say) need an argument-level decision.
         var nameLevelRulesCover: Bool = true
+        /// Policy runs the tool outside the sandbox, whatever the call's arguments say.
+        var isElevated: Bool = false
 
         static let `default` = Options()
     }
@@ -216,7 +221,8 @@ enum ToolPriorDecisionMatcher {
         if decisions.sessionBindings.contains(binding) {
             return ToolPriorDecisionMatch(source: .sessionApproval)
         }
-        if let grant = decisions.standingGrants.first(where: { $0.binding == binding }) {
+        let risk = ToolCallPlacement.risk(of: entry, isElevated: options.isElevated, arguments: call.arguments)
+        if let grant = decisions.standingGrants.first(where: { $0.binding == binding && risk <= $0.riskCeiling }) {
             return ToolPriorDecisionMatch(source: .standingGrant, grant: grant.citation)
         }
         if let rule = decisions.allowAlwaysRules.first(where: {

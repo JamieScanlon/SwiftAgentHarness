@@ -313,6 +313,7 @@ struct CredentialFillToolProviderTests {
         let provider = CredentialFillToolProvider(session: session, service: service) { context }
         let tags = await provider.policyTags(for: ToolDefinition(name: CredentialFillToolProvider.toolName, description: "", parameters: [], type: .function))
         #expect(ToolCallers.declared(fromPolicyTags: tags) == [.model])
+        #expect(tags.contains(RiskClass.write.policyTag))
         let result = try await provider.executeTool(ToolCall(name: "fill_credential", arguments: .object(["handle": .string("store:GITHUB_LOGIN")]), id: "1"))
         #expect(result.success)
         let structured = try #require(ToolResultChannels.structuredOutput(of: result))

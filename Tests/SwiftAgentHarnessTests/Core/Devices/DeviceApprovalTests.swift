@@ -1,5 +1,6 @@
 import EasyJSON
 import Foundation
+import SwiftAgentKit
 import Testing
 @testable import SwiftAgentHarness
 
@@ -104,6 +105,14 @@ struct DeviceApprovalAuthorityTests {
         #expect(ToolCallPlacement.risk(of: nil, isElevated: false, arguments: command) == .execute)
         #expect(ToolCallPlacement.risk(of: nil, isElevated: false, arguments: elevated) == .elevated)
         #expect(ToolCallPlacement.risk(of: nil, isElevated: true, arguments: command) == .elevated)
+        func shell(_ name: String, _ arguments: JSON) -> RiskClass {
+            let entry = ToolRegistryEntry(definition: ToolDefinition(name: name, description: "", parameters: [], type: .function), source: .local)
+            return ToolCallPlacement.risk(of: entry, isElevated: false, arguments: arguments)
+        }
+        #expect(shell("bash", command) == .read && shell("bash", elevated) == .elevated)
+        #expect(shell("bash", .object(["command": .string("make")])) == .execute)
+        #expect(shell("process", .object(["action": .string("kill")])) == .execute)
+        #expect(shell("anything", command) == .execute)
         #expect(ToolCallPlacement(risk: .read).cardLine == "Runs on: the Gateway")
         #expect(ToolCallPlacement(risk: .read, deviceId: "dev_1", deviceName: "Mac").cardLine == "Runs on: Mac")
         for risk in RiskClass.allCases { #expect(RiskClass(policyTags: [risk.policyTag]) == risk) }

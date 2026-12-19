@@ -412,6 +412,8 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
   embedded hosts share no files. The spec asks a host whose pending approvals survive a restart to persist this state
   with them; such a host must pass `FileApprovalReviewerStateStore()` (JSON per conversation under
   `~/.swiftAgentHarness/approvals/reviewer`).
+- **Elevated calls never get a standing grant, and the reviewer never decides one.** The spec lets a grant or the
+  reviewer go up to the class it names, `elevated` included, and also lists elevation as human-only. Human-only wins.
 - **Standing grants are in memory unless the host says otherwise.** The spec now allows a grant ledger of its own.
   `StandingGrantLedger` keeps it over `StandingGrantStoring`; a host that wants grants to outlive the process passes
   `FileStandingGrantStore` (`~/.swiftAgentHarness/approvals/standing-grants.json`).
@@ -427,11 +429,6 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
 
 ### Gaps
 
-- **Delegate tool calls skip the dispatch preflight, except for agents on devices.** Sub-agent spawn and delegate
-  calls are routed to the sub-agent pool rather than through `AgentLoopPortAdapters.preflightOutcome`. For A2A and ACP
-  delegates that a model calls, nothing asks the user first: the pool launches them as already permitted, although
-  their `permissionPolicy` is `ask-user`. They also get no provenance note and aren't reviewer-eligible. Agents on the
-  owner's devices do pass the preflight, so they are asked about like any other call.
 - **Some human-only names are placeholders.** `ApprovalHumanOnlyClasses.builtInToolNames` includes permission-settings
   and card tool names that no bundled tool uses. A tool that does that work under another name must carry the
   `human-only` registry tag. `fill_credential` isn't in the class, because it also fills logins; its card fills always
@@ -683,9 +680,9 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 3. **Two key types.** `publicKey` is `ed25519:…` or `p256:…`, because a Secure Enclave only holds P-256 keys.
 4. **Tokens don't survive a Gateway restart.** Sessions are stored and tokens aren't, so after a restart a device signs
    in again with its key. A lapsed token answers `DeviceTokenExpired`; only a revoked one answers `DeviceRevoked`.
-5. **A Gateway still answers callers without a credential by default.** `requireCredentialOnEveryRequest` turns that
-   off. Existing local clients have no device key, so turning it on for everyone would lock them out. Until it is on,
-   a revoked device can still reach the API as an anonymous caller if it can reach the port.
+5. **A local token stands for the local owner, not for a device session.** The spec has a loopback credential mint a
+   session for "the implicit local device". A caller with the token file's token counts as the Gateway's own device
+   without a session record. The peer's OS user isn't checked: a token file is the only local credential.
 6. **Who manages devices.** Enrolling and changing grants needs a trusted device or the Gateway's own process; an
    account token alone isn't enough. Listing and revoking work with an account token, so a lost phone can be cut off
    from anywhere.
@@ -703,17 +700,16 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
     takes calls" belong together. A device has one hosting connection; the latest wins.
 12. **A long device call parks even while its device stays connected,** shortly before the tool-call time limit would end
     it. The spec parks only on a drop.
-13. **A Gateway crash during an unparked device call** gives the model `interrupted`, like any other call that was
-    running. The device stops and forgets that call at the next `reconcile`, because nothing waits for it any more.
-
+13. **A step-up proof also signs when it was made.** The spec signs approval, decision and nonce, and limits the proof to
+    five minutes after the local verification. Only the device knows when that was, so the time is signed along.
 14. **Workspaces outside a device's offer are refused.** A device offers folders, and a conversation's workspace has to be
     one of them or inside one. The device checks again on every call.
 15. **Elevated commands go to one chosen machine.** `toolPolicy.elevated.path` is `gateway` (the default) or
     `device:<id>`, for all sandbox backends together; the spec allows a choice per backend. The device must offer to run
     commands. A command the sandbox denied isn't sent to another machine by itself: the model has to ask for that. In a
     device's workspace there is no elevation unless a path to a device is set.
-16. **A risk class is worked out when the tool doesn't give one.** A read-only tool is `read`, file edits are `write`, an
-    elevated call is `elevated`, and everything else is `execute`.
+16. **The address on an agent's card is the one its agent card gives.** SwiftAgentKit keeps the configured server address
+    to itself. A remote agent could name another address than the one the work goes to.
 17. **Approval ids are the harness's own.** An id names the conversation, run, tool, arguments and route, so it stays the
     same across devices and restarts. The same call asked about twice in one run has one id.
 18. **What an answer covers.** Rules and standing grants for file and shell tools hold only for the machine they were
@@ -753,6 +749,12 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
     from being posted twice.
 31. **A device keeps the last full state of a conversation, not its events.** It resumes from the last transcript
     sequence it saw. Progress of a running turn isn't kept.
+32. **The Gateway's own process can still start a pairing** once devices exist, and so can a caller with the local token.
+    The spec closes the bootstrap path after the first device. Pairing isn't that path: it still needs a new device to
+    present the code.
+33. **First-device codes are made when the server starts,** and work only for a direct connection from the same machine.
+    A request that came through a proxy is refused, since its real origin can't be known. After
+    `DeviceService.reopenEnrollment()` the server has to start again to show a new code.
 
 ### Gaps
 
@@ -761,15 +763,6 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 2. **No `sessionPatch`.** The spec renames its `permissionMode` to `mode`. Swift's slash commands have no such field.
 3. **Remotes that name a disk path, and shallow clones,** don't identify a project, because neither says the same thing on
    another machine. Such a checkout gets an id of its own.
-
-### Questions for the spec
-
-1. **`RiskClass` is used but never defined.** Swift uses `read < write < execute < elevated`.
-2. **The first device.** Enrollment needs an already trusted device, and nothing says how the first one gets in. Swift
-   lets the process running the Gateway enroll it.
-3. **Attention decay.** No number is given. Swift uses five minutes since the last reported touch.
-4. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.
-5. **A lost acknowledgment.** When grace runs out without an acknowledgment, the spec says "nothing ran". The device
-   may have sent one that was lost as the connection dropped, so the call may have run. Swift follows the spec's table.
-6. **How long the attended device has an approval to itself.** The spec says "a short delay". Swift waits 15 seconds.
-7. **How fresh a local verification has to be.** Swift takes a device's signature for one answer, for five minutes.
+4. **Agents' tasks don't report late after a Gateway crash.** A tool call that was with a device when the Gateway stopped
+   gets its late report when the device is back. A task handed to an agent on a device ends as `interrupted`, and what
+   the agent did isn't reported.

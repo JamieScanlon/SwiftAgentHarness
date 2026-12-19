@@ -366,8 +366,29 @@ struct ToolRegistryEntry: Sendable {
             callers: callers,
             loading: declaredLoading,
             outputSchema: outputSchema,
-            host: host
+            host: host,
+            risk: risk
         )
+    }
+
+    /// How much a call with these arguments can change, leaving elevation aside. A tool that doesn't say may do
+    /// anything inside the sandbox.
+    func riskClass(for arguments: JSON) -> RiskClass {
+        if ToolRegistryResultFormattingPolicy.isDelegateTool(entry: self) {
+            let declared = risk ?? .execute
+            return switch SubAgentTransportKind.resolve(for: self) {
+            case .inProcess, .device: declared
+            case .a2a, .acpStdio, .customEndpoint, .unknown: max(declared, .execute)
+            }
+        }
+        if let risk { return risk }
+        return ToolCallCapabilityClassifier.callIsReadOnly(entry: self, arguments: arguments) ? .read : .execute
+    }
+
+    /// Whether every call counts as read-only when the mode asks about side effects. A polymorphic tool's calls are
+    /// judged one by one instead.
+    var isReadOnlyForTurnApproval: Bool {
+        ToolCallCapabilityClassifier.isPolymorphic(name) || effectClass == .readOnly || risk == .read
     }
 
     private static func normalizedAliases(_ aliases: [String]) -> [String] {

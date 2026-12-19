@@ -124,6 +124,10 @@ struct A2ASubAgentTransportAdapter: SubAgentTransportAdapting {
         await sessionStore.recover(request)
     }
 
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? {
+        await a2aManagerProvider.currentManager()?.agentCard(forAgentNamed: entry.name).flatMap { URL(string: $0.url) }
+    }
+
     private func runA2ADelegate(
         request: SubAgentTransportInvocationRequest,
         lifecycleID: String
@@ -426,6 +430,8 @@ struct CustomEndpointSubAgentTransportAdapter: SubAgentTransportAdapting {
         self.sessionStore = sessionStore
         self.logger = logger
     }
+
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? { configuration.binding(for: entry.name)?.url }
 
     func invoke(_ request: SubAgentTransportInvocationRequest) async throws -> SubAgentTransportInvocationResult {
         let actualKind = SubAgentTransportKind(rawOrAlias: request.toolEntry.executionEnvironment.adapterID)

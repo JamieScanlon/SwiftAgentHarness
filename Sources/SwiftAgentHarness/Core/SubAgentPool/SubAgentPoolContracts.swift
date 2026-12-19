@@ -376,9 +376,13 @@ protocol SubAgentTransportAdapting: Sendable {
     func cancel(_ request: SubAgentTransportCancellationRequest) async throws -> SubAgentTransportCancellationResult
     func resolvePermission(_ request: SubAgentTransportPermissionResolutionRequest) async throws -> SubAgentTransportPermissionResolutionResult
     func recover(_ request: SubAgentTransportRecoveryRequest) async throws -> SubAgentTransportRecoveryResult
+    /// Where a call to this agent sends its work. `nil` when it stays on this machine, or isn't known.
+    func endpoint(of entry: ToolRegistryEntry) async -> URL?
 }
 
 extension SubAgentTransportAdapting {
+    func endpoint(of _: ToolRegistryEntry) async -> URL? { nil }
+
     func delegateEvents(_ request: SubAgentTransportDelegateEventsRequest) async -> AsyncStream<SubAgentDelegateEvent> {
         _ = request
         return AsyncStream { continuation in
@@ -841,7 +845,13 @@ protocol SubAgentPooling: SubAgentToolClassifying {
         _ request: SubAgentTransportPermissionResolutionRequest
     ) async throws -> SubAgentTransportPermissionResolutionResult
     func recoverTransport(_ request: SubAgentTransportRecoveryRequest) async throws -> SubAgentTransportRecoveryResult
+    /// Where a call to this agent sends its work, for the approval card.
+    func endpoint(of entry: ToolRegistryEntry) async -> URL?
     var completionHandoffOwner: any SubAgentCompletionHandoffOwning { get }
+}
+
+extension SubAgentPooling {
+    func endpoint(of _: ToolRegistryEntry) async -> URL? { nil }
 }
 
 struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
@@ -993,6 +1003,10 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
             return SubAgentTransportRecoveryResult(disposition: .noAction, note: "adapter_not_found")
         }
         return try await adapter.recover(request)
+    }
+
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? {
+        await adapter(for: resolvedTransportKind(for: entry))?.endpoint(of: entry)
     }
 
     func delegateToolNames(from entries: [ToolRegistryEntry]) async -> Set<String> {

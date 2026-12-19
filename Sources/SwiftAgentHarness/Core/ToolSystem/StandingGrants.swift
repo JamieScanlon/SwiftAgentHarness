@@ -173,6 +173,11 @@ public struct StandingGrant: Sendable, Codable, Equatable, Identifiable {
     public var revokedBy: ApprovalDeciderIdentity?
     /// The device the operation was approved for. Absent for the Gateway, and the grant covers no other machine.
     public var deviceID: String?
+    /// How much the operation could change when it was approved. The grant decides nothing above it. Absent from grants
+    /// made before it was recorded.
+    public var risk: RiskClass?
+
+    public var riskCeiling: RiskClass { risk ?? .execute }
 
     public var scope: String { automation.scope }
 
@@ -379,12 +384,14 @@ public actor StandingGrantLedger {
         decision: StandingGrantMintingDecision,
         expiresAt: Date?,
         deviceID: String? = nil,
+        risk: RiskClass = .execute,
         now: Date = Date()
     ) async -> StandingGrant {
         var grants = await store.all()
         if let existing = grants.first(where: {
             $0.state == .active && $0.automation == definition.reference && $0.binding == binding
-                && $0.generation == definition.generation && $0.deviceID == deviceID && !$0.isExpired(at: now)
+                && $0.generation == definition.generation && $0.deviceID == deviceID && $0.riskCeiling >= risk
+                && !$0.isExpired(at: now)
         }) {
             return existing
         }
@@ -407,7 +414,8 @@ public actor StandingGrantLedger {
             invalidation: nil,
             revokedAt: nil,
             revokedBy: nil,
-            deviceID: deviceID
+            deviceID: deviceID,
+            risk: risk
         )
         grants.append(grant)
         await store.save(grants)
