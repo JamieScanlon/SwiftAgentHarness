@@ -1,6 +1,6 @@
 import Foundation
 
-/// Persistable global soft gate for active-memory pre-reply recall (`/active-memory … --global`).
+/// Persistable global soft gate for active-memory pre-reply recall (`/recall … --global`).
 struct ActiveMemoryControlStore: Sendable {
     static let filename = "active-memory-control.json"
     static let overrideEnvKey = "SAH_ACTIVE_MEMORY_CONTROL_ROOT"
