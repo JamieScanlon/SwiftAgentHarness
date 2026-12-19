@@ -1143,6 +1143,14 @@ final class LocalHarnessSessionPersistence: HarnessSessionPersistence, @unchecke
         try withCatalog { try catalog.upsertDeviceTable(.sessions, id: session.sessionId, record: session) }
     }
 
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        try withCatalog { try catalog.fetchDeviceTable(.capabilities) }
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        try withCatalog { try catalog.upsertDeviceTable(.capabilities, id: capabilities.deviceId, record: capabilities) }
+    }
+
     // MARK: - README SessionBackend
 
     func createConversation(_ params: SessionConversationCreationParams) throws -> SessionCatalogRecord {

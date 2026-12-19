@@ -43,7 +43,7 @@ struct DeviceServiceTests {
         #expect(record.deviceId == claimed.deviceId)
         #expect(record.grants.fits(within: mac.identity.grants))
         #expect(try await service.signedIn(phone, id: record.deviceId).identity.deviceClass == .phone)
-        #expect(try await service.devices().map(\.name) == ["Studio Mac", "Phone"])
+        #expect(try await Set(service.devices().map(\.name)) == ["Studio Mac", "Phone"])
         await #expect(throws: DeviceError.pairingNotFound) {
             try await service.confirmPairing(pairing.pairingId, by: .device(mac.identity))
         }

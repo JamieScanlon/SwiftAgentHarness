@@ -111,7 +111,7 @@ info:
 
     **v1.43.0:** Trust uses one vocabulary everywhere: `system`, `user-direct`, `user-deferred`, `known-party`, `unknown-party`. The server sets it from how a request was authenticated; **`inputTrust`** on a message can only lower it, and a sender id in the body no longer counts as the authenticated principal. **`PendingInput.trustClass`** is now the optional **`trust`**.
 
-    **v1.44.0:** Enrolled devices under **`/devices`**: pairing from a trusted device, sign-in with the device's own key, grants, and revocation. A device token (`sahd_…`) goes in the same `Authorization: Bearer` header; one that has lapsed or been revoked answers **401** on every route instead of counting as anonymous. With `ServerConfig.requireCredentialOnEveryRequest` every request needs a credential except claiming a pairing and signing in.
+    **v1.44.0:** Enrolled devices under **`/devices`**: pairing from a trusted device, sign-in with the device's own key, grants, and revocation. A device token (`sahd_…`) goes in the same `Authorization: Bearer` header; one that has lapsed or been revoked answers **401** on every route instead of counting as anonymous. With `ServerConfig.requireCredentialOnEveryRequest` every request needs a credential except claiming a pairing and signing in. Tools that run on a device are listed with **`source: device`**.
 
 servers:
   - url: "{origin}/api"
@@ -3452,7 +3452,7 @@ components:
 
     ToolListingSource:
       type: string
-      enum: [local, mcp, a2a, unknown]
+      enum: [local, mcp, a2a, device, unknown]
 
     AvailableToolInfo:
       type: object
@@ -4393,8 +4393,11 @@ components:
           type: array
           items:
             type: object
-            required: [device, sessions]
+            required: [device, sessions, presence]
             properties:
+              presence:
+                type: string
+                enum: [online, backgrounded, offline]
               device:
                 $ref: "#/components/schemas/DeviceRecord"
               sessions:

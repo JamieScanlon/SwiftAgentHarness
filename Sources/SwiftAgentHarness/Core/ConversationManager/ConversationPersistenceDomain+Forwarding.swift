@@ -588,6 +588,14 @@ extension ConversationPersistenceDomain {
         try stack.conversationManager.harnessSessionPersistence.saveDeviceSession(session)
     }
 
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        try stack.conversationManager.harnessSessionPersistence.deviceCapabilities()
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        try stack.conversationManager.harnessSessionPersistence.saveDeviceCapabilities(capabilities)
+    }
+
     func projectLocations() throws -> [ProjectLocationRecord] {
         try stack.conversationManager.harnessSessionPersistence.projectLocations()
     }

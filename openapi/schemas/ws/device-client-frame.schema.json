@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/device-client-frame.json",
+  "title": "DeviceClientFrame",
+  "description": "Device → Gateway frames on a connection opened with a device token. The `device_` kinds are ignored on any other connection.",
+  "oneOf": [
+    {
+      "description": "What the surface says about itself. Used to choose where things are shown, never to allow anything.",
+      "type": "object",
+      "required": [
+        "kind",
+        "foreground"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_state"
+        },
+        "foreground": {
+          "type": "boolean"
+        },
+        "idleSeconds": {
+          "type": "number"
+        },
+        "screenLocked": {
+          "type": "boolean"
+        },
+        "quiet": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "This connection takes calls, for what the device offers. Answered with `reconcile` or `host_refused`.",
+      "type": "object",
+      "required": [
+        "kind",
+        "capabilities"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_host"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Answers `reconcile`, one entry for each listed call.",
+      "type": "object",
+      "required": [
+        "kind",
+        "calls"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_reconcile"
+        },
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "callId",
+              "state"
+            ],
+            "properties": {
+              "callId": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "completed",
+                  "running",
+                  "interrupted",
+                  "unknown"
+                ]
+              },
+              "result": {
+                "$ref": "#/$defs/result"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The call is in the device's journal and about to run. Sent before the work starts.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_received"
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The call ended. The device keeps the result until it is settled.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId",
+        "result"
+      ],
+      "properties": {
+        "kind": {
+          "const": "device_result"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/result"
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "result": {
+      "description": "A value, or why there is none.",
+      "type": "object",
+      "required": [],
+      "properties": {
+        "value": {
+          "description": "What the call returned."
+        },
+        "error": {
+          "type": "string",
+          "description": "The call ran and failed."
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "inputSchema"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "inputSchema": {
+          "type": "object"
+        },
+        "outputSchema": {},
+        "risk": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "execute",
+            "elevated"
+          ],
+          "description": "Taken as execute when absent."
+        },
+        "hostGraceSeconds": {
+          "type": "number",
+          "description": "How long a call waits for the device after its connection drops. 30 when absent."
+        },
+        "timeoutSeconds": {
+          "type": "number"
+        },
+        "replay": {
+          "type": "string",
+          "enum": [
+            "safe",
+            "never"
+          ],
+          "description": "Whether a call the device never recorded may be sent again. never when absent."
+        },
+        "onInput": {
+          "type": "string",
+          "enum": [
+            "wait",
+            "supersede"
+          ],
+          "description": "What a new message does to a call waiting for the device."
+        },
+        "interchangeable": {
+          "type": "boolean",
+          "description": "Any device offering this tool gives the same answer."
+        }
+      },
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "required": [],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/tool"
+          }
+        },
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "root"
+            ],
+            "properties": {
+              "root": {
+                "type": "string",
+                "description": "Absolute path on the device."
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

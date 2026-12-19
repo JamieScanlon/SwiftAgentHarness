@@ -694,6 +694,15 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
    `since` says. Only the latest value matters.
 9. **Closing a socket cancels the run only for callers without a device.** The older behaviour stays for clients that
    don't sign in with a device key. A device's connection can drop and come back while its runs carry on.
+10. **Device call ids.** The spec uses the `tool_use` id. Some models reuse those within a conversation, so Swift's id is
+    `conversation/run/tool_use id/random`. It stays the same across reconnects and restarts.
+11. **Offers travel over the socket.** The spec publishes the capability manifest through an ordinary RPC. Swift sends it
+    in the `device_host` frame, checked against the same session and grants, because the offer and "this connection
+    takes calls" belong together. A device has one hosting connection; the latest wins.
+12. **A long device call parks even while its device stays connected,** shortly before the tool-call time limit would end
+    it. The spec parks only on a drop.
+13. **A Gateway crash during an unparked device call** gives the model `interrupted`, like any other call that was
+    running. The device stops and forgets that call at the next `reconcile`, because nothing waits for it any more.
 
 ### Questions for the spec
 
@@ -702,3 +711,5 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
    lets the process running the Gateway enroll it.
 3. **Attention decay.** No number is given. Swift uses five minutes since the last reported touch.
 4. **Default grants.** The spec gives examples but no defaults per device class. Swift's are in `DeviceGrants.standard(for:)`.
+5. **A lost acknowledgment.** When grace runs out without an acknowledgment, the spec says "nothing ran". The device
+   may have sent one that was lost as the connection dropped, so the call may have run. Swift follows the spec's table.

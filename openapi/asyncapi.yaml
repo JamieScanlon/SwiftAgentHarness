@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
@@ -18,9 +18,13 @@ info:
     `cancelled`), mirroring the `run_parked` / `run_woken` transcript entries. `ConversationStatePayload` adds
     `recovery` (`status: deferred`, `reason`, `nextAttemptAt`) while restart recovery waits on the requester's
     authority, and `parks` while the run is parked; `resourceRunStatus` adds `recovering` and `parked`. All additive.
+    **1.3.0:** Devices. A connection opened with a device token also carries the `device_…` frames: what its surface
+    says about itself, what it offers to run, and the calls it takes (`device-client-frame.schema.json`,
+    `device-server-frame.schema.json`). After any reconnect the Gateway first asks about the calls it still waits for,
+    so a dropped connection never runs a call twice. Topics add `devices/registry` and `attention`. All additive.
     Outbound server frames are harness-shaped only:
-    topic envelopes (`kind: snapshot|event|lagging`) and control responses
-    (`kind: error`, `kind: dedupe_result`).
+    topic envelopes (`kind: snapshot|event|lagging`), control responses
+    (`kind: error`, `kind: dedupe_result`) and device frames.
 
 servers:
   production:
@@ -36,12 +40,15 @@ channels:
     description: Bidirectional WebSocket; each text frame is one JSON object.
     publish:
       message:
-        $ref: "#/components/messages/CommClientControl"
+        oneOf:
+          - $ref: "#/components/messages/CommClientControl"
+          - $ref: "#/components/messages/DeviceClientFrame"
     subscribe:
       message:
         oneOf:
           - $ref: "#/components/messages/CommResourceTopic"
           - $ref: "#/components/messages/HarnessServerControlResponse"
+          - $ref: "#/components/messages/DeviceServerFrame"
 
 components:
   messages:
@@ -55,6 +62,16 @@ components:
       title: Topic snapshot, event, or lagging
       payload:
         $ref: "./schemas/ws/comm-resource-topic.schema.json"
+    DeviceClientFrame:
+      name: deviceClientFrame
+      title: Device state, offer, and call answers
+      payload:
+        $ref: "./schemas/ws/device-client-frame.schema.json"
+    DeviceServerFrame:
+      name: deviceServerFrame
+      title: Calls to a device, and the end of its connection
+      payload:
+        $ref: "./schemas/ws/device-server-frame.schema.json"
     HarnessServerControlResponse:
       name: harnessServerControlResponse
       title: Harness server control response

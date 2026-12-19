@@ -227,6 +227,9 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     /// Every device sign-in, revoked ones included.
     func deviceSessions() throws -> [DeviceSessionRecord]
     func saveDeviceSession(_ session: DeviceSessionRecord) throws
+    /// What each device last offered to host.
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord]
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws
 
     /// README `agent_dir`.
     func sessionAgentDirectory(agentId: String) throws -> URL
@@ -665,6 +668,14 @@ extension HarnessSessionPersistence {
 
     func saveDeviceSession(_ session: DeviceSessionRecord) throws {
         throw SessionPersistenceError.unsupportedOperation("saveDeviceSession")
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        throw SessionPersistenceError.unsupportedOperation("deviceCapabilities")
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceCapabilities")
     }
 
     func sessionAgentDirectory(agentId: String) throws -> URL {

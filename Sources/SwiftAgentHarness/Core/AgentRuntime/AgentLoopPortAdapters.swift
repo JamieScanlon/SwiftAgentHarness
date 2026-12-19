@@ -901,6 +901,7 @@ enum AgentLoopToolDispatch {
             flaggedByArguments = true
         }
         guard flagged || flaggedByArguments else { return .ready(nil) }
+        if let woken = ToolParkWake.current?.toolCallID, woken == call.id { return .ready(nil) }
         let match = ToolPriorDecisionMatcher.match(
             call: call,
             entry: entry,

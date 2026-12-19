@@ -9,6 +9,8 @@ struct ToolRegistryEntry: Sendable {
         case mcp
         case a2a
         case acp
+        /// Runs on one of the owner's devices, over its session.
+        case device
         case unknown
     }
 
@@ -49,6 +51,7 @@ struct ToolRegistryEntry: Sendable {
         case ssh
         case mcp
         case a2a
+        case device
         case unknown
     }
 
@@ -88,6 +91,8 @@ struct ToolRegistryEntry: Sendable {
     let maxResultSizeBeforeSpill: Int?
     /// When true, oversized results are not spilled (self-bounding read tools).
     let spillExempt: Bool
+    /// The machine the tool runs on.
+    let host: ToolHost
     /// Keywords `tool_search` matches besides the name and description.
     let searchHint: String?
     /// Who may invoke the tool: the model, other tools (including code-mode programs), or both.
@@ -127,9 +132,11 @@ struct ToolRegistryEntry: Sendable {
         searchHint: String? = nil,
         callers: Set<ToolCaller>? = nil,
         loading: ToolLoading? = nil,
-        outputSchema: JSON? = nil
+        outputSchema: JSON? = nil,
+        host: ToolHost = .gateway
     ) {
         self.definition = definition
+        self.host = host
         self.outputSchema = outputSchema
         self.searchHint = searchHint
         self.declaredLoading = loading
@@ -188,6 +195,8 @@ struct ToolRegistryEntry: Sendable {
             transportKind = .mcp
         case .a2a:
             transportKind = .a2a
+        case .device:
+            transportKind = .device
         case .unknown:
             transportKind = .unknown
         }
@@ -215,8 +224,9 @@ struct ToolRegistryEntry: Sendable {
     }
 
     init(descriptor: RegisteredToolDescriptor) {
-        let source: ToolListingSource
-        let transportKind: TransportKind
+        var source: ToolListingSource
+        var transportKind: TransportKind
+        let host = ToolHost(policyTags: descriptor.policyTags) ?? .gateway
         switch descriptor.source {
         case .local:
             source = .local
@@ -234,6 +244,7 @@ struct ToolRegistryEntry: Sendable {
             source = .unknown
             transportKind = .unknown
         }
+        if case .device = host { (source, transportKind) = (.device, .device) }
         let effectClass: EffectClass
         switch descriptor.effectClass {
         case .readOnly:
@@ -299,7 +310,8 @@ struct ToolRegistryEntry: Sendable {
             searchHint: DeferredToolLoading.searchHint(fromPolicyTags: descriptor.policyTags),
             callers: ToolCallers.declared(fromPolicyTags: descriptor.policyTags),
             loading: DeferredToolLoading.loading(fromPolicyTags: descriptor.policyTags),
-            outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags)
+            outputSchema: ToolResultChannels.outputSchema(fromPolicyTags: descriptor.policyTags),
+            host: host
         )
     }
 
@@ -345,7 +357,8 @@ struct ToolRegistryEntry: Sendable {
             searchHint: searchHint,
             callers: callers,
             loading: declaredLoading,
-            outputSchema: outputSchema
+            outputSchema: outputSchema,
+            host: host
         )
     }
 
@@ -417,6 +430,12 @@ struct ToolRegistryEntry: Sendable {
             return ExecutionEnvironmentDescriptor(
                 kind: .mcp,
                 adapterID: SubAgentTransportKind.acpStdio.rawValue,
+                isolationLevel: .remoteManaged
+            )
+        case .device:
+            return ExecutionEnvironmentDescriptor(
+                kind: .device,
+                adapterID: "tool-env.device.default",
                 isolationLevel: .remoteManaged
             )
         case .unknown:

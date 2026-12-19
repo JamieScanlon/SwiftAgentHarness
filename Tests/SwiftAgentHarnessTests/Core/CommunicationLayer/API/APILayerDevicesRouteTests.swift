@@ -179,7 +179,11 @@ struct APILayerDevicesRouteTests {
                 ws.onText { _, text in self.received.withLock { $0.append(text) } }
                 socket.withLock { $0 = ws }
             }
+            // The connection can be up before the handler has run.
+            await waitUntil { self.socket.withLock { $0 } != nil }
         }
+
+        func close() async { try? await socket.withLock { $0 }?.close() }
 
         func send(_ text: String) async throws {
             let ws = try #require(socket.withLock { $0 })
@@ -216,6 +220,8 @@ struct APILayerDevicesRouteTests {
                 #expect(client.messages.contains(#"{"kind":"closing","reason":"revoked"}"#))
                 #expect(client.isClosed)
                 #expect(!watcher.isClosed)
+                // The server waits for open sockets when it stops.
+                await watcher.close()
             } catch {
                 await app.server.shutdown()
                 throw error

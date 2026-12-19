@@ -29,6 +29,7 @@ public actor DeviceConnections {
     static let attentionWindow: TimeInterval = 5 * 60
 
     private let devices: DeviceService
+    private let calls: DeviceCalls
     private let now: @Sendable () -> Date
     private let logger: Logger?
 
@@ -39,8 +40,9 @@ public actor DeviceConnections {
     private var attended: [String: AttentionPayload] = [:]
     private var decay: [String: Task<Void, Never>] = [:]
 
-    init(devices: DeviceService, logger: Logger? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
+    init(devices: DeviceService, calls: DeviceCalls = DeviceCalls(), logger: Logger? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
         self.devices = devices
+        self.calls = calls
         self.logger = logger
         self.now = now
         devices.observeRevocations { [weak self] revocation in await self?.disconnect(after: revocation) }
@@ -90,11 +92,34 @@ public actor DeviceConnections {
                 ? now().addingTimeInterval(-max(0, state.idleSeconds ?? 0))
                 : nil
             await refresh(principal: connection.identity.principal)
+        case .host(let capabilities):
+            await host(capabilities, for: id, connection)
+        case .reconcile(let reports):
+            await calls.reconciled(reports, from: connection.identity.deviceId, connection: id)
+        case .received(let callId):
+            await calls.received(callId, from: connection.identity.deviceId)
+        case .result(let callId, let result):
+            await calls.finished(callId, result, from: connection.identity.deviceId)
         }
+    }
+
+    private func host(_ capabilities: DeviceCapabilities, for id: ConnectionID, _ connection: Connection) async {
+        do {
+            try await devices.publish(capabilities, by: connection.identity)
+        } catch {
+            let reason = (error as? DeviceError)?.message ?? "The offer could not be stored"
+            try? await connection.transport.send(DeviceServerFrame.hostRefused(reason: reason).json)
+            return
+        }
+        // The connection may have ended meanwhile, and its end must not come before its start.
+        guard connections[id] != nil else { return }
+        await calls.hostJoined(connection.identity.deviceId, connection: id, transport: connection.transport)
+        if connections[id] == nil { await calls.hostLeft(connection.identity.deviceId, connection: id) }
     }
 
     func disconnect(_ id: ConnectionID) async {
         guard let connection = connections.removeValue(forKey: id) else { return }
+        await calls.hostLeft(connection.identity.deviceId, connection: id)
         await devices.recordSeen(connection.identity.deviceId)
         await refresh(principal: connection.identity.principal)
     }
@@ -117,6 +142,11 @@ public actor DeviceConnections {
         // All of them first: nothing one of these sends while another closes may still count.
         let transports = cut.keys.compactMap { connections.removeValue(forKey: $0)?.transport }
         for transport in transports { await Self.close(transport, reason: .revoked) }
+        switch revocation {
+        case .device(let deviceID): await calls.hostRemoved(deviceID)
+        case .session(_, let deviceID):
+            for id in cut.keys { await calls.hostLeft(deviceID, connection: id) }
+        }
         for principal in Set(cut.values.map(\.identity.principal)) { await refresh(principal: principal) }
     }
 
@@ -146,20 +176,27 @@ public actor DeviceConnections {
 
     private func registry(principal: String) async -> DevicesRegistryPayload {
         let enrolled = (try? await devices.devices(principal: principal)) ?? []
-        return DevicesRegistryPayload(devices: enrolled.filter { !$0.isRevoked }.map { device in
+        var entries: [DevicesRegistryPayload.Entry] = []
+        for device in enrolled where !device.isRevoked {
+            let offered = device.grants.mayHost ? await devices.capabilities(of: device.deviceId) : nil
             let presence = presence(of: device.deviceId)
-            return .init(
+            entries.append(.init(
                 deviceId: device.deviceId,
                 name: device.name,
                 deviceClass: device.deviceClass,
                 presence: presence,
                 // While it is connected the time would change with every request and say nothing.
-                lastSeenAt: presence == .offline ? device.lastSeenAt : nil
-            )
-        })
+                lastSeenAt: presence == .offline ? device.lastSeenAt : nil,
+                capabilities: .init(offered)
+            ))
+        }
+        return DevicesRegistryPayload(devices: entries)
     }
 
     private func refresh(principal: String) async {
+        for device in (try? await devices.devices(principal: principal)) ?? [] where !device.grants.mayHost {
+            await calls.hostRemoved(device.deviceId)
+        }
         let payload = await registry(principal: principal)
         if publishedRegistries[principal] != payload {
             publishedRegistries[principal] = payload

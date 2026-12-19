@@ -816,6 +816,15 @@ public actor OrchestratorRuntimeService {
         }
     }
 
+    private func deviceRunContextProvider() -> DeviceToolProvider.RunContext {
+        let domain = deps.persistenceDomain
+        return {
+            guard let scope = ConversationScope.current,
+                  let runID = await domain.modelConversation(id: scope.selfID)?.currentRunID else { return nil }
+            return (scope.selfID, runID)
+        }
+    }
+
     func publishSurfaceIntent(_ intent: ClientSurfaceIntent, conversationID: UUID) async {
         guard let topics = topicPublication,
               let utf8 = try? String(data: JSONEncoder().encode(intent), encoding: .utf8) else { return }
@@ -1133,6 +1142,13 @@ public actor OrchestratorRuntimeService {
                 ))
             }
         }
+        providers.append(DeviceToolProvider(
+            devices: deps.devices,
+            calls: deps.deviceCalls,
+            principal: InputSubmitter.ownerPrincipal(accountID: activeConversation?.ownerAccountID),
+            parkAfter: DeviceToolProvider.parkAfter(toolCallTimeout: deps.toolPolicy.toolCallTimeoutSeconds),
+            runContext: deviceRunContextProvider()
+        ))
         if let mcpConnections = await installedStartup.mcpConnectionsForOrchestration() {
             let persistence = deps.persistenceDomain
             providers.append(await mcpConnections.toolProvider(

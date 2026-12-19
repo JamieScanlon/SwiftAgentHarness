@@ -31,6 +31,8 @@ struct ConversationRuntimeDependencies {
     let devices: DeviceService
     /// The devices connected now.
     let deviceConnections: DeviceConnections
+    /// Tool calls that run on a device, and their answers.
+    let deviceCalls: DeviceCalls
     /// Computes compaction summaries while idle caches are still warm.
     let compactionPrecomputer = CompactionPrecomputer(
         summarizer: CacheSharingCompactionSummarizer(fallback: ProviderUnavailableSummarizer(slot: "precompute"), book: .shared, logger: nil),
@@ -110,7 +112,9 @@ struct ConversationRuntimeDependencies {
         self.persistenceDomain = persistenceDomain
         let devices = DeviceService(store: persistenceDomain, logger: logger)
         self.devices = devices
-        self.deviceConnections = DeviceConnections(devices: devices, logger: logger)
+        let deviceCalls = DeviceCalls(logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
+        self.deviceCalls = deviceCalls
+        self.deviceConnections = DeviceConnections(devices: devices, calls: deviceCalls, logger: logger)
         self.compactionCoordinator = compactionCoordinator
         self.contextEngine = contextEngine
         self.contextAssemblyRuntime = contextAssemblyRuntime

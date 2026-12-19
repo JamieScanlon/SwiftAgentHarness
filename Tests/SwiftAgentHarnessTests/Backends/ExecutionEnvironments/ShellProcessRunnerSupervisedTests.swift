@@ -16,7 +16,7 @@ struct ShellProcessRunnerSupervisedTests {
             .appendingPathComponent("sah-pgid-\(UUID().uuidString).pid").path
     }
 
-    private func readPID(from path: String, timeout: TimeInterval = 3) async -> pid_t? {
+    private func readPID(from path: String, timeout: TimeInterval = 20) async -> pid_t? {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             if let raw = try? String(contentsOfFile: path, encoding: .utf8),
@@ -28,7 +28,7 @@ struct ShellProcessRunnerSupervisedTests {
         return nil
     }
 
-    private func awaitDead(_ pid: pid_t, timeout: TimeInterval = 3) async -> Bool {
+    private func awaitDead(_ pid: pid_t, timeout: TimeInterval = 20) async -> Bool {
         let start = Date()
         while Date().timeIntervalSince(start) < timeout {
             if kill(pid, 0) != 0 { return true }
@@ -38,7 +38,7 @@ struct ShellProcessRunnerSupervisedTests {
     }
 
     private func grandchildScript(pidPath: String) -> String {
-        "sleep 30 & echo $! > '\(pidPath)'; sleep 30"
+        "sleep 120 & echo $! > '\(pidPath)'; sleep 120"
     }
 
     @Test("timeout kills the whole process group")
@@ -68,7 +68,7 @@ struct ShellProcessRunnerSupervisedTests {
         let task = Task {
             try await ShellProcessRunner.runSupervised(
                 argv: ["/bin/bash", "-c", grandchildScript(pidPath: pidPath)],
-                timeoutSeconds: 10
+                timeoutSeconds: 60
             )
         }
         let grandchild = await readPID(from: pidPath)

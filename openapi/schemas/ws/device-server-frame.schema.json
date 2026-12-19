@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/device-server-frame.json",
+  "title": "DeviceServerFrame",
+  "description": "Gateway → device frames that aren't topic messages.",
+  "oneOf": [
+    {
+      "description": "The Gateway is about to close the connection (WebSocket close code 4401 for revoked).",
+      "type": "object",
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "closing"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "revoked"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "The offer wasn't accepted, so this connection gets no calls.",
+      "type": "object",
+      "required": [
+        "kind",
+        "reason"
+      ],
+      "properties": {
+        "kind": {
+          "const": "host_refused"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Every call the Gateway still waits for from this device. The device reports on each, and stops and forgets any other. New calls follow only after its answer.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callIds"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reconcile"
+        },
+        "callIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Run this.",
+      "type": "object",
+      "required": [
+        "kind",
+        "call"
+      ],
+      "properties": {
+        "kind": {
+          "const": "invoke"
+        },
+        "call": {
+          "type": "object",
+          "required": [
+            "callId",
+            "kind",
+            "name",
+            "arguments"
+          ],
+          "properties": {
+            "callId": {
+              "type": "string",
+              "description": "Stays the same across reconnects. A call with a known id is never run twice."
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "tool",
+                "workspace"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "arguments": {},
+            "deadline": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "Nobody waits for this call any more: stop it and forget it.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callId"
+      ],
+      "properties": {
+        "kind": {
+          "const": "cancel"
+        },
+        "callId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    {
+      "description": "These results are stored, so the device may forget the calls.",
+      "type": "object",
+      "required": [
+        "kind",
+        "callIds"
+      ],
+      "properties": {
+        "kind": {
+          "const": "settled"
+        },
+        "callIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  ]
+}

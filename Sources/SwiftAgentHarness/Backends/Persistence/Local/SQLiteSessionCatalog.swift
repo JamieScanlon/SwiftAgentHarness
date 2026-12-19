@@ -2220,6 +2220,7 @@ final class SQLiteSessionCatalog {
     enum DeviceTable: String, CaseIterable {
         case devices
         case sessions = "device_sessions"
+        case capabilities = "device_capabilities"
     }
 
     func upsertDeviceTable(_ table: DeviceTable, id: String, record: some Encodable) throws {

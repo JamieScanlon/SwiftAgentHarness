@@ -129,7 +129,7 @@ extension SubAgentTransportKind {
             return .acpStdio
         case .local, .docker, .ssh:
             return .inProcess
-        case .unknown:
+        case .device, .unknown:
             return .unknown
         }
     }

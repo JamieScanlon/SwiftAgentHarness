@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://swiftagentharness.dev/schemas/ws/attention-payload.json",
+  "title": "AttentionPayload",
+  "description": "`value` for topic `attention`: the device the person is most plausibly using. A hint for where to show things, never a reason to allow them.",
+  "type": "object",
+  "required": [],
+  "properties": {
+    "attended": {
+      "type": "object",
+      "required": [
+        "deviceId",
+        "name",
+        "class",
+        "since",
+        "quiet"
+      ],
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string",
+          "enum": [
+            "desktop",
+            "laptop",
+            "phone",
+            "tablet",
+            "watch",
+            "server"
+          ]
+        },
+        "since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "quiet": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Absent when no device was used lately."
+    }
+  },
+  "additionalProperties": false
+}

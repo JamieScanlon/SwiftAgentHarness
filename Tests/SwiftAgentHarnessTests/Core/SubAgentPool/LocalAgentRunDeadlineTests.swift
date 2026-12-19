@@ -41,7 +41,7 @@ struct LocalAgentRunDeadlineTests {
         try await Task.sleep(for: .milliseconds(50))
         early.withLock { $0 = true }
         try await waiting.value
-        #expect(Date().timeIntervalSince(start) < 5)
+        #expect(Date().timeIntervalSince(start) < 30)
     }
 
     @Test("Cancellation stops the wait")

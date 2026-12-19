@@ -9,6 +9,8 @@ protocol DeviceStoring: Sendable {
     func saveDevice(_ device: DeviceRecord) async throws
     func deviceSessions() async throws -> [DeviceSessionRecord]
     func saveDeviceSession(_ session: DeviceSessionRecord) async throws
+    func deviceCapabilities() async throws -> [DeviceCapabilitiesRecord]
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) async throws
 }
 
 /// The owner's devices: how they enroll, sign in, and are cut off.
@@ -103,6 +105,7 @@ public actor DeviceService {
     private var loaded = false
     private var devicesByID: [String: DeviceRecord] = [:]
     private var sessionsByID: [String: DeviceSessionRecord] = [:]
+    private var capabilitiesByID: [String: DeviceCapabilitiesRecord] = [:]
     /// Keyed by the token's hash. Not stored: after a restart a device signs in again with its key.
     private var tokens: [String: IssuedToken] = [:]
     private var pairings: [String: PendingPairing] = [:]
@@ -394,15 +397,61 @@ public actor DeviceService {
         try? await write { try await self.store.saveDevice(seen) }
     }
 
+    // MARK: - Capabilities
+
+    /// Replaces what a device offers. Only the device itself may, and only while its grants let it host.
+    func publish(_ capabilities: DeviceCapabilities, by identity: DeviceSessionIdentity) async throws {
+        try await load()
+        guard let device = devicesByID[identity.deviceId], !device.isRevoked else { throw DeviceError.revoked }
+        guard device.grants.mayHost else { throw DeviceError.mayNotHost }
+        if let problem = capabilities.problem() { throw DeviceError.invalidRequest(problem) }
+        let previous = capabilitiesByID[device.deviceId]
+        guard previous?.capabilities != capabilities else { return }
+        let taken = Set(capabilitiesByID.values.filter { $0.deviceId != device.deviceId }.map(\.toolNamespace))
+        let record = DeviceCapabilitiesRecord(
+            deviceId: device.deviceId,
+            toolNamespace: previous?.toolNamespace ?? DeviceToolNaming.namespace(deviceName: device.name, taken: taken),
+            capabilities: capabilities,
+            updatedAt: now()
+        )
+        capabilitiesByID[device.deviceId] = record
+        try await write { try await self.store.saveDeviceCapabilities(record) }
+        await announceChange(principal: device.principal)
+    }
+
+    /// What a device last offered; `nil` when it never did.
+    public func capabilities(of deviceID: String) async -> DeviceCapabilities? {
+        try? await load()
+        return capabilitiesByID[deviceID]?.capabilities
+    }
+
+    /// The tools of an owner's devices, whether or not the devices are connected, in a stable order.
+    func hostedTools(principal: String) async -> [DeviceHostedTool] {
+        do { try await load() } catch { return [] }
+        return capabilitiesByID.values.sorted { $0.toolNamespace < $1.toolNamespace }.flatMap { record -> [DeviceHostedTool] in
+            guard let device = devicesByID[record.deviceId], device.principal == principal, !device.isRevoked, device.grants.mayHost
+            else { return [] }
+            return record.capabilities.tools.sorted { $0.name < $1.name }.map {
+                DeviceHostedTool(
+                    registryName: DeviceToolNaming.registryName(namespace: record.toolNamespace, tool: $0.name),
+                    device: device,
+                    offering: $0
+                )
+            }
+        }
+    }
+
     // MARK: - Private
 
     private func load() async throws {
         guard !loaded else { return }
         do {
             let (devices, sessions) = (try await store.devices(), try await store.deviceSessions())
+            let capabilities = try await store.deviceCapabilities()
             guard !loaded else { return }
             devicesByID = Dictionary(devices.map { ($0.deviceId, $0) }, uniquingKeysWith: { $1 })
             sessionsByID = Dictionary(sessions.map { ($0.sessionId, $0) }, uniquingKeysWith: { $1 })
+            capabilitiesByID = Dictionary(capabilities.map { ($0.deviceId, $0) }, uniquingKeysWith: { $1 })
             loaded = true
         } catch {
             logger?.error("[Devices] could not read device records: \(error)")

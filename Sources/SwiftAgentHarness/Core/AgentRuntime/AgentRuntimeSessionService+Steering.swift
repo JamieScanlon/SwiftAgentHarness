@@ -50,6 +50,9 @@ extension AgentRuntimeSessionService {
             transcriptRunID: runID,
             transcriptMetadata: metadata
         )
+        if message.role == .tool, let callID = message.toolCallId {
+            await deps.deviceCalls.committed(conversationID: conversationID, toolCallID: callID)
+        }
         await messaging.refreshProjectedConversationMessages(
             conversationID: conversationID,
             baseMessagesOverride: nil

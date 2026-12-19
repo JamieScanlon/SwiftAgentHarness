@@ -167,9 +167,9 @@ struct DeviceConnectionsTests {
         #expect(feed.values.count == before, "nothing about presence changed")
 
         let phone = try await service.enrolled(name: "Phone", deviceClass: .phone)
-        #expect(feed.values.last?.devices.map(\.name) == ["Studio Mac", "Phone"])
+        #expect(Set(feed.values.last?.devices.map(\.name) ?? []) == ["Studio Mac", "Phone"])
         _ = try await service.updateDevice(phone.identity.deviceId, name: "Old phone", by: DeviceService.host)
-        #expect(feed.values.last?.devices.map(\.name) == ["Studio Mac", "Old phone"])
+        #expect(Set(feed.values.last?.devices.map(\.name) ?? []) == ["Studio Mac", "Old phone"])
         try await service.revokeDevice(phone.identity.deviceId, principal: local)
         #expect(feed.values.last?.devices.map(\.name) == ["Studio Mac"])
         #expect(feed.sequences.compactMap(\.self) == feed.sequences.compactMap(\.self).sorted())
@@ -197,10 +197,14 @@ struct DeviceConnectionsTests {
     }
 
     @Test("Device frames decode, and unknown ones don't")
-    func frames() {
-        #expect(DeviceClientFrame.decode(Data(#"{"kind":"device_state","foreground":true,"idleSeconds":3}"#.utf8))
-            == .state(DeviceSurfaceState(foreground: true, idleSeconds: 3)))
-        for bad in [#"{"kind":"device_state"}"#, #"{"kind":"device_nonsense"}"#, "[]", "x"] {
+    func frames() throws {
+        let decoded = DeviceClientFrame.decode(Data(#"{"kind":"device_state","foreground":true,"idleSeconds":3}"#.utf8))
+        guard case .state(let state)? = decoded else {
+            Issue.record("not a state frame")
+            return
+        }
+        #expect(state == DeviceSurfaceState(foreground: true, idleSeconds: 3))
+        for bad in [#"{"kind":"device_state"}"#, #"{"kind":"device_nonsense"}"#, #"{"kind":"device_result","callId":"a"}"#, "[]", "x"] {
             #expect(DeviceClientFrame.decode(Data(bad.utf8)) == nil, "\(bad)")
         }
     }

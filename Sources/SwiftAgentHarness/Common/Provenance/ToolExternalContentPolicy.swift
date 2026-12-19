@@ -95,7 +95,7 @@ enum ToolExternalContentPolicy {
         }
         if let entry {
             switch entry.transportKind {
-            case .mcp, .a2a, .acp:
+            case .mcp, .a2a, .acp, .device:
                 return wrapDecision(source: .api, from: toolName, preamble: true)
             case .local, .unknown:
                 break

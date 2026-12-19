@@ -244,6 +244,11 @@ public struct InputSubmitter: Codable, Sendable, Equatable {
 
     public static let localPrincipal = "local"
 
+    /// The owner of a conversation, by its account, or the local user where there are no accounts.
+    static func ownerPrincipal(accountID: UUID?) -> String {
+        accountID.map { "account:\($0.uuidString.lowercased())" } ?? localPrincipal
+    }
+
     public var trustRank: InputTrustRank? {
         InputTrustRank.resolve(inputTrustRaw: inputTrustRaw, senderIsOwner: senderIsOwner, origin: origin)
     }

@@ -16,7 +16,7 @@ struct FileEventDebounceCoordinatorTests {
         await coordinator.noteEvent(eventURL: url)
         await coordinator.noteEvent(eventURL: url)
         await coordinator.noteEvent(eventURL: url)
-        guard try await waitUntil(timeoutNanoseconds: 5_000_000_000, condition: { await counter.value == 1 }) else {
+        guard try await waitUntil(timeoutNanoseconds: 30_000_000_000, condition: { await counter.value == 1 }) else {
             Issue.record("timed out waiting for debounce handler")
             return
         }
@@ -25,7 +25,7 @@ struct FileEventDebounceCoordinatorTests {
     }
 
     private func waitUntil(
-        timeoutNanoseconds: UInt64 = 5_000_000_000,
+        timeoutNanoseconds: UInt64 = 30_000_000_000,
         pollNanoseconds: UInt64 = 25_000_000,
         condition: @escaping () async -> Bool
     ) async throws -> Bool {

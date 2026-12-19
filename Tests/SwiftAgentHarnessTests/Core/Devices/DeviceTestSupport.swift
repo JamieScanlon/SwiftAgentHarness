@@ -33,6 +33,8 @@ actor TestDeviceStore: DeviceStoring {
     func saveDevice(_ device: DeviceRecord) throws { try check(); try persistence.saveDevice(device) }
     func deviceSessions() throws -> [DeviceSessionRecord] { try check(); return try persistence.deviceSessions() }
     func saveDeviceSession(_ session: DeviceSessionRecord) throws { try check(); try persistence.saveDeviceSession(session) }
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] { try check(); return try persistence.deviceCapabilities() }
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws { try check(); try persistence.saveDeviceCapabilities(capabilities) }
 }
 
 extension DeviceService {
