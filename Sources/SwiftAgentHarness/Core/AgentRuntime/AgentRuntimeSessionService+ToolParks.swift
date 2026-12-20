@@ -174,7 +174,7 @@ extension AgentRuntimeSessionService {
         guard let runID else { return [] }
         return Set(
             await deps.inputAdmission.parks(conversationID: conversationID)
-                .filter { $0.runId == runID && ($0.kind == .tool || $0.nestedCallID != nil) }
+                .filter { $0.runId == runID && ($0.kind == .tool || $0.programCallID != nil) }
                 .flatMap(\.toolCallIds)
         )
     }
@@ -434,7 +434,7 @@ extension AgentRuntimeSessionService {
         let signal = reason == .signal ? await committedSignal(for: park, conversationID: conversationID) : nil
         let wakeKey = ParkWaiters.key(runID: park.runId, toolCallID: toolCallID)
         let event = ParkWakeEvent(reason: reason, signal: signal)
-        resumedWakes[wakeKey] = if let nestedCallID = park.nestedCallID {
+        resumedWakes[wakeKey] = if let nestedCallID = park.programCallID {
             .rerun(CodeToolProvider.wake(
                 nestedCallID, reason: reason, action: await programAction(for: event, park: park, conversationID: conversationID), outerCallID: toolCallID
             ))

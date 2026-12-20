@@ -204,10 +204,10 @@ struct ToolCallersTests {
             orchestrator: orchestrator,
             snapshot: snapshot,
             conversation: conversation,
-            nestedApproval: { call, parent in
+            nested: NestedCallHandlers(approval: { call, parent in
                 asked.withLock { $0.append((call.name, parent)) }
                 return .completed(ToolResult(success: true, content: "approved and ran", toolCallId: call.id))
-            }
+            })
         )
         guard case .completed(let message) = outcome else {
             Issue.record("expected completion, got \(outcome)")
@@ -244,7 +244,7 @@ struct ToolCallersTests {
             orchestrator: orchestrator,
             snapshot: snapshot,
             conversation: conversation,
-            nestedObserver: { call, parent, phase in
+            nested: NestedCallHandlers(observer: { call, parent, phase in
                 let label: String
                 switch phase {
                 case .started: label = "start"
@@ -255,13 +255,58 @@ struct ToolCallersTests {
                 }
                 let hasID = call.id?.hasPrefix("outer-1.") == true
                 seen.withLock { $0.append("\(call.name):\(label):\(parent.toolCallID):\(hasID)") }
-            }
+            })
         )
         #expect(seen.withLock { $0 } == [
             "inner:start:outer-1:true", "inner:completed:outer-1:true",
             "ask_user:start:outer-1:true", "ask_user:refused:outer-1:true",
             "missing:start:outer-1:true", "missing:refused:outer-1:true",
         ])
+    }
+
+    @Test("Calls in a batch, parallel or one by one, give their nested calls the same approval and events", arguments: [false, true])
+    func nestedCallsInBatch(isSerial: Bool) async throws {
+        let recorder = PreDispatchRecorder(requiringApprovalFor: ["inner"])
+        let orchestrator = SwiftAgentKitOrchestrator(
+            llm: StubTurnLoopLLM(),
+            config: OrchestratorConfig(streamingEnabled: true, mcpEnabled: false, a2aEnabled: false, preDispatchPolicyEvaluator: recorder),
+            toolManager: ToolManager(providers: [CompositeToolProvider()])
+        )
+        let entries = [entry("outer"), entry("inner", tags: [ToolCallers.tag([.tools])]), entry("ask_user")]
+        let decisions = entries.map { (entry: $0, decision: ToolAvailabilityDecision.allowedDefault) }
+        let conversation = conversation()
+        let offered = ToolOfferResolution.offered(decisions, conversation: conversation)
+        let snapshot = RuntimeToolTurnPolicySnapshot(
+            availabilitySnapshots: offered.map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            effectiveEntries: offered.filter { $0.decision.isAdvertisedToModel }.map(\.entry),
+            callableSnapshots: ToolOfferResolution.callable(decisions).map { RuntimeToolAvailabilitySnapshot(entry: $0.entry, decision: $0.decision) },
+            dispatchContract: .conservativeDefault
+        )
+        let asked = Mutex<Set<String>>([])
+        let started = Mutex<Set<String>>([])
+        var calls = ["outer-1", "outer-2"].map { ToolCallRequest(id: $0, name: "outer", arguments: .object([:])) }
+        // A call the gate refuses makes the batch run one call at a time.
+        if isSerial { calls.append(ToolCallRequest(id: "unknown-1", name: "unknown", arguments: .object([:]))) }
+        let outcomes = await AgentLoopToolDispatch.dispatchBatch(
+            calls: calls,
+            conversationID: conversation.id,
+            runID: nil,
+            orchestrator: orchestrator,
+            snapshot: snapshot,
+            conversation: conversation,
+            nested: NestedCallHandlers(
+                approval: { call, parent in
+                    _ = asked.withLock { $0.insert(parent.toolCallID) }
+                    return .completed(ToolResult(success: true, content: "approved and ran", toolCallId: call.id))
+                },
+                observer: { call, parent, phase in
+                    if case .started = phase { _ = started.withLock { $0.insert("\(parent.toolCallID):\(call.name)") } }
+                }
+            )
+        )
+        #expect(outcomes.compactMap(\.result?.0.content).filter { $0.contains("inner: approved and ran") }.count == 2, "\(outcomes)")
+        #expect(asked.withLock { $0 } == ["outer-1", "outer-2"])
+        #expect(started.withLock { $0 }.isSuperset(of: ["outer-1:inner", "outer-2:inner"]))
     }
 
     @Test("Nested call events are tool events carrying the parent call")

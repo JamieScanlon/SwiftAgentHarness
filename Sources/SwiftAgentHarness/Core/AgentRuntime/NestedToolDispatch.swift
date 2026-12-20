@@ -109,15 +109,14 @@ extension AgentLoopToolDispatch {
         gateway: (any ToolSystemGatewaying)?,
         parentLookup: (@Sendable (UUID) async -> ModelConversation?)?,
         tenancyPolicy: TenancyPolicySettings,
-        approval: NestedToolApproval? = nil,
-        observer: NestedToolCallObserver? = nil,
-        claimAllowance: ToolAllowanceClaiming? = nil,
-        programs: ProgramParkHost? = nil
+        handlers: NestedCallHandlers = NestedCallHandlers(),
+        claimAllowance: ToolAllowanceClaiming? = nil
     ) -> NestedToolDispatcher {
-        NestedToolDispatcher(
+        let observer = handlers.observer
+        return NestedToolDispatcher(
             callableEntries: snapshot.callableEntries,
             deferredToolNames: Set(snapshot.deferredSnapshots.map(\.entry.name)),
-            programs: programs
+            programs: handlers.programs
         ) { call, parent in
             let call = ToolCallRequest(
                 id: call.id ?? "\(parent.toolCallID).\(UUID().uuidString.prefix(8).lowercased())",
@@ -139,7 +138,7 @@ extension AgentLoopToolDispatch {
                 gateway: gateway,
                 parentLookup: parentLookup,
                 tenancyPolicy: tenancyPolicy,
-                approval: approval,
+                approval: handlers.approval,
                 claimAllowance: claimAllowance,
                 provenance: .fromMatch(observer: authorizedObserver(observer, parent: parent))
             )

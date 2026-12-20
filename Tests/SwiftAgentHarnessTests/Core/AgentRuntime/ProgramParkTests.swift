@@ -66,6 +66,7 @@ struct ProgramParkTests {
         model: ApprovalScriptedLLM,
         log: JobLog = JobLog(),
         create: Bool = false,
+        programNeedsApproval: Bool = false,
         onExecutorFailure: CodeModeConfiguration.ExecutorFailureBehavior = .fail,
         engine: (@Sendable () async -> Result<any ProgramEngine, ProgramEngineError>)? = nil
     ) async throws -> RestartHost {
@@ -75,7 +76,9 @@ struct ProgramParkTests {
         harness.codeModeEngine = engine.map { CodeModeEngineSource(load: $0) }
         let host = try await store.boot(
             createConversation: create,
-            toolPolicy: ToolPolicyConfiguration(approvalRequiredToolNames: [gatedTool], approvalTimeoutMilliseconds: 3_600_000),
+            toolPolicy: ToolPolicyConfiguration(
+                approvalRequiredToolNames: programNeedsApproval ? [gatedTool, CodeToolProvider.toolName] : [gatedTool], approvalTimeoutMilliseconds: 3_600_000
+            ),
             model: model,
             tools: [JobTool(log: log)],
             agentHarness: harness
@@ -94,9 +97,9 @@ struct ProgramParkTests {
         return (conversationID, runID)
     }
 
-    private static func decide(_ host: RestartHost, _ conversationID: UUID, _ runID: UUID, _ status: ToolApprovalResolutionStatus) async throws {
+    private static func decide(_ host: RestartHost, _ conversationID: UUID, _ runID: UUID, _ status: ToolApprovalResolutionStatus, tool: String = gatedTool) async throws {
         try await host.host.toolApprovalRuntimeService.resolveToolApprovalForAPI(
-            conversationID: conversationID, runID: runID, toolName: gatedTool, route: .user, status: status, source: "test", reason: nil
+            conversationID: conversationID, runID: runID, toolName: tool, route: .user, status: status, source: "test", reason: nil
         )
     }
 
@@ -151,6 +154,33 @@ struct ProgramParkTests {
         #expect((await host.admissionRecord(conversationID))?.parks.isEmpty ?? true)
         #expect(try Self.journal(store, conversationID) == nil)
         #expect((await host.lifecycleEvents(conversationID, .toolApprovalRequired)).filter { $0.toolName == Self.gatedTool }.count == 1)
+    }
+
+    @Test("A program that was approved itself can still ask about its nested calls, also after a restart", arguments: [false, true])
+    func approvedProgramAsks(restarts: Bool) async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model(Self.askOnce)
+        var host = try await Self.boot(store, model: model, create: true, programNeedsApproval: true)
+        let (conversationID, runID) = try await Self.start(host, parks: 1)
+        #expect(await host.admissionRecord(conversationID)?.parks.first?.nestedCallID == nil)
+        try await Self.decide(host, conversationID, runID, .approved, tool: CodeToolProvider.toolName)
+
+        let nestedID = "\(model.toolCallID).c1"
+        await waitUntil(timeoutMS: 15_000) { await host.admissionRecord(conversationID)?.parks.first?.nestedCallID == nestedID }
+        try #require(await host.admissionRecord(conversationID)?.parks.map(\.nestedCallID) == [nestedID])
+        let started = await host.lifecycleEvents(conversationID, .toolCallStarted)
+        #expect(started.contains { $0.toolCallID == nestedID && $0.parentToolCallID == model.toolCallID })
+
+        if restarts {
+            host = try await Self.boot(store, model: model, programNeedsApproval: true)
+            await waitUntil(timeoutMS: 10_000) { [host] in !(await host.lifecycleEvents(conversationID, .toolApprovalRequired)).isEmpty }
+        }
+        try await Self.decide(host, conversationID, runID, .approved)
+        await waitUntil(timeoutMS: 15_000) { await !model.toolResults.isEmpty }
+        await host.awaitIdle(conversationID)
+        #expect(await Self.receipt(host, conversationID, model.toolCallID)?.nestedCalls.map(\.outcome) == [.ok])
+        let asked = await host.lifecycleEvents(conversationID, .toolApprovalRequired).map(\.toolName)
+        #expect(asked == (restarts ? [Self.gatedTool] : [CodeToolProvider.toolName, Self.gatedTool]))
     }
 
     @Test("A denied nested call is an error the program can catch")

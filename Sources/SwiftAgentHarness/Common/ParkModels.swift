@@ -65,10 +65,10 @@ public struct ParkSummary: Codable, Sendable, Equatable {
     public var until: Date?
     /// When the wait ends whatever happens.
     public var deadline: Date
-    /// For a program: its nested calls that wait, one entry each. Whichever wakes first wakes the program.
+    /// The call's nested calls that wait, one entry each. Whichever wakes first wakes a program.
     public var nested: [Nested]?
 
-    /// One waiting call of a program.
+    /// One waiting call of a program, or of a tool that calls tools.
     public struct Nested: Codable, Sendable, Equatable {
         public var toolCallId: String
         public var tool: String
@@ -133,16 +133,16 @@ public struct ParkSummary: Codable, Sendable, Equatable {
         self.init(kind: kind, toolCallIds: park.toolCallIds, signals: park.wake.signals, until: park.wake.until, deadline: park.deadline)
     }
 
-    /// One summary per parked call: a program's nested waits read as one park that ends at the earliest deadline.
+    /// One summary per parked call: the waits nested in a call read as one park that ends at the earliest deadline.
     static func summaries(of parks: [ParkRecord]) -> [ParkSummary] {
         var summaries: [ParkSummary] = []
-        var programs: Set<[String]> = []
+        var outerCalls: Set<[String]> = []
         for park in parks {
             guard park.nestedCallID != nil else {
                 summaries.append(ParkSummary(park))
                 continue
             }
-            guard programs.insert(park.toolCallIds).inserted else { continue }
+            guard outerCalls.insert(park.toolCallIds).inserted else { continue }
             let nested = parks.filter { $0.nestedCallID != nil && $0.toolCallIds == park.toolCallIds }.compactMap(Nested.init)
             summaries.append(ParkSummary(
                 kind: nested.contains { $0.kind == .approval } ? .approval : nested[0].kind,
@@ -212,9 +212,12 @@ struct ApprovalParkDetail: Codable, Sendable, Equatable {
 struct ParkRecord: Codable, Sendable, Equatable {
     var runId: UUID
     var toolCallIds: [String]
-    /// For a wait inside a program: the nested call that waits. `toolCallIds` is then the program's call, which is
-    /// parked on every record that names it.
+    /// For a wait inside a program or a tool that calls tools: the nested call that waits. `toolCallIds` is then the
+    /// outer call, which is parked on every record that names it.
     var nestedCallID: String?
+    /// Who made the nested call. `nil` means a program, which a wake resumes from its journal; a tool is called again
+    /// from the start.
+    var nestedCaller: NestedToolCallerKind?
     var kind: ParkKind
     var wake: ParkWakeSources
     var deadline: Date
@@ -238,7 +241,10 @@ struct ParkRecord: Codable, Sendable, Equatable {
     /// The call this record's wait belongs to, which is how its wakes name it.
     var waitID: String? { nestedCallID ?? toolCallIds.first }
 
-    /// Whether `callID` is the waiting call, or the program it waits in.
+    /// The waiting call of a program.
+    var programCallID: String? { nestedCaller == .tool ? nil : nestedCallID }
+
+    /// Whether `callID` is the waiting call, or the call it waits in.
     func covers(_ callID: String) -> Bool {
         nestedCallID == callID || toolCallIds.contains(callID)
     }
@@ -266,10 +272,10 @@ struct ParkRecord: Codable, Sendable, Equatable {
 
     static let approvalSignalPrefix = "approval:"
 
-    /// A nested call's id names its program's call too, so its key is `approval:<outer call>:c<nested call>`.
-    static func approvalSignalKey(toolCallID: String, programCallID: String? = nil) -> String {
-        guard let programCallID, toolCallID.hasPrefix(programCallID + ".") else { return approvalSignalPrefix + toolCallID }
-        return approvalSignalPrefix + programCallID + ":" + toolCallID.dropFirst(programCallID.count + 1)
+    /// A nested call's id names its outer call too, so its key is `approval:<outer call>:<nested call>`.
+    static func approvalSignalKey(toolCallID: String, outerCallID: String? = nil) -> String {
+        guard let outerCallID, toolCallID.hasPrefix(outerCallID + ".") else { return approvalSignalPrefix + toolCallID }
+        return approvalSignalPrefix + outerCallID + ":" + toolCallID.dropFirst(outerCallID.count + 1)
     }
 }
 

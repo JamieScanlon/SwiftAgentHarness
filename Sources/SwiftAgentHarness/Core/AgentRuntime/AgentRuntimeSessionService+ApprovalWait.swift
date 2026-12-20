@@ -23,9 +23,9 @@ struct ToolApprovalWaitRequest: Sendable {
     var call: ToolCallRequest
     /// The tool's registry entry, which says where it runs.
     var entry: ToolRegistryEntry?
-    /// The call the run parks on while it waits. A nested call parks its outer, model-emitted call, so recovery runs
-    /// that call again and the nested call finds the decision already made.
-    var parkCall: ToolCallRequest
+    /// For a call a tool makes: the tool's own call, which the run parks on while this one waits. Recovery runs the
+    /// tool again, and this call finds the decision already made.
+    var outerCallID: String? = nil
     var conversationID: UUID
     var runID: UUID?
     var route: ToolApprovalRoute
@@ -42,6 +42,22 @@ struct ToolApprovalWaitRequest: Sendable {
     /// Set for a program's nested call, which doesn't park the run itself: told when the call starts to wait, and its
     /// program parks once nothing else in it can run.
     var onWaiting: (@Sendable (ToolPark) async -> Void)?
+}
+
+/// The turn a nested call belongs to.
+struct NestedCallTurn: Sendable {
+    var iteration: Int
+    var modelID: UUID
+    var runtimePolicy: ModeProfileRuntimeSlice
+    var lifecycleEmitter: AgentRuntimeLifecycleEmitter
+}
+
+/// What the runtime does for the calls made inside a model's call. Without one, a nested call that needs approval
+/// fails, no events are published for it, and a program can't park.
+struct NestedCallHandlers: Sendable {
+    var approval: NestedToolApproval?
+    var observer: NestedToolCallObserver?
+    var programs: ProgramParkHost?
 }
 
 /// Decides a nested call that needs approval, after waiting for it the way a model call does.
@@ -237,7 +253,8 @@ extension AgentRuntimeSessionService {
             await parkForApproval(
                 conversationID: request.conversationID,
                 runID: runID,
-                call: request.parkCall,
+                call: call,
+                outerCallID: request.outerCallID,
                 approvalConversationID: approvalConversationID,
                 route: request.route,
                 isElevated: request.isElevated,
@@ -257,12 +274,12 @@ extension AgentRuntimeSessionService {
                 route: request.route
             )
         } catch {
-            if let runID = request.runID, let parkID = request.parkCall.id {
+            if let runID = request.runID, let parkID = call.id {
                 _ = await wakeInProcessPark(conversationID: request.conversationID, runID: runID, toolCallID: parkID, event: ParkWakeEvent(reason: .cancelled))
             }
             return (.abandoned(content: Self.cancelledBeforeStartText, metadata: .cancelled(reason: "run_cancelled")), approvalConversationID)
         }
-        if let parkID = request.parkCall.id {
+        if let parkID = call.id {
             switch await wakeInProcessPark(
                 conversationID: request.conversationID,
                 runID: request.runID,
@@ -402,6 +419,50 @@ extension AgentRuntimeSessionService {
         return "Tool dispatch denied."
     }
 
+    /// What every dispatch of a model's call gives the calls made inside it.
+    func nestedCallHandlers(
+        conversationID: UUID,
+        runID: UUID?,
+        orchestrator: SwiftAgentKitOrchestrator,
+        snapshot: RuntimeToolTurnPolicySnapshot,
+        configuration: AgentRuntimeTurnConfiguration,
+        turn: NestedCallTurn
+    ) -> NestedCallHandlers {
+        let toolApproval = toolApproval
+        return NestedCallHandlers(
+            approval: nestedToolApproval(
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: snapshot,
+                configuration: configuration,
+                iteration: turn.iteration,
+                modelID: turn.modelID,
+                runtimePolicy: turn.runtimePolicy,
+                lifecycleEmitter: turn.lifecycleEmitter
+            ),
+            observer: Self.nestedToolCallObserver(
+                conversationID: conversationID,
+                runID: runID,
+                iteration: turn.iteration,
+                modelID: turn.modelID,
+                lifecycleEmitter: turn.lifecycleEmitter,
+                authorizedObserver: { parentToolCallID in
+                    Self.provenanceObserver(
+                        toolApproval: toolApproval,
+                        lifecycleEmitter: turn.lifecycleEmitter,
+                        conversationID: conversationID,
+                        runID: runID,
+                        iteration: turn.iteration,
+                        modelID: turn.modelID,
+                        parentToolCallID: parentToolCallID
+                    )
+                }
+            ),
+            programs: programParkHost(conversationID: conversationID, runID: runID)
+        )
+    }
+
     /// Nested calls that need approval wait for it the way a model call does, then run against a snapshot with the
     /// approval applied.
     func nestedToolApproval(
@@ -423,7 +484,7 @@ extension AgentRuntimeSessionService {
             let request = ToolApprovalWaitRequest(
                 call: call,
                 entry: evaluation?.entry,
-                parkCall: isProgram ? call : ToolCallRequest(id: parent.toolCallID, name: call.name, arguments: call.arguments),
+                outerCallID: isProgram ? nil : parent.toolCallID,
                 conversationID: conversationID,
                 runID: runID,
                 route: route,

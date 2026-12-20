@@ -144,7 +144,7 @@ extension AgentRuntimeSessionService {
 
     func nestedParks(programCallID: String, conversationID: UUID, runID: UUID) async -> [ParkRecord] {
         await deps.inputAdmission.parks(conversationID: conversationID).filter {
-            $0.runId == runID && $0.nestedCallID != nil && $0.toolCallIds.contains(programCallID)
+            $0.runId == runID && $0.programCallID != nil && $0.toolCallIds.contains(programCallID)
         }
     }
 
@@ -381,7 +381,7 @@ extension AgentRuntimeSessionService {
             nestedCallID: entry.nestedCallID,
             kind: .approval,
             wake: ParkWakeSources(
-                signals: [ParkRecord.approvalSignalKey(toolCallID: entry.nestedCallID, programCallID: programCallID)],
+                signals: [ParkRecord.approvalSignalKey(toolCallID: entry.nestedCallID, outerCallID: programCallID)],
                 until: approval.until
             ),
             deadline: approval.until ?? parkedAt.addingTimeInterval(maxDuration),

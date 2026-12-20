@@ -74,6 +74,7 @@ extension AgentRuntimeSessionService {
         configuration: AgentRuntimeTurnConfiguration,
         approvalConversationID: UUID,
         route: ToolApprovalRoute,
+        turn: NestedCallTurn,
         provenanceObserver: ToolProvenanceObserver? = nil
     ) async -> ToolDispatchOutcome {
         await forgetHarnessDecidedApproval(
@@ -93,6 +94,7 @@ extension AgentRuntimeSessionService {
             runID: runID,
             orchestrator: orchestrator,
             configuration: configuration.allowing(call, by: resolution),
+            turn: turn,
             provenance: resolution.isPersonDecision
                 ? .personDecidedNow
                 : .decidedNow(observer: provenanceObserver)
@@ -138,6 +140,7 @@ extension AgentRuntimeSessionService {
         runID: UUID?,
         orchestrator: SwiftAgentKitOrchestrator,
         configuration: AgentRuntimeTurnConfiguration,
+        turn: NestedCallTurn,
         provenance: ToolDispatchProvenance = .personDecidedNow
     ) async -> ToolDispatchOutcome {
         let approvalConfig = await configurationApplyingToolApprovals(
@@ -173,8 +176,15 @@ extension AgentRuntimeSessionService {
             },
             spawnService: subAgentSpawnServiceForRuntime(),
             loadDeferredTools: deferredToolLoader(conversationID: conversationID),
+            nested: nestedCallHandlers(
+                conversationID: conversationID,
+                runID: runID,
+                orchestrator: orchestrator,
+                snapshot: refreshedSnapshot,
+                configuration: approvalConfig,
+                turn: turn
+            ),
             claimAllowance: allowanceClaim(conversationID: conversationID, runID: runID),
-            programs: programParkHost(conversationID: conversationID, runID: runID),
             provenance: provenance
         )
     }
@@ -455,6 +465,9 @@ extension AgentRuntimeSessionService {
                     iteration: iteration,
                     modelID: modelID
                 )
+                let turn = NestedCallTurn(
+                    iteration: iteration, modelID: modelID, runtimePolicy: runtimePolicy, lifecycleEmitter: lifecycleEmitter
+                )
                 let initial = await AgentLoopToolDispatch.dispatch(
                     call: call,
                     conversationID: conversationID,
@@ -469,37 +482,15 @@ extension AgentRuntimeSessionService {
                     },
                     spawnService: self.subAgentSpawnServiceForRuntime(),
                     loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
-                    nestedApproval: self.nestedToolApproval(
+                    nested: self.nestedCallHandlers(
                         conversationID: conversationID,
                         runID: runID,
                         orchestrator: orchestrator,
                         snapshot: snapshot,
                         configuration: configuration,
-                        iteration: iteration,
-                        modelID: modelID,
-                        runtimePolicy: runtimePolicy,
-                        lifecycleEmitter: lifecycleEmitter
-                    ),
-                    nestedObserver: Self.nestedToolCallObserver(
-                        conversationID: conversationID,
-                        runID: runID,
-                        iteration: iteration,
-                        modelID: modelID,
-                        lifecycleEmitter: lifecycleEmitter,
-                        authorizedObserver: { [toolApproval = await self.toolApproval] parentToolCallID in
-                            Self.provenanceObserver(
-                                toolApproval: toolApproval,
-                                lifecycleEmitter: lifecycleEmitter,
-                                conversationID: conversationID,
-                                runID: runID,
-                                iteration: iteration,
-                                modelID: modelID,
-                                parentToolCallID: parentToolCallID
-                            )
-                        }
+                        turn: turn
                     ),
                     claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
-                    programs: self.programParkHost(conversationID: conversationID, runID: runID),
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
                 guard case .approvalRequired(let toolName, let toolCallID) = initial else {
@@ -510,7 +501,6 @@ extension AgentRuntimeSessionService {
                 let (wait, approvalConversationID) = await self.awaitToolApproval(ToolApprovalWaitRequest(
                     call: call,
                     entry: evaluation?.entry,
-                    parkCall: call,
                     conversationID: conversationID,
                     runID: runID,
                     route: route,
@@ -531,6 +521,7 @@ extension AgentRuntimeSessionService {
                         runID: runID,
                         orchestrator: orchestrator,
                         configuration: configuration,
+                        turn: turn,
                         provenance: .decidedNow(observer: provenanceObserver)
                     )
                 case .stopRequested:
@@ -551,11 +542,12 @@ extension AgentRuntimeSessionService {
                         configuration: configuration,
                         approvalConversationID: approvalConversationID,
                         route: route,
+                        turn: turn,
                         provenanceObserver: provenanceObserver
                     )
                 }
             },
-            dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, _, lifecycleEmitter in
+            dispatchBatchFn: { [self] calls, conversationID, runID, orchestrator, snapshot, turnConfiguration, iteration, modelID, runtimePolicy, lifecycleEmitter in
                 let conversation = await self.runtimeConversation(id: conversationID)
                 let configuration = await self.configurationApplyingToolApprovals(
                     turnConfiguration,
@@ -576,10 +568,20 @@ extension AgentRuntimeSessionService {
                     },
                     spawnService: self.subAgentSpawnServiceForRuntime(),
                     loadDeferredTools: self.deferredToolLoader(conversationID: conversationID),
+                    nested: self.nestedCallHandlers(
+                        conversationID: conversationID,
+                        runID: runID,
+                        orchestrator: orchestrator,
+                        snapshot: snapshot,
+                        configuration: configuration,
+                        turn: NestedCallTurn(
+                            iteration: iteration, modelID: modelID, runtimePolicy: runtimePolicy, lifecycleEmitter: lifecycleEmitter
+                        )
+                    ),
                     claimAllowance: self.allowanceClaim(conversationID: conversationID, runID: runID),
                     provenanceObserver: Self.provenanceObserver(
-                    toolApproval: await self.toolApproval,
-                    lifecycleEmitter: lifecycleEmitter,
+                        toolApproval: await self.toolApproval,
+                        lifecycleEmitter: lifecycleEmitter,
                         conversationID: conversationID,
                         runID: runID,
                         iteration: iteration,

@@ -516,15 +516,13 @@ enum AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil,
         loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
-        nestedApproval: NestedToolApproval? = nil,
-        nestedObserver: NestedToolCallObserver? = nil,
+        nested: NestedCallHandlers = NestedCallHandlers(),
         claimAllowance: ToolAllowanceClaiming? = nil,
-        programs: ProgramParkHost? = nil,
         provenance: ToolDispatchProvenance = .fromMatch
     ) async -> ToolDispatchOutcome {
         let (snapshot, admitted) = snapshot.admittingDeferredTools(named: [call.name])
         if !admitted.isEmpty { await loadDeferredTools?(admitted) }
-        let nested = nestedDispatcher(
+        let dispatcher = nestedDispatcher(
             conversationID: conversationID,
             runID: runID,
             orchestrator: orchestrator,
@@ -534,12 +532,10 @@ enum AgentLoopToolDispatch {
             gateway: gateway,
             parentLookup: parentLookup,
             tenancyPolicy: tenancyPolicy,
-            approval: nestedApproval,
-            observer: nestedObserver,
-            claimAllowance: claimAllowance,
-            programs: programs
+            handlers: nested,
+            claimAllowance: claimAllowance
         )
-        return await NestedToolDispatcher.$current.withValue(nested) {
+        return await NestedToolDispatcher.$current.withValue(dispatcher) {
             await dispatchModelCall(
                 call: call,
                 conversationID: conversationID,
@@ -770,6 +766,7 @@ enum AgentLoopToolDispatch {
         tenancyPolicy: TenancyPolicySettings = .disabled,
         spawnService: SubAgentSpawnService? = nil,
         loadDeferredTools: (@Sendable ([String]) async -> Void)? = nil,
+        nested: NestedCallHandlers = NestedCallHandlers(),
         claimAllowance: ToolAllowanceClaiming? = nil,
         provenanceObserver: ToolProvenanceObserver? = nil
     ) async -> [ToolDispatchOutcome] {
@@ -790,6 +787,7 @@ enum AgentLoopToolDispatch {
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
                     spawnService: spawnService,
+                    nested: nested,
                     claimAllowance: claimAllowance,
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
@@ -820,6 +818,7 @@ enum AgentLoopToolDispatch {
                     parentLookup: parentLookup,
                     tenancyPolicy: tenancyPolicy,
                     spawnService: spawnService,
+                    nested: nested,
                     claimAllowance: claimAllowance,
                     provenance: .fromMatch(observer: provenanceObserver)
                 )
@@ -852,7 +851,7 @@ enum AgentLoopToolDispatch {
             source: .model,
             parallelToolDispatchEnabled: contract.parallelDispatchEnabled
         )
-        let nested = nestedDispatcher(
+        let dispatcher = nestedDispatcher(
             conversationID: conversationID,
             runID: runID,
             orchestrator: orchestrator,
@@ -862,9 +861,10 @@ enum AgentLoopToolDispatch {
             gateway: gateway,
             parentLookup: parentLookup,
             tenancyPolicy: tenancyPolicy,
+            handlers: nested,
             claimAllowance: claimAllowance
         )
-        let batchOutcome = await NestedToolDispatcher.$current.withValue(nested) {
+        let batchOutcome = await NestedToolDispatcher.$current.withValue(dispatcher) {
             await orchestrator.invokeTools(batchRequest)
         }
         return zip(calls, batchOutcome.outcomes).map { call, outcome in

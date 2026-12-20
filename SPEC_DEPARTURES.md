@@ -267,25 +267,25 @@ Spec: `core/tool-system/code-mode.md`.
     The harness executor is the only path.
 7. **Activation is per harness and per model.** `AgentHarnessConfiguration.codeMode` forces code mode on or off,
     with per-model overrides. There is no per-agent-profile override yet.
-8. **Paths without nested approvals or events.** Batched model dispatch and the re-dispatch after a `code` call's
-    own approval build nested dispatchers without the approval handler or observer. Nested approvals there fail as
-    "needs approval", and nested calls emit no events. `code` is serial-only, so batching never carries it.
-9. **JSON `null` in schema validation.** EasyJSON has no null case, so `JSONSchemaValidator` doesn't check
+8. **JSON `null` in schema validation.** EasyJSON has no null case, so `JSONSchemaValidator` doesn't check
     `"type": "null"`. Program values travel as JSON text, so a program's own `null`s survive.
-10. **Output budget in bytes.** `max_output_tokens` becomes a spill threshold at four bytes per token, so text outside
+9. **Output budget in bytes.** `max_output_tokens` becomes a spill threshold at four bytes per token, so text outside
    ASCII spills sooner than four characters per token would.
-11. **A program waits like any other call.** While the process lives, a program that waits keeps the run's runtime (see
+10. **A program waits like any other call.** While the process lives, a program that waits keeps the run's runtime (see
     [waits in a live process](#runs-restart-recovery-parks-and-pause)). After a restart it is replayed from its journal.
-12. **Only approval keys are namespaced.** A nested tool that waits for a signal keeps the key it chose, because whoever
+11. **Only approval keys are namespaced.** A nested tool that waits for a signal keeps the key it chose, because whoever
     sends the signal knows only that key. Two nested calls that choose the same key wait on the same signal.
-13. **Changed tool declarations refuse a replay.** The spec lists the engine, the version, the budget and the order of the
+12. **Changed tool declarations refuse a replay.** The spec lists the engine, the version, the budget and the order of the
     calls. Swift also refuses when the declarations the program was written against have changed.
-14. **A question queued behind an automation's open card isn't stored.** An automation shows one card at a time. A nested
+13. **A question queued behind an automation's open card isn't stored.** An automation shows one card at a time. A nested
     approval that waits its turn is kept in memory: the run reads as running, and a restart replays the program, which
     asks again.
-15. **A wake queued behind another is kept in memory.** When two nested calls can go on at the same moment, the first wakes
+14. **A wake queued behind another is kept in memory.** When two nested calls can go on at the same moment, the first wakes
     the program and the second follows in the same process. After a crash between the two, the second reads as
     interrupted.
+15. **A tool that calls tools starts over after a restart.** Only programs have a journal. Any other tool whose nested
+    call waits for approval is called again from the start: nested calls that had finished run again, and the tool is
+    asked about again if it needs approval itself. No built-in tool makes nested calls this way.
 
 ## Tool System: automated approvals
 
