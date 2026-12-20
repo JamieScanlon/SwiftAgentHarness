@@ -591,6 +591,8 @@ enum AgentLoopToolDispatch {
                 tenancyPolicy: tenancyPolicy
             ) {
             case .denied(let outcome), .approvalRequired(let outcome): return outcome
+            case .invalidArguments(let problem):
+                return .completed(toolResultMessage(toolCallId: call.id, content: problem))
             case .ready(let matched):
                 guard await provenance.admits(call, under: matched, claim: claimAllowance) else {
                     return .approvalRequired(toolName: call.name, toolCallID: call.id)
@@ -667,6 +669,8 @@ enum AgentLoopToolDispatch {
         ) {
         case .denied(let outcome), .approvalRequired(let outcome):
             return outcome
+        case .invalidArguments(let problem):
+            return .completed(toolResultMessage(toolCallId: call.id, content: problem))
         case .ready(let matched):
             guard await provenance.admits(call, under: matched, claim: claimAllowance) else {
                 return .approvalRequired(toolName: call.name, toolCallID: call.id)
@@ -744,7 +748,7 @@ enum AgentLoopToolDispatch {
                 tenancyPolicy: tenancyPolicy
             )
             switch preflight {
-            case .approvalRequired, .denied, .ready(.some):
+            case .approvalRequired, .denied, .invalidArguments, .ready(.some):
                 return true
             case .ready(.none):
                 continue
@@ -886,14 +890,16 @@ enum AgentLoopToolDispatch {
         /// The call may run. Carries the prior decision that covered it when the base rules flagged it.
         case ready(ToolPriorDecisionMatch?)
         case denied(ToolDispatchOutcome)
+        /// The arguments don't fit the tool's schema. The text names the field and carries the schema.
+        case invalidArguments(String)
         case approvalRequired(ToolDispatchOutcome)
     }
 
     /// The checks a call passes before it is invoked, against `entries` and `availabilities`: the offered list for
     /// a model call, the callable list for a nested one.
     ///
-    /// Floors come first and no earlier approval lifts them: the availability plane's denials and the call-level
-    /// deny rules run for every call. Only then does a flagged call (the base rules say *ask*) consult prior
+    /// Floors come first and no earlier approval lifts them: the availability plane's denials, the argument check and
+    /// the call-level deny rules run for every call. Only then does a flagged call (the base rules say *ask*) consult prior
     /// decisions, and the match it finds is what the provenance names.
     static func preflightOutcome(
         call: ToolCallRequest,
@@ -922,6 +928,11 @@ enum AgentLoopToolDispatch {
             flagged = availability.decision.requiresApproval
                 || availability.decision.blockReason == .approvalRequired
             isElevated = availability.decision.isElevated
+        }
+        // A call that parked passed this check when it started, and its tool has to hear about the wake.
+        let isWoken = ToolParkWake.current.map { $0.toolCallID == call.id } ?? false
+        if !isWoken, let problem = ToolArgumentValidation.failure(for: call, entry: entry) {
+            return .invalidArguments(problem)
         }
         if let gateway, let conversation {
             let gatingDecision = gateway.evaluateCallGating(
@@ -953,7 +964,7 @@ enum AgentLoopToolDispatch {
             flaggedByArguments = true
         }
         guard flagged || flaggedByArguments else { return .ready(nil) }
-        if let woken = ToolParkWake.current?.toolCallID, woken == call.id { return .ready(nil) }
+        if isWoken { return .ready(nil) }
         let match = ToolPriorDecisionMatcher.match(
             call: call,
             entry: entry,

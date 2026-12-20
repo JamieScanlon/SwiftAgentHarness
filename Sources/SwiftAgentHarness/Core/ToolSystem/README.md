@@ -1,7 +1,7 @@
 # Tool System
 
 **Date Created:** 2026-06-20
-**Date Updated:** 2026-12-18
+**Date Updated:** 2026-12-19
 **Classification:** Permanent
 
 This folder implements the harness **Tool System** spec. Model-driven tool visibility, policy, and dispatch shaping route through canonical `RegisteredToolDescriptor` → `ToolRegistryEntry` projection seams, while execution remains in **SwiftAgentKit** (`ToolManager`). The harness consumes canonical registered descriptors (`allRegisteredTools`) and supplies policy + result shaping overlays. In-process tool providers live in this folder (`ConversationsToolProvider`, `AgentPlanToolProvider`, `TerminationToolProvider`, and others).
@@ -57,6 +57,7 @@ Process: [docs/process/tool-description-change-control.md](../../../../docs/proc
 | Skill gates | N/A | [`ModeProfileSkillsSlice`](../ConversationManager/InteractionModes/ResolvedModeProfile.swift) + `SkillPolicySkillsToolProvider` |
 | Runtime result shaping (middleware seam) | Raw `ToolResult` from provider | [`TransformingToolProvider`](TransformingToolProvider.swift) wrapping each provider; host-supplied deterministic middleware mounted via `OrchestratorRuntimeService.registerAgentToolResultMiddleware(_:)` (no LLM call on this seam) |
 | Parallelism + pre-dispatch policy | Orchestrator planner/policy seams (`dispatchPlannerMode`, `preDispatchPolicyEvaluator`) | Host maps `toolPolicy.dispatch` into orchestrator config/invocation options, enforces pure-only parallel eligibility from effective entry metadata, and derives per-turn pre-dispatch decisions from gateway availability snapshots |
+| Argument validation | None | [`ToolArgumentValidation`](ToolArgumentValidation.swift) checks every model and nested call against the provider's own schema before the permission gate. A failure names the field and carries the schema (or a program's signature). Faults in a third-party schema never fail a call. Vendor computer-use toolsets check their own actions, and user-typed slash commands pass their own argument shape |
 | Descriptor validation | `ToolManager(descriptorValidationMode:)` | Validation mode is configured from `toolPolicy.descriptorValidationMode` (`warning` default, `strict` opt-in) |
 | Approval contract parity | `ToolPreDispatchPolicyDecision.requireApproval` + `ToolApprovalSpec` | Tool System emits structured approval metadata (`title`, `description`, `severity`, `timeoutMs`, `timeoutBehavior`) and runtime resolves timeout defaults deterministically through `ToolApprovalStateStore` |
 | Elevated execution semantics | pre-dispatch decision `.elevated` | Elevated path carries explicit execution-policy provenance (`toolPolicy.elevatedExecutionPolicy`) through pre-dispatch reason codes, policy context, and `tool.elevatedExecuted` lifecycle emission |

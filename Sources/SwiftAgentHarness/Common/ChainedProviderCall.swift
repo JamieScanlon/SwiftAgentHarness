@@ -77,7 +77,7 @@ enum ProviderHTTPStatus {
     }
 
     static func decode(_ data: Data) throws -> JSON {
-        try JSONDecoder().decode(JSON.self, from: data)
+        try JSON.decodingWithoutNulls(data)
     }
 
     /// A tool's parameter schema as JSON: the registered raw schema when there is one, else one built from its

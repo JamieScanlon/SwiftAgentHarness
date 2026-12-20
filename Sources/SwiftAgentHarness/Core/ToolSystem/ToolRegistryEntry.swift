@@ -85,6 +85,8 @@ struct ToolRegistryEntry: Sendable {
     let normalizedPropertyCount: Int?
     /// Canonical registration-time parameters schema (provider-agnostic).
     let canonicalParametersSchema: JSON?
+    /// The provider's own parameters schema, before normalization.
+    let originalParametersSchema: JSON?
     /// Legacy names that resolve to this entry's canonical `name` (normalized at init).
     let aliases: [String]
     /// Bytes past which runtime delivery spills to disk instead of lossy truncation; `nil` uses global default.
@@ -130,6 +132,7 @@ struct ToolRegistryEntry: Sendable {
         normalizedRequiredCount: Int? = nil,
         normalizedPropertyCount: Int? = nil,
         canonicalParametersSchema: JSON? = nil,
+        originalParametersSchema: JSON? = nil,
         aliases: [String]? = nil,
         maxResultSizeBeforeSpill: Int? = nil,
         spillExempt: Bool? = nil,
@@ -164,6 +167,7 @@ struct ToolRegistryEntry: Sendable {
         self.normalizedRequiredCount = normalizedRequiredCount
         self.normalizedPropertyCount = normalizedPropertyCount
         self.canonicalParametersSchema = canonicalParametersSchema
+        self.originalParametersSchema = originalParametersSchema
         self.aliases = Self.normalizedAliases(aliases ?? ToolBuiltinAliases.aliases(forCanonicalName: definition.name))
         self.maxResultSizeBeforeSpill = maxResultSizeBeforeSpill
         self.spillExempt = spillExempt ?? ToolRegistrySpillPolicy.isSpillExempt(toolName: definition.name)
@@ -190,6 +194,7 @@ struct ToolRegistryEntry: Sendable {
         normalizedRequiredCount: Int? = nil,
         normalizedPropertyCount: Int? = nil,
         canonicalParametersSchema: JSON? = nil,
+        originalParametersSchema: JSON? = nil,
         aliases: [String]? = nil,
         callers: Set<ToolCaller>? = nil,
         loading: ToolLoading? = nil,
@@ -224,6 +229,7 @@ struct ToolRegistryEntry: Sendable {
             normalizedRequiredCount: normalizedRequiredCount,
             normalizedPropertyCount: normalizedPropertyCount,
             canonicalParametersSchema: canonicalParametersSchema,
+            originalParametersSchema: originalParametersSchema,
             aliases: aliases,
             callers: callers,
             loading: loading,
@@ -312,6 +318,7 @@ struct ToolRegistryEntry: Sendable {
             normalizedRequiredCount: descriptor.schemaSummary.requiredCount,
             normalizedPropertyCount: descriptor.schemaSummary.propertyCount,
             canonicalParametersSchema: descriptor.normalizedSchema.schema,
+            originalParametersSchema: descriptor.normalizedSchema.originalSchema,
             aliases: aliases,
             maxResultSizeBeforeSpill: nil,
             spillExempt: ToolRegistrySpillPolicy.isSpillExempt(toolName: descriptor.definition.name),
@@ -364,6 +371,7 @@ struct ToolRegistryEntry: Sendable {
             normalizedRequiredCount: normalizedRequiredCount,
             normalizedPropertyCount: normalizedPropertyCount,
             canonicalParametersSchema: canonicalParametersSchema,
+            originalParametersSchema: originalParametersSchema,
             aliases: aliases,
             maxResultSizeBeforeSpill: maxResultSizeBeforeSpill,
             spillExempt: spillExempt,

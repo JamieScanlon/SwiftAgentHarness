@@ -231,22 +231,15 @@ Spec: `core/tool-system/schema-and-registration.md` § Callers, `deferred-tools.
    plugin side: Swift has no plugin tool source. Only MCP and device tools default to deferred.
 3. **Operator selectors and tool families aren't implemented.** Operators can pin a tool with
    `loading:eager`, but there are no include/exclude selectors and no family grouping.
-4. **Arguments aren't validated.** The spec checks a call's arguments against the tool's schema, and has the error name
-   the field and carry the expected signature. Neither the harness nor SwiftAgentKit checks them, so a malformed call
-   reaches the tool, and the model sees whatever the tool says about it. The same holds for calls from a code-mode
-   program, and for calls shaped for a pinned definition that has since changed.
-5. **No-match replies list connected sources only.** The spec also lists servers that are configured but disconnected;
+4. **No-match replies list connected sources only.** The spec also lists servers that are configured but disconnected;
    those have no registered tools to count. What a source is for is said only when the operator wrote it
    (`MCPServerOptions.summary`), because a server's own description is third-party text.
-6. **A fork's loaded set comes from the journal.** The spec says the loaded set follows branching. Swift rebuilds
+5. **A fork's loaded set comes from the journal.** The spec says the loaded set follows branching. Swift rebuilds
    it at the fork point from `deferred_tools_loaded` events instead of copying the parent's current set. A
    conversation whose loads predate those events falls back to the copied set.
-7. **`details` holds only the code receipt.** Other display data stays in `ToolResult.metadata` beside
+6. **`details` holds only the code receipt.** Other display data stays in `ToolResult.metadata` beside
    `structuredOutput`. Surfaces already read metadata; programs read only `structuredOutput`.
-8. **Pin budget.** The spec names a shared byte budget for pinned deferred-source tools but no number. Swift uses
-    8 KB of definition JSON, allocated max-min fair across sources. Pins that don't fit stay deferred and are logged
-    once.
-9. **The directory's budget is estimated.** Tokens are counted as four characters each. A model whose context window isn't
+7. **The directory's budget is estimated.** Tokens are counted as four characters each. A model whose context window isn't
    known gets the smallest default, 1,000 tokens. The setting's name, `deferredToolDirectoryTokens`, is ours.
 
 ## Tool System: code mode

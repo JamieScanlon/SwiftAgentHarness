@@ -301,13 +301,7 @@ struct ToolCallAccumulator {
     /// Empty / unparseable input collapses to `.object([:])` to match the prior
     /// per-adapter behavior.
     private static func parseArguments(_ jsonString: String) -> JSON {
-        guard !jsonString.isEmpty,
-              let data = jsonString.data(using: .utf8),
-              let json = try? JSONDecoder().decode(JSON.self, from: data)
-        else {
-            return .object([:])
-        }
-        return json
+        .toolArguments(jsonString)
     }
 }
 

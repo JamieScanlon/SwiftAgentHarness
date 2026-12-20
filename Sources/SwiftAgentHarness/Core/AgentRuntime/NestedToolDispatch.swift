@@ -198,6 +198,8 @@ extension AgentLoopToolDispatch {
             return .approvalRequired(toolName: entry.name, toolCallID: callID)
         case .denied(let outcome):
             return .refused(deniedText(outcome) + parent.reasonSuffix)
+        case .invalidArguments(let problem):
+            return .completed(ToolResult(success: false, content: "", toolCallId: callID, error: problem))
         case .ready(let match):
             guard await provenance.admits(nested, under: match, claim: claimAllowance) else {
                 if let approval { return await approval(nested, parent) }

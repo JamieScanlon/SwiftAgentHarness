@@ -325,7 +325,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
                     let id = block["id"] as? String ?? UUID().uuidString
                     let input = block["input"] as? [String: Any] ?? [:]
                     let inputData = (try? JSONSerialization.data(withJSONObject: input)) ?? Data("{}".utf8)
-                    let args = (try? JSONDecoder().decode(JSON.self, from: inputData)) ?? .object([:])
+                    let args = (try? JSON.decodingWithoutNulls(inputData)) ?? .object([:])
                     toolCalls.append(ToolCall(name: name, arguments: args, id: id))
                 default:
                     continue

@@ -193,7 +193,7 @@ struct DeviceAgentTests {
     @Test("A conversation hands work to a device's agent")
     func throughATurn() async throws {
         let store = try RestartRecoveryStore()
-        let model = ApprovalScriptedLLM(callToolName: Self.name)
+        let model = ApprovalScriptedLLM(callToolName: Self.name, callArguments: .object(["instructions": .string("Fix it.")]))
         let gateway = try await store.boot(createConversation: true, model: model)
         let mac = try await gateway.host.devices.enrolled().identity
         let work = DeviceWork()

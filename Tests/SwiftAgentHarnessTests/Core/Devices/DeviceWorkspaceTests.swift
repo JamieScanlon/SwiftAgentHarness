@@ -278,7 +278,7 @@ struct DeviceWorkspacesTests {
         defer { disk.remove() }
         try disk.write("x", "only-on-the-device.txt")
         let store = try RestartRecoveryStore()
-        let model = ApprovalScriptedLLM(callToolName: "glob")
+        let model = ApprovalScriptedLLM(callToolName: "glob", callArguments: .object(["pattern": .string("*")]))
         let gateway = try await store.boot(model: model)
         let mac = try await gateway.host.devices.enrolled().identity
         let offer = DeviceWorkspaceOffering(root: disk.root)

@@ -768,11 +768,7 @@ struct OpenAILLM: LLMProtocol, AdapterAuthProbing {
     }
     
     private func parseJSONArguments(_ jsonString: String) -> JSON {
-        guard let data = jsonString.data(using: .utf8),
-              let json = try? JSONDecoder().decode(JSON.self, from: data) else {
-            return .object([:])
-        }
-        return json
+        .toolArguments(jsonString)
     }
 }
 
