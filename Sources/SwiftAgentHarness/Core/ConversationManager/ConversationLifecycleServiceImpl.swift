@@ -60,6 +60,7 @@ actor ConversationLifecycleServiceImpl: ConversationLifecycleServicing {
         }
         try? await selection.reselectAfterDelete(deletedConversationID: conversationID)
         try await deps.persistenceDomain.deleteConversation(conversationID: conversationID)
+        await deps.toolApprovalClassifierGate?.forget(conversationID: conversationID)
     }
 
     func branchConversation(

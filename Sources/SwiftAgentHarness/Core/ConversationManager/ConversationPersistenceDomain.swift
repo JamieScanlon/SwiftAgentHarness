@@ -11,9 +11,13 @@ import SwiftData
 public actor ConversationPersistenceDomain {
     let stack: ConversationPersistenceStack
     nonisolated let deviceWorkspaces = LateBound<DeviceWorkspaces>()
+    /// The folder that holds the catalog, for state that has to outlive a restart together with it. `nil` when the
+    /// catalog is in memory.
+    nonisolated let stateDirectory: URL?
 
     init(stack: ConversationPersistenceStack) {
         self.stack = stack
+        self.stateDirectory = (stack.harnessSessionPersistence as? LocalHarnessSessionPersistence)?.harnessStoreRoot
     }
 
     public static func makeProduction(

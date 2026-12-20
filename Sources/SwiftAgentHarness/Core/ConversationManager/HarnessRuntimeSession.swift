@@ -269,6 +269,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         standingGrantStore: (any StandingGrantStoring)? = nil,
+        secretStore: (any SecretStoreBackend)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -297,6 +298,7 @@ public actor HarnessRuntimeSession {
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
             standingGrantStore: standingGrantStore,
+            secretStore: secretStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -325,6 +327,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         standingGrantStore: (any StandingGrantStoring)? = nil,
+        secretStore: (any SecretStoreBackend)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -359,6 +362,7 @@ public actor HarnessRuntimeSession {
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
             standingGrantStore: standingGrantStore,
+            secretStore: secretStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -388,6 +392,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         standingGrantStore: (any StandingGrantStoring)? = nil,
+        secretStore: (any SecretStoreBackend)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -422,6 +427,7 @@ public actor HarnessRuntimeSession {
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
             standingGrantStore: standingGrantStore,
+            secretStore: secretStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector
         )
@@ -452,6 +458,7 @@ public actor HarnessRuntimeSession {
         workspacePolicy: HarnessWorkspacePolicy = .default,
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         standingGrantStore: (any StandingGrantStoring)? = nil,
+        secretStore: (any SecretStoreBackend)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil
     ) -> (session: HarnessRuntimeSession, services: HarnessRuntimeSessionFactory.Services) {
@@ -507,6 +514,7 @@ public actor HarnessRuntimeSession {
             workspacePolicy: workspacePolicy,
             toolApprovalClassifierGate: toolApprovalClassifierGate,
             standingGrantStore: standingGrantStore,
+            secretStore: secretStore,
             decisionConsumers: decisionConsumers,
             turnModelSelector: turnModelSelector,
             logger: logger

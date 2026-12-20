@@ -243,7 +243,12 @@ public struct ToolApprovalClassifierRecord: Sendable {
 public actor ToolApprovalClassifierGate {
     private let dispatcher: any ToolApprovalDecisionDispatching
     public nonisolated let configuration: ToolApprovalClassifierConfiguration
-    private let stateStore: any ApprovalReviewerStateStoring
+    private let chosenStateStore: (any ApprovalReviewerStateStoring)?
+    private let fallbackStateStore = InMemoryApprovalReviewerStateStore()
+    /// Where the harness keeps the state when the host chose no store: beside the catalog, so it outlives a
+    /// restart the way pending approvals do.
+    nonisolated let defaultStateStore = LateBound<any ApprovalReviewerStateStoring>()
+    private var stateStore: any ApprovalReviewerStateStoring { chosenStateStore ?? defaultStateStore.value ?? fallbackStateStore }
     private let recordCapacity: Int
     public private(set) var records: [ToolApprovalClassifierRecord] = []
     /// Set by the first ``validate()``; the binding check runs once per gate.
@@ -252,13 +257,18 @@ public actor ToolApprovalClassifierGate {
     public init(
         dispatcher: any ToolApprovalDecisionDispatching,
         configuration: ToolApprovalClassifierConfiguration,
-        stateStore: any ApprovalReviewerStateStoring = InMemoryApprovalReviewerStateStore(),
+        stateStore: (any ApprovalReviewerStateStoring)? = nil,
         recordCapacity: Int = 200
     ) {
         self.dispatcher = dispatcher
         self.configuration = configuration
-        self.stateStore = stateStore
+        self.chosenStateStore = stateStore
         self.recordCapacity = max(1, recordCapacity)
+    }
+
+    /// Forgets what the reviewer kept for a deleted conversation.
+    func forget(conversationID: UUID) async {
+        await stateStore.remove(conversationID: conversationID)
     }
 
     /// Checks once that the gatekeeper policy can act with the bound deciders, logging an error when it cannot.

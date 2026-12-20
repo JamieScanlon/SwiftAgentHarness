@@ -302,16 +302,8 @@ Spec: `core/tool-system/automated-approvals.md`, `permissions.md`, `surfaces/int
   can't tell, so it assumes a person is reachable and lets the ask's timeout decide, as the spec allows.
 - **Elevated tools are human-only, with no opt-in.** The previous `allowElevatedTools` opt-in is gone: the spec
   lists sandbox escape and elevation among the human-only classes.
-- **Durable reviewer state is the host's choice of store.** The streak, recent denials and denied operations live
-  behind `ApprovalReviewerStateStoring`. The gate defaults to `InMemoryApprovalReviewerStateStore` so tests and
-  embedded hosts share no files. The spec asks a host whose pending approvals survive a restart to persist this state
-  with them; such a host must pass `FileApprovalReviewerStateStore()` (JSON per conversation under
-  `~/.swiftAgentHarness/approvals/reviewer`).
 - **Elevated calls never get a standing grant, and the reviewer never decides one.** The spec lets a grant or the
   reviewer go up to the class it names, `elevated` included, and also lists elevation as human-only. Human-only wins.
-- **Standing grants are in memory unless the host says otherwise.** The spec now allows a grant ledger of its own.
-  `StandingGrantLedger` keeps it over `StandingGrantStoring`; a host that wants grants to outlive the process passes
-  `FileStandingGrantStore` (`~/.swiftAgentHarness/approvals/standing-grants.json`).
 - **The ledger has no slash command.** The spec wants it reachable from the surface, the CLI and the API. The API has
   it, and a CLI host can bind the same `HarnessRuntimeSession` methods. There is deliberately no slash command: a
   schedule's own prompt text could otherwise approve its own denied operations.
@@ -435,9 +427,6 @@ fills), `execution-environments/README.md`, `computer-use/README.md` and the pro
 - **Compressed chunked request bodies are buffered whole**, within the body limit, so they can be decoded,
   substituted and re-encoded. Identity chunked bodies stream through the substituter. Unknown content encodings to a
   bound host are refused.
-- **The in-memory store is the default.** `ConversationRuntimeDependencies` builds `SecretsService` over
-  `InMemorySecretStore`. `EncryptedFileSecretStore` exists, keyed from the keychain or a `0600` file, but no host
-  installs it yet, so entries don't survive a restart.
 - **Operator traffic settings are API-only.** The allowlist and bypass list are set with
   `SecretsService.configureEgress`. There's no settings-file entry yet.
 - **A masked field the page uncovers is blacked out, and a frame that can't be checked is dropped.** The managed browser

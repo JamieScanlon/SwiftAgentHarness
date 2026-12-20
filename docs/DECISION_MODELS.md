@@ -502,8 +502,8 @@ let gate = ToolApprovalClassifierGate(
         maxArgumentCharacters: 4_000,        // larger arguments go to a person; they are never truncated
         timeBudget: .seconds(2),             // the gate is on the latency path of every gated call
         riskCeiling: .execute                // the most a call may change for the reviewer to decide it: .read, .write or .execute
-    ),
-    stateStore: FileApprovalReviewerStateStore()   // optional: keep streaks and denials across restarts
+    )
+    // stateStore: your own store for streaks and denials. Without one they are kept beside the session catalog.
 )
 let (validation, aliasProbes) = await gate.prepare()   // binding check + warm-up + alias probes
 if !validation.canAct {

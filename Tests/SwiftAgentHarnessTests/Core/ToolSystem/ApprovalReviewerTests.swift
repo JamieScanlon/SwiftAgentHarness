@@ -252,6 +252,23 @@ struct ApprovalReviewerBreakerTests {
         #expect(retry.decision == .person(reason: .alreadyDenied, concern: .destructive, streak: []))
     }
 
+    @Test("State pushed out of memory is read from its file again, and a deleted conversation's file goes away")
+    func evictionAndRemoval() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("reviewer-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FileApprovalReviewerStateStore(directory: directory, cacheCapacity: 1)
+        let gate = reviewer(pClear: 0.02, store: store)
+        let (busy, other) = (UUID(), UUID())
+        _ = await gate.review(bash("rm a", conversationID: busy), canAskPerson: true)
+        _ = await gate.review(bash("rm b", conversationID: other), canAskPerson: true)
+        _ = await gate.review(bash("rm c", conversationID: busy), canAskPerson: true)
+        #expect(await gate.state(for: busy).streak.count == 2)
+
+        await gate.forget(conversationID: busy)
+        #expect(await gate.state(for: busy).streak.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == ["\(other.uuidString).json"])
+    }
+
     @Test("Remembered state is bounded")
     func bounded() async {
         let gate = reviewer(pClear: 0.02) { $0.recentDenialLimit = 2; $0.deniedOperationLimit = 2; $0.breakerThreshold = 0 }

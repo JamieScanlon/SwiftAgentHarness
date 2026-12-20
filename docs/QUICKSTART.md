@@ -88,6 +88,11 @@ let (session, services) = HarnessRuntimeSession.makeProduction(
 )
 ```
 
+What has to outlive a restart is kept in the session store folder (`SAH_SESSION_STORE_ROOT`), beside the catalog:
+standing grants and the approval reviewer's state under `approvals/`, and stored secrets in `secrets.json`, encrypted
+with a key from the keychain (or `secrets.key`, readable only by you, where no keychain is reachable). To keep grants
+or secrets somewhere else, pass `standingGrantStore:` or `secretStore:`.
+
 The harness masks credentials in everything it logs through the logger you pass. To cover loggers it doesn't create
 from yours, wrap your log handler when your app bootstraps logging, before it creates any logger:
 

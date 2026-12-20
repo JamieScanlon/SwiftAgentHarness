@@ -25,9 +25,9 @@ struct ConversationRuntimeDependencies {
     /// Each conversation's last real request, for cache-sharing internal calls.
     let cacheSharingBook: CacheSharingRequestBook = .shared
     let precomputedSummaries: PrecomputedSummaryStore = .shared
-    /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. In memory until a host
-    /// installs a durable store.
-    let secrets = SecretsService(store: InMemorySecretStore())
+    /// The secret store, masked requests, run snapshots, grants and the exact-value redactor. Entries are kept in the
+    /// host's store, else encrypted beside the catalog, else in memory.
+    let secrets: SecretsService
     private let conversationOwners = ConversationOwnerCache()
     /// The owner's enrolled devices and their sign-ins.
     let devices: DeviceService
@@ -74,7 +74,7 @@ struct ConversationRuntimeDependencies {
     }
     /// Classifier-assisted gating between the rules and the human. `nil` means the layer is off.
     let toolApprovalClassifierGate: ToolApprovalClassifierGate?
-    /// Where standing grants are kept; in memory when the host gives none.
+    /// Where standing grants are kept: the host's choice, else beside the catalog.
     let standingGrantStore: any StandingGrantStoring
     /// Optional `decide` consumers (memory gate, skill filter, guardrails, injection probe, router). `.none` = all off.
     let decisionConsumers: DecisionConsumers
@@ -114,6 +114,7 @@ struct ConversationRuntimeDependencies {
         computerUse: ComputerUseInstallation = ComputerUseInstallation(),
         toolApprovalClassifierGate: ToolApprovalClassifierGate? = nil,
         standingGrantStore: (any StandingGrantStoring)? = nil,
+        secretStore: (any SecretStoreBackend)? = nil,
         decisionConsumers: DecisionConsumers = .none,
         turnModelSelector: ModelPoolTurnSelector? = nil,
         inputAdmission: InputAdmissionCoordinator = InputAdmissionCoordinator(),
@@ -122,6 +123,11 @@ struct ConversationRuntimeDependencies {
     ) {
         let logger = logger?.redactingSecrets()
         self.persistenceDomain = persistenceDomain
+        // Pending approvals outlive a restart when the catalog does, and so must what was decided about them.
+        let approvalsDirectory = persistenceDomain.stateDirectory?.appendingPathComponent("approvals", isDirectory: true)
+        self.secrets = SecretsService(
+            store: secretStore ?? persistenceDomain.stateDirectory.map { EncryptedFileSecretStore(directory: $0) } ?? InMemorySecretStore()
+        )
         self.llmFactory = Self.attachingAuthSecretSnapshot(to: llmFactory)
         let devices = DeviceService(store: persistenceDomain, logger: logger)
         self.devices = devices
@@ -169,7 +175,14 @@ struct ConversationRuntimeDependencies {
         self.visibilityGrants = visibilityGrants
         self.computerUse = computerUse
         self.toolApprovalClassifierGate = toolApprovalClassifierGate
-        self.standingGrantStore = standingGrantStore ?? InMemoryStandingGrantStore()
+        if let approvalsDirectory {
+            toolApprovalClassifierGate?.defaultStateStore.install(FileApprovalReviewerStateStore(
+                directory: approvalsDirectory.appendingPathComponent("reviewer", isDirectory: true)
+            ))
+        }
+        self.standingGrantStore = standingGrantStore
+            ?? approvalsDirectory.map { FileStandingGrantStore(fileURL: $0.appendingPathComponent("standing-grants.json", isDirectory: false)) }
+            ?? InMemoryStandingGrantStore()
         self.decisionConsumers = decisionConsumers
         self.turnModelSelector = turnModelSelector
         self.inputAdmission = inputAdmission

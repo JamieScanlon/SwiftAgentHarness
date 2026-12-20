@@ -69,6 +69,14 @@ public struct ApprovalReviewerConversationState: Sendable, Codable, Equatable {
 public protocol ApprovalReviewerStateStoring: Sendable {
     func state(for conversationID: UUID) async -> ApprovalReviewerConversationState
     func save(_ state: ApprovalReviewerConversationState, for conversationID: UUID) async
+    /// Forgets a conversation that was deleted.
+    func remove(conversationID: UUID) async
+}
+
+extension ApprovalReviewerStateStoring {
+    public func remove(conversationID: UUID) async {
+        await save(ApprovalReviewerConversationState(), for: conversationID)
+    }
 }
 
 /// Keeps reviewer state in memory, bounded by conversation count.
@@ -85,6 +93,14 @@ public actor InMemoryApprovalReviewerStateStore: ApprovalReviewerStateStoring {
         states[conversationID] ?? ApprovalReviewerConversationState()
     }
 
+    /// `nil` when nothing is kept for the conversation, which after an eviction doesn't mean that nothing happened.
+    func keptState(for conversationID: UUID) -> ApprovalReviewerConversationState? { states[conversationID] }
+
+    public func remove(conversationID: UUID) {
+        states[conversationID] = nil
+        order.removeAll { $0 == conversationID }
+    }
+
     public func save(_ state: ApprovalReviewerConversationState, for conversationID: UUID) {
         states[conversationID] = state
         order.removeAll { $0 == conversationID }
@@ -99,7 +115,6 @@ public actor InMemoryApprovalReviewerStateStore: ApprovalReviewerStateStoring {
 public actor FileApprovalReviewerStateStore: ApprovalReviewerStateStoring {
     private let directory: URL
     private let cache: InMemoryApprovalReviewerStateStore
-    private var loaded: Set<UUID> = []
 
     /// `directory` defaults to `~/.swiftAgentHarness/approvals/reviewer`.
     public init(directory: URL? = nil, cacheCapacity: Int = 512) {
@@ -111,19 +126,15 @@ public actor FileApprovalReviewerStateStore: ApprovalReviewerStateStoring {
     }
 
     public func state(for conversationID: UUID) async -> ApprovalReviewerConversationState {
-        if loaded.contains(conversationID) {
-            return await cache.state(for: conversationID)
-        }
+        if let kept = await cache.keptState(for: conversationID) { return kept }
         let state = (try? Data(contentsOf: fileURL(conversationID)))
             .flatMap { try? JSONDecoder.sahISO8601.decode(ApprovalReviewerConversationState.self, from: $0) }
             ?? ApprovalReviewerConversationState()
-        loaded.insert(conversationID)
         await cache.save(state, for: conversationID)
         return state
     }
 
     public func save(_ state: ApprovalReviewerConversationState, for conversationID: UUID) async {
-        loaded.insert(conversationID)
         await cache.save(state, for: conversationID)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -132,6 +143,11 @@ public actor FileApprovalReviewerStateStore: ApprovalReviewerStateStoring {
         } catch {
             // The in-memory copy still holds the streak for this process.
         }
+    }
+
+    public func remove(conversationID: UUID) async {
+        await cache.remove(conversationID: conversationID)
+        try? FileManager.default.removeItem(at: fileURL(conversationID))
     }
 
     private func fileURL(_ conversationID: UUID) -> URL {

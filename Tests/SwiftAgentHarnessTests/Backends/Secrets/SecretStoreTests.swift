@@ -89,6 +89,30 @@ struct SecretStoreTests {
         await #expect(throws: SecretStoreError.backendFailure) { _ = try await wrongKey.list(scope: scope) }
     }
 
+    @Test("A reopened store keeps an entry's dates, so a deleted entry is purged when its retention ends")
+    func datesSurviveReopening() async throws {
+        let dir = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = SecretTestClock()
+        func open() -> EncryptedFileSecretStore {
+            EncryptedFileSecretStore(
+                url: dir.appendingPathComponent("secrets.json"),
+                keyProvider: FileSecretKeyProvider(url: dir.appendingPathComponent("secrets.key")),
+                now: { clock.now }
+            )
+        }
+        let written = try await open().write(scope: scope, entry: SecretWrite(name: "KEPT", value: SecretBytes("v")), via: human)
+        let reread = try #require(try await open().list(scope: scope).first)
+        #expect(abs(reread.updatedAt.timeIntervalSince(written.updatedAt)) < 0.001)
+
+        _ = try await open().write(scope: scope, entry: SecretWrite(name: "OLD", value: SecretBytes("v")), via: human)
+        try await open().delete(scope: scope, name: "OLD", by: SecretPrincipal(kind: .human, id: "u"))
+        clock.advance(SecretLedger.retention + 1)
+        _ = try await open().write(scope: scope, entry: SecretWrite(name: "NEW", value: SecretBytes("v")), via: human)
+        let raw = try String(contentsOf: dir.appendingPathComponent("secrets.json"), encoding: .utf8)
+        #expect(!raw.contains("OLD"))
+    }
+
     @Test("Only trusted surfaces mint a human channel")
     func humanChannel() {
         #expect(HumanChannel.operatorEntry(.maskedPrompt, operatorID: "x") == nil)

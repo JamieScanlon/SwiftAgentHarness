@@ -203,6 +203,15 @@ public actor EncryptedFileSecretStore: SecretStoreBackend {
         self.now = { Date() }
     }
 
+    /// The store kept in `directory`, with its key in the keychain or, where that isn't reachable, in a `0600` file
+    /// beside it. Neither is touched before the first entry is written.
+    public init(directory: URL) {
+        self.init(
+            url: directory.appendingPathComponent("secrets.json", isDirectory: false),
+            keyProvider: DefaultSecretKeyProvider(fallbackKeyURL: directory.appendingPathComponent("secrets.key", isDirectory: false))
+        )
+    }
+
     init(url: URL, keyProvider: any SecretStoreKeyProviding, now: @escaping @Sendable () -> Date) {
         self.url = url
         self.keyProvider = keyProvider
@@ -248,7 +257,9 @@ public actor EncryptedFileSecretStore: SecretStoreBackend {
             return ledger!
         }
         do {
-            let disk = try JSONDecoder().decode(Disk.self, from: Data(contentsOf: url))
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            let disk = try decoder.decode(Disk.self, from: Data(contentsOf: url))
             let key = try symmetricKey()
             var result = SecretLedger()
             for (scope, entries) in disk.records {
