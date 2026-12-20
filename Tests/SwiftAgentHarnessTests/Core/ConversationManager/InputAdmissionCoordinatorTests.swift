@@ -830,33 +830,31 @@ struct InputAdmissionParkSignalTests {
         let conversationID = UUID()
         let runID = UUID()
         await coordinator.replaceInFlight(conversationID: conversationID, with: Self.inFlight(runID))
-        let resume = { (requestId: String?, clearing: Bool) in
-            await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: requestId, principal: "alice", clearingRequest: clearing)
+        let resume = { (requestId: String?) in
+            await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: requestId, principal: "alice")
         }
 
-        #expect(await resume(nil, true) == .notPaused)
+        #expect(await resume(nil) == .notPaused)
         _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
-        #expect(await resume(nil, false) == .notPaused)
-        #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested != nil)
-        #expect(await resume(nil, true) == .cleared)
+        #expect(await resume(nil) == .cleared)
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested == nil)
 
         _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
         let park = Self.pausePark(runID)
         #expect(await coordinator.beginPause(conversationID: conversationID, park: park))
-        #expect(await resume("r1", true) == .woke(park))
+        #expect(await resume("r1") == .woke(park))
         #expect(await coordinator.storedSignal(conversationID: conversationID, runID: runID, key: ParkRecord.resumeSignalKey)?.requestId == "r1")
-        #expect(await resume("r2", true) == .alreadyResumed)
-        #expect(await resume("r1", true) == .replayed)
+        #expect(await resume("r2") == .alreadyResumed)
+        #expect(await resume("r1") == .replayed)
 
         // A later pause doesn't take a retry of the resume that ended the first one.
         await coordinator.removeParks(conversationID: conversationID, runID: runID, kind: .pause)
         _ = await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date()), latestUntil: .distantFuture)
         #expect(await coordinator.beginPause(conversationID: conversationID, park: Self.pausePark(runID)))
-        #expect(await resume("r1", true) == .replayed)
+        #expect(await resume("r1") == .replayed)
         #expect(await coordinator.parks(conversationID: conversationID).contains { $0.kind == .pause })
 
-        #expect(await coordinator.resumePause(conversationID: conversationID, runID: UUID(), requestId: nil, principal: nil, clearingRequest: true) == .notInFlight)
+        #expect(await coordinator.resumePause(conversationID: conversationID, runID: UUID(), requestId: nil, principal: nil) == .notInFlight)
     }
 
     @Test("a pause retried under its request id does nothing again, and an id can't be both a pause and a resume")
@@ -870,11 +868,11 @@ struct InputAdmissionParkSignalTests {
         }
 
         #expect(await pause("p1") == .accepted(until: nil))
-        #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "r1", principal: "alice", clearingRequest: true) == .cleared)
+        #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "r1", principal: "alice") == .cleared)
         #expect(await pause("p1") == .accepted(until: nil))
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested == nil)
         #expect(await pause("r1") == .requestIdReused)
-        #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "p1", principal: "alice", clearingRequest: true) == .requestIdReused)
+        #expect(await coordinator.resumePause(conversationID: conversationID, runID: runID, requestId: "p1", principal: "alice") == .requestIdReused)
         // Ids are scoped to their sender.
         #expect(await coordinator.requestPause(conversationID: conversationID, runID: runID, request: PauseRequest(at: Date(), by: "bob"), latestUntil: .distantFuture, requestId: "p1") == .accepted(until: nil))
         #expect(await coordinator.inFlightRecord(conversationID: conversationID)?.pauseRequested?.by == "bob")

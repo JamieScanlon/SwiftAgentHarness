@@ -357,6 +357,28 @@ struct PauseResumeTests {
         await gate.release()
     }
 
+    @Test("a resume signal that beats the pause's boundary clears the request, and the run never parks")
+    func resumeSignalBeforeBoundary() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let host = try await Self.boot(store, model: model, gate: gate, createConversation: true)
+        let (conversationID, runID) = try await Self.start(host, gate: gate)
+        _ = try await host.host.pauseRun(conversationID: conversationID, runID: runID, requester: Self.requester)
+        let stranger = SignalSender.submitter(InputAdmissionHost.submitter("account-mallory"))
+        func resume(_ sender: SignalSender) async -> SignalDeliveryResult {
+            await host.host.signalRun(
+                conversationID: conversationID, runID: runID, key: ParkRecord.resumeSignalKey, value: .object([:]), sender: sender
+            )
+        }
+        #expect(await resume(stranger) == .forbidden)
+        #expect(await resume(.submitter(Self.requester)) == .delivered)
+        #expect((await host.admissionRecord(conversationID))?.inFlight?.pauseRequested == nil)
+        await gate.release()
+        await host.awaitIdle(conversationID)
+        #expect(!(await host.transcriptMarkers(conversationID)).contains { $0.customType == "run_parked" })
+    }
+
     @Test("a resume committed before startup re-arms the pause wakes the run once startup is done")
     func resumeBeforeRearm() async throws {
         let store = try RestartRecoveryStore()

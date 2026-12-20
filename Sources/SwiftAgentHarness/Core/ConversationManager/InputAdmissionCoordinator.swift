@@ -918,16 +918,15 @@ actor InputAdmissionCoordinator {
         case requestIdReused
     }
 
-    /// Resumes the run in one step: commits `resume` to its pause park or, with `clearingRequest`, clears a pause it
-    /// hasn't reached. Either the boundary stores the park first and this commits to it, or this clears the request
+    /// Resumes the run in one step: commits `resume` to its pause park or clears a pause it hasn't reached.
+    /// Either the boundary stores the park first and this commits to it, or this clears the request
     /// first and the boundary finds none; a resume is never lost between the two.
     func resumePause(
         conversationID: UUID,
         runID: UUID,
         requestId: String?,
         principal: String?,
-        sentBy: ParkWaker? = nil,
-        clearingRequest: Bool
+        sentBy: ParkWaker? = nil
     ) -> ResumeOutcome {
         var record = loadRecord(conversationID)
         guard var inFlight = record.inFlight, inFlight.runId == runID else { return .notInFlight }
@@ -942,7 +941,7 @@ actor InputAdmissionCoordinator {
             }
             record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: "{}", at: now(), requestId: requestId, sentBy: sentBy))
             outcome = .woke(park)
-        } else if clearingRequest, inFlight.pauseRequested != nil {
+        } else if inFlight.pauseRequested != nil {
             inFlight.pauseRequested = nil
             outcome = .cleared
         } else {
@@ -1019,7 +1018,8 @@ actor InputAdmissionCoordinator {
         guard !removed.isEmpty else { return [] }
         record.parks.removeAll(where: matches)
         // A key whose wait is over takes no more signals: one that never got a value is closed.
-        for key in removed.flatMap(\.wake.signals) where !record.signals.contains(where: { $0.runId == runID && $0.key == key }) {
+        for key in removed.flatMap(\.wake.signals)
+            where !record.signals.contains(where: { $0.runId == runID && $0.key == key && $0.isSettled }) {
             record.signals.append(StoredSignal(runId: runID, key: key, valueJSON: nil, at: now()))
         }
         saveRecord(record)
@@ -1028,7 +1028,65 @@ actor InputAdmissionCoordinator {
 
     /// The value committed for `key`, if any.
     func storedSignal(conversationID: UUID, runID: UUID, key: String) -> StoredSignal? {
-        loadRecord(conversationID).signals.first { $0.runId == runID && $0.key == key }
+        loadRecord(conversationID).signals.first { $0.runId == runID && $0.key == key && $0.isSettled }
+    }
+
+    /// The most values one sender can have waiting for keys no call of the run has waited on yet.
+    static let maxEarlySignalsPerSender = 16
+
+    enum EarlySignalOutcome: Sendable, Equatable {
+        case answered(SignalDeliveryResult)
+        /// A call waits on the key by now, or its wait is over: deliver as usual.
+        case notEarly
+    }
+
+    /// Keeps a value that came before any call waits on its key. Durable before this returns.
+    func keepEarlySignal(
+        conversationID: UUID,
+        runID: UUID,
+        key: String,
+        valueJSON: String,
+        requestId: String?,
+        sender: SignalSender
+    ) -> EarlySignalOutcome {
+        var record = loadRecord(conversationID)
+        guard record.inFlight?.runId == runID,
+              !record.parks.contains(where: { $0.runId == runID && $0.wake.signals.contains(key) }),
+              !record.signals.contains(where: { $0.runId == runID && $0.key == key && $0.isSettled })
+        else { return .notEarly }
+        let own = record.signals.filter { $0.runId == runID && $0.earlySender?.isSame(as: sender) == true }
+        if let kept = own.first(where: { $0.key == key }) {
+            return .answered(requestId != nil && kept.requestId == requestId ? .delivered : .duplicate)
+        }
+        guard own.count < Self.maxEarlySignalsPerSender else { return .answered(.notFound) }
+        record.signals.append(StoredSignal(
+            runId: runID, key: key, valueJSON: valueJSON, at: now(), requestId: requestId, sentBy: sender.person, earlySender: sender
+        ))
+        saveRecord(record)
+        return .answered(.delivered)
+    }
+
+    /// The values that came for `key` before a call waited on it, in order of arrival.
+    func earlySignals(conversationID: UUID, runID: UUID, key: String) -> [StoredSignal] {
+        loadRecord(conversationID).signals.filter { $0.runId == runID && $0.key == key && !$0.isSettled }
+    }
+
+    /// Commits the early value `admitted` to the park that now waits on `key`, and drops the rest. Without one, the
+    /// key stays open. `false` when nothing was committed.
+    @discardableResult
+    func settleEarlySignals(conversationID: UUID, park: ParkRecord, key: String, admitted: StoredSignal?) -> Bool {
+        var record = loadRecord(conversationID)
+        record.signals.removeAll { $0.runId == park.runId && $0.key == key && !$0.isSettled }
+        defer { saveRecord(record) }
+        guard var signal = admitted,
+              !record.signals.contains(where: { $0.runId == park.runId && $0.key == key }),
+              record.parks.contains(where: { $0.runId == park.runId && $0.waitID == park.waitID && $0.wake.signals.contains(key) })
+        else { return false }
+        signal.earlySender = nil
+        // A wait takes only values committed since it began.
+        signal.at = max(now(), park.parkedAt)
+        record.signals.append(signal)
+        return true
     }
 
     /// Commits a signal value for a parked call. The value is durable before this returns. A key that already holds a
@@ -1043,7 +1101,7 @@ actor InputAdmissionCoordinator {
         sentBy: ParkWaker? = nil
     ) -> (result: SignalDeliveryResult, park: ParkRecord?) {
         var record = loadRecord(conversationID)
-        if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key }) {
+        if let stored = record.signals.first(where: { $0.runId == runID && $0.key == key && $0.isSettled }) {
             if stored.valueJSON == nil { return (.closed, nil) }
             if let requestId, stored.requestId == requestId { return (.delivered, nil) }
             return (.duplicate, nil)

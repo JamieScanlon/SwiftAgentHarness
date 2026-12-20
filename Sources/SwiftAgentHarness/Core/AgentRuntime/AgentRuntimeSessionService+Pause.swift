@@ -56,8 +56,7 @@ extension AgentRuntimeSessionService {
             runID: runID,
             requestId: requestId,
             principal: requester.principal,
-            sentBy: ParkWaker(requester),
-            clearingRequest: true
+            sentBy: ParkWaker(requester)
         )
         switch outcome {
         case .woke:
@@ -98,25 +97,24 @@ extension AgentRuntimeSessionService {
         guard Self.hasCancelAuthority(requester, over: inFlight) else { throw RunControlError.forbidden }
     }
 
-    /// The signal endpoint's `resume` for a paused run. The caller has checked who sent it.
+    /// The signal endpoint's `resume` for a paused run, or for one that hasn't reached its pause yet. The caller has checked who sent it.
     func deliverResume(conversationID: UUID, runID: UUID, requestId: String?, sender: InputSubmitter) async -> SignalDeliveryResult {
         let outcome = await deps.inputAdmission.resumePause(
             conversationID: conversationID,
             runID: runID,
             requestId: requestId,
             principal: sender.principal,
-            sentBy: ParkWaker(sender),
-            clearingRequest: false
+            sentBy: ParkWaker(sender)
         )
         switch outcome {
         case .woke:
             await wakePause(conversationID: conversationID, runID: runID)
             return .delivered
-        case .replayed:
+        case .replayed, .cleared:
             return .delivered
         case .alreadyResumed, .requestIdReused:
             return .duplicate
-        case .cleared, .notPaused, .notInFlight:
+        case .notPaused, .notInFlight:
             return .notFound
         }
     }

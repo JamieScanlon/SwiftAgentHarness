@@ -318,6 +318,9 @@ extension AgentRuntimeSessionService {
         for record in records where record.kind == .tool {
             await presentElicitation(record, conversationID: conversationID)
             armToolParkTimers(record, conversationID: conversationID)
+            if let signal = await takeEarlySignal(for: record, conversationID: conversationID), let waitID = record.waitID {
+                await parkWaiters.fire(ParkWaiters.key(runID: runID, toolCallID: waitID), ParkWakeEvent(reason: .signal, signal: signal))
+            }
             await awaitDeviceResult(record)
         }
         return true
@@ -454,6 +457,7 @@ extension AgentRuntimeSessionService {
         guard let toolCallID = park.waitID else { return }
         armToolParkTimers(await underCurrentPolicy(park, conversationID: conversationID), conversationID: conversationID)
         await presentElicitation(park, conversationID: conversationID)
+        _ = await takeEarlySignal(for: park, conversationID: conversationID)
         for key in park.wake.signals {
             if await deps.inputAdmission.storedSignal(conversationID: conversationID, runID: park.runId, key: key)?.valueJSON != nil {
                 Task.detached { [weak self] in
@@ -487,7 +491,7 @@ extension AgentRuntimeSessionService {
     // MARK: - Signals
 
     /// Delivers a signal to a parked call. The sender is checked against the key's rule as things stand now, and the
-    /// value is committed before this returns.
+    /// value is committed before this returns. A value for a key no call waits on yet is kept until one does.
     func signalRun(
         conversationID: UUID,
         runID: UUID,
@@ -497,8 +501,7 @@ extension AgentRuntimeSessionService {
         requestId: String? = nil
     ) async -> SignalDeliveryResult {
         let admission = deps.inputAdmission
-        if key == ParkRecord.resumeSignalKey,
-           await admission.parks(conversationID: conversationID).contains(where: { $0.runId == runID && $0.kind == .pause }) {
+        if key == ParkRecord.resumeSignalKey, await isPausedOrPausing(conversationID: conversationID, runID: runID) {
             // A pause's `resume` takes the same rule as pause and resume themselves: cancel authority.
             guard case .submitter(let submitter) = sender,
                   let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
@@ -520,29 +523,33 @@ extension AgentRuntimeSessionService {
             }
             // A decision carries what a signal can't (the device's grant check, a step-up proof), so it comes through
             // the approval path only.
-            return key.hasPrefix(ParkRecord.approvalSignalPrefix) ? .forbidden : .notFound
+            if key.hasPrefix(ParkRecord.approvalSignalPrefix) { return .forbidden }
+            // Kept, it would end a pause nobody has asked for yet.
+            if key == ParkRecord.resumeSignalKey { return .notFound }
+            let kept = await admission.keepEarlySignal(
+                conversationID: conversationID, runID: runID, key: key, valueJSON: Self.encodedArguments(value),
+                requestId: requestId, sender: sender
+            )
+            guard case .answered(let result) = kept else {
+                return await signalRun(
+                    conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId
+                )
+            }
+            return result
         }
         guard let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == runID,
               let conversation = await modelConversation(id: conversationID)
         else { return .notFound }
         let rule = park.signalRules?[key] ?? .cancelAuthority
         guard await isAuthorized(sender, by: rule, over: inFlight, conversation: conversation) else { return .forbidden }
-        var valueJSON = Self.encodedArguments(value)
-        if park.sealed == true {
-            guard let sealed = try? deps.restartRecovery.parkSealer.seal(valueJSON, runID: runID) else {
-                deps.logger?.warning("[Park] signal refused runID=\(runID.uuidString): no usable key to store it encrypted")
-                return .notFound
-            }
-            valueJSON = sealed
-        }
-        let sentBy: ParkWaker? = if case .submitter(let submitter) = sender { ParkWaker(submitter) } else { nil }
+        guard let valueJSON = storableText(Self.encodedArguments(value), for: park) else { return .notFound }
         let delivered = await admission.deliverSignal(
             conversationID: conversationID,
             runID: runID,
             key: key,
             valueJSON: valueJSON,
             requestId: requestId,
-            sentBy: sentBy
+            sentBy: sender.person
         )
         guard delivered.result == .delivered, delivered.park != nil, let toolCallID = park.waitID else {
             return delivered.result
@@ -553,6 +560,47 @@ extension AgentRuntimeSessionService {
             await self?.wakePark(conversationID: conversationID, runID: runID, toolCallID: toolCallID, event: event)
         }
         return .delivered
+    }
+
+    /// Commits the values that came before the call waited on its keys. Each sender is checked against the key's rule
+    /// now, and one the rule doesn't admit is dropped. Returns the value that wakes the call.
+    private func takeEarlySignal(for park: ParkRecord, conversationID: UUID) async -> ToolParkSignal? {
+        let admission = deps.inputAdmission
+        for key in park.wake.signals {
+            let early = await admission.earlySignals(conversationID: conversationID, runID: park.runId, key: key)
+            guard !early.isEmpty, let conversation = await modelConversation(id: conversationID),
+                  let inFlight = await admission.inFlightRecord(conversationID: conversationID), inFlight.runId == park.runId
+            else { continue }
+            let rule = park.signalRules?[key] ?? .cancelAuthority
+            var admitted: StoredSignal?
+            for var signal in early {
+                guard let sender = signal.earlySender, let value = signal.valueJSON,
+                      await isAuthorized(sender, by: rule, over: inFlight, conversation: conversation),
+                      let stored = storableText(value, for: park)
+                else { continue }
+                signal.valueJSON = stored
+                admitted = signal
+                break
+            }
+            await admission.settleEarlySignals(conversationID: conversationID, park: park, key: key, admitted: admitted)
+        }
+        return await committedSignal(for: park, conversationID: conversationID)
+    }
+
+    private func isPausedOrPausing(conversationID: UUID, runID: UUID) async -> Bool {
+        if let inFlight = await deps.inputAdmission.inFlightRecord(conversationID: conversationID),
+           inFlight.runId == runID, inFlight.pauseRequested != nil { return true }
+        return await deps.inputAdmission.parks(conversationID: conversationID).contains { $0.runId == runID && $0.kind == .pause }
+    }
+
+    /// `text` as `park` stores it. `nil` when the park is sealed and no key can encrypt it.
+    private func storableText(_ text: String, for park: ParkRecord) -> String? {
+        guard park.sealed == true else { return text }
+        guard let sealed = try? deps.restartRecovery.parkSealer.seal(text, runID: park.runId) else {
+            deps.logger?.warning("[Park] signal refused runID=\(park.runId.uuidString): no usable key to store it encrypted")
+            return nil
+        }
+        return sealed
     }
 
     private func isAuthorized(

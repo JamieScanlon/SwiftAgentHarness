@@ -330,11 +330,24 @@ public enum SignalAuthorizationRule: Codable, Sendable, Equatable {
 }
 
 /// Who is delivering a signal.
-public enum SignalSender: Sendable, Equatable {
+public enum SignalSender: Codable, Sendable, Equatable {
     case submitter(InputSubmitter)
     case webhook(route: String)
     /// The harness, for an enrolled device that answered a call.
     case device(String)
+}
+
+extension SignalSender {
+    /// The same sender, however its grant or verdict has changed since.
+    func isSame(as other: SignalSender) -> Bool {
+        if case .submitter(let own) = self, case .submitter(let others) = other { return own.principal == others.principal }
+        return self == other
+    }
+
+    /// The person behind it; `nil` for a webhook or a device.
+    var person: ParkWaker? {
+        if case .submitter(let submitter) = self { ParkWaker(submitter) } else { nil }
+    }
 }
 
 /// What a tool returns instead of a result to wait without holding anything. Return it with
@@ -484,6 +497,12 @@ struct StoredSignal: Codable, Sendable, Equatable {
     var requestId: String?
     /// The person who sent it; `nil` for a webhook or a device.
     var sentBy: ParkWaker?
+    /// Set while no call has waited on the key yet: who sent the value, to be checked against the key's rule once a
+    /// call declares one. Several senders can have a value waiting, since nobody knows yet whose counts.
+    var earlySender: SignalSender?
+
+    /// Whether this settles the key: a value a wait may use, or the key's closing.
+    var isSettled: Bool { earlySender == nil }
 }
 
 /// The person whose answer, signal or message ended a wait.

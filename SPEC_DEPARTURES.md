@@ -196,9 +196,10 @@ communication-layer and triggers sections it links to.
 7. **`replay: "safe"`.** Only a tool offered by a device can declare replay safety, and it is used only to send a call
    again that never reached the device. Other tools can't declare it. A call cut off by a crash before its park was stored
    always gets an `interrupted` result, never a rerun.
-8. **Early signals.** The spec keeps a value that arrives before the call parks on its key. In Swift a signal for a key
-   no stored park declares is `not_found`, and the value isn't kept. The exception is `resume`, which is kept for a
-   paused run that startup hasn't re-armed yet.
+8. **Early signals are judged late.** A value for a key no call waits on yet is kept with its sender and answered
+   `delivered`. The key's rule is known only when the call parks, so a sender it doesn't admit is dropped then, without
+   hearing of it. One sender can have 16 such values waiting per run; the next gets `not_found`, so a webhook retries.
+   Values for a sealed park are encrypted when it parks, not before.
 9. **Branching at a parked call.** A branch taken where a parked call has no result isn't closed with an
    `interrupted` result yet. Branching also cancels a run of the original conversation that still holds its runtime, a
    waiting one included, where the spec leaves the park with the original.

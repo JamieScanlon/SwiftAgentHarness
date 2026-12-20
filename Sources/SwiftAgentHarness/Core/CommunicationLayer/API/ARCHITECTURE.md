@@ -1,7 +1,7 @@
 # Client–server API wire contract
 
 **Date Created:** 2026-06-20
-**Date Updated:** 2026-12-17
+**Date Updated:** 2026-12-19
 **Classification:** Permanent
 
 This document describes the **public wire contract** between a harness client and server: REST under `/api`, WebSocket on `/ws`, plus a few non-API routes. It is the narrative reference for client authors; pair it with [OpenAPI 3.1](../../../../../../openapi/openapi.yaml) and [ROUTE_INVENTORY.md](../../../../../../openapi/ROUTE_INVENTORY.md) for the complete route matrix and request/response schemas.
@@ -209,7 +209,7 @@ Unlike preview, this endpoint **mutates server state**: a successful run writes 
 | GET | `/api/conversations/:id/runs` | query `limit?`; optional `If-None-Match` | **`ConversationRunListResponse`**. |
 | GET | `/api/conversations/:id/runs/:runId` | query `detail?` (`1`/`true`/`yes` → projection detail); optional `If-None-Match` | **`ConversationRunInfo`** or **404**. |
 | POST | `/api/conversations/:id/runs/:runId/cancel` | optional `If-Match` | Same cancel semantics as `POST .../cancel`. |
-| POST | `/api/conversations/:id/runs/:runId/signals/:key` | `SignalRunRequest` (`value`, `requestId?`) + optional `Idempotency-Key` | **200** `{result: "delivered" \| "duplicate"}`; **403** not authorized for the key; **404** no call parked on or declaring the key; **409** `signal_closed`. The `resume` key resumes a paused run. |
+| POST | `/api/conversations/:id/runs/:runId/signals/:key` | `SignalRunRequest` (`value`, `requestId?`) + optional `Idempotency-Key` | **200** `{result: "delivered" \| "duplicate"}`; **403** not authorized for the key; **404** no such run in flight; **409** `signal_closed`. A value that comes before a call waits on its key is kept, and wakes the call when it parks if the key's rule admits the sender. The `resume` key resumes a paused run, or clears a pause it has not reached. |
 | GET | `/api/conversations/:id/elicitations` | — | **200** `{elicitations: [ElicitationCard]}`: the questions MCP servers ask that wait for a person here, sub-agents' included. Answer one with `POST .../runs/:runId/signals/:key`, where the key is the card's `id` and `value` is `{action: "accept" \| "decline" \| "cancel", content?}`. The answer goes only to the server. |
 | POST | `/api/conversations/:id/pause` | `PauseRunRequest` (`runId`, `until?` in Unix ms, `requestId?`) + optional `If-Match`, `Idempotency-Key` | **202** `{runId, state: "pause-requested"}`; the run parks at its next steering boundary (`run.parked` on the data plane). **409** `run_not_in_flight` / `run_parked`, **403**, **400** past `until`, **422** `idempotency_key_reused`, **503** with `Retry-After`. |
 | POST | `/api/conversations/:id/resume` | `ResumeRunRequest` (`runId`, `requestId?`) + optional `If-Match`, `Idempotency-Key` | **200** `{runId, state: "running"}`, or clears a pause not yet reached. **409** `run_not_in_flight` / `run_not_paused`, **403**, **422** `idempotency_key_reused`, **503** with `Retry-After`. |

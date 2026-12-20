@@ -118,6 +118,10 @@ struct ToolParkTests {
         return (conversationID, runID)
     }
 
+    private static func awaitParked(_ host: RestartHost, _ conversationID: UUID) async {
+        await waitUntil(timeoutMS: 10_000) { (await host.admissionRecord(conversationID))?.parks.isEmpty == false }
+    }
+
     private static func signal(
         _ host: RestartHost,
         _ conversationID: UUID,
@@ -183,7 +187,7 @@ struct ToolParkTests {
         #expect((await log.wakes.first)?.reason == .until)
 
         #expect(await Self.signal(host, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .closed)
-        #expect(await Self.signal(host, conversationID, runID, key: "job:nobody") == .notFound)
+        #expect(await Self.signal(host, conversationID, runID, key: ParkRecord.resumeSignalKey) == .notFound)
         #expect(await Self.signal(host, conversationID, runID, key: second) == .delivered)
         #expect(await Self.signal(host, conversationID, runID, key: second, value: "again") == .duplicate)
         await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
@@ -214,6 +218,123 @@ struct ToolParkTests {
         #expect((await host.admissionRecord(conversationID))?.parks.count == 1)
         #expect(await Self.signal(host, conversationID, runID, key: key, from: .webhook(route: "ci")) == .delivered)
         await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+    }
+
+    /// Boots a host whose tool has started and is held just before it parks.
+    private static func startHeld(
+        _ store: RestartRecoveryStore, model: ApprovalScriptedLLM, tool: ParkingTool, gate: PauseGate
+    ) async throws -> (host: RestartHost, conversationID: UUID, runID: UUID) {
+        let host = try await boot(store, model: model, tool: tool, createConversation: true)
+        let conversationID = try await host.conversationID()
+        let outcome = try await host.append("run the job", conversationID: conversationID, from: requester)
+        await waitUntil(timeoutMS: 10_000) { await gate.entered == 1 }
+        return (host, conversationID, try #require(outcome.response.runId))
+    }
+
+    @Test("a webhook that beats the park is kept, and the call wakes with its value as soon as it parks")
+    func earlySignal() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let gate = PauseGate()
+        let tool = ParkingTool(log: log, rule: .webhookRoute("ci"), gate: gate)
+        let (host, conversationID, runID) = try await Self.startHeld(store, model: model, tool: tool, gate: gate)
+        let key = ParkingTool.key(model.toolCallID, 0)
+
+        #expect(await Self.signal(host, conversationID, runID, key: key, value: "green", from: .webhook(route: "ci")) == .delivered)
+        #expect(await Self.signal(host, conversationID, runID, key: key, value: "red", from: .webhook(route: "ci")) == .duplicate)
+        #expect((await host.admissionRecord(conversationID))?.signals.first?.valueJSON == #""green""#)
+        await gate.release()
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await host.awaitIdle(conversationID)
+
+        let results = await model.toolResults
+        #expect(results.count == 1 && results[0].contains("job finished: green"), "\(results)")
+        #expect((await log.wakes.map(\.reason)) == [.signal])
+        #expect((await host.admissionRecord(conversationID))?.signals.isEmpty == true)
+    }
+
+    @Test("an early value from someone the key's rule doesn't admit neither wakes the call nor takes the key")
+    func earlySignalFromOthers() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let gate = PauseGate()
+        let tool = ParkingTool(log: log, gate: gate)
+        let (host, conversationID, runID) = try await Self.startHeld(store, model: model, tool: tool, gate: gate)
+        let key = ParkingTool.key(model.toolCallID, 0)
+        let mallory = SignalSender.submitter(InputAdmissionHost.submitter("account-mallory"))
+
+        _ = await Self.signal(host, conversationID, runID, key: key, value: "forged", from: mallory)
+        _ = await Self.signal(host, conversationID, runID, key: key, value: "forged", from: .webhook(route: "ci"))
+        await gate.release()
+        await waitUntil(timeoutMS: 10_000) {
+            guard let record = await host.admissionRecord(conversationID) else { return false }
+            return record.parks.count == 1 && record.signals.isEmpty
+        }
+        #expect(await log.executions == 1)
+        #expect(await Self.signal(host, conversationID, runID, key: key, from: mallory) == .forbidden)
+        #expect(await Self.signal(host, conversationID, runID, key: key) == .delivered)
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        #expect(await model.toolResults.first?.contains("job finished: ok") == true)
+    }
+
+    @Test("a forged early value doesn't push out the one the rule admits")
+    func earlySignalsFromSeveral() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let gate = PauseGate()
+        let tool = ParkingTool(log: log, gate: gate)
+        let (host, conversationID, runID) = try await Self.startHeld(store, model: model, tool: tool, gate: gate)
+        let key = ParkingTool.key(model.toolCallID, 0)
+
+        _ = await Self.signal(host, conversationID, runID, key: key, value: "forged", from: .webhook(route: "ci"))
+        #expect(await Self.signal(host, conversationID, runID, key: key) == .delivered)
+        await gate.release()
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        #expect(await model.toolResults.first?.contains("job finished: ok") == true)
+    }
+
+    @Test("one sender can keep only so many early values, and an early decision is still refused")
+    func earlySignalLimits() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let gate = PauseGate()
+        let tool = ParkingTool(log: ParkingToolLog(), gate: gate)
+        let (host, conversationID, runID) = try await Self.startHeld(store, model: model, tool: tool, gate: gate)
+        for index in 0..<InputAdmissionCoordinator.maxEarlySignalsPerSender {
+            #expect(await Self.signal(host, conversationID, runID, key: "other:\(index)") == .delivered)
+        }
+        #expect(await Self.signal(host, conversationID, runID, key: "other:last") == .notFound)
+        #expect(await Self.signal(host, conversationID, runID, key: "other:last", from: .webhook(route: "ci")) == .delivered)
+        #expect(await Self.signal(host, conversationID, runID, key: "approval:\(model.toolCallID)") == .forbidden)
+        #expect(await Self.signal(host, conversationID, UUID(), key: "other:0") == .notFound)
+        await gate.release()
+        await Self.awaitParked(host, conversationID)
+        #expect(await Self.signal(host, conversationID, runID, key: ParkingTool.key(model.toolCallID, 0)) == .delivered)
+        await host.awaitIdle(conversationID)
+    }
+
+    @Test("an early value whose park was stored just before the process went away wakes the call after the restart")
+    func earlySignalAcrossRestart() async throws {
+        let store = try RestartRecoveryStore()
+        let model = Self.model()
+        let log = ParkingToolLog()
+        let first = try await Self.boot(store, model: model, tool: ParkingTool(log: log), createConversation: true)
+        let (conversationID, runID) = try await Self.start(first, model: model)
+        let catalog = CatalogPendingInputQueueStore(persistence: store.persistence)
+        var record = try #require(try catalog.load(conversationID: conversationID))
+        record.signals.append(StoredSignal(
+            runId: runID, key: ParkingTool.key(model.toolCallID, 0), valueJSON: #""ok""#, at: Date(timeIntervalSince1970: 0),
+            earlySender: .submitter(Self.requester)
+        ))
+        try catalog.save(record)
+
+        let second = try await Self.boot(store, model: model, tool: ParkingTool(log: log))
+        await waitUntil(timeoutMS: 10_000) { await model.toolResults.count == 1 }
+        await second.awaitIdle(conversationID)
+        #expect(await model.toolResults.first?.contains("job finished: ok") == true)
     }
 
     @Test("a park survives a restart without running tool code; a signal after it wakes the call")
