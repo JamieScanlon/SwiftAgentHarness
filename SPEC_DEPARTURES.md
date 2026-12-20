@@ -177,29 +177,34 @@ communication-layer and triggers sections it links to.
    child's stream in memory, so after a restart a continued child's completion isn't routed back to the parent. It
    appears in the child's transcript only.
 2. **Lost background work.** Background processes started by tools (`BashProcessRegistry`) live in memory only.
-   The spec asks the restart notice to mention lost background work; Swift's notice is the generic text.
+   The spec has each one that didn't survive a restart reported once, through its ordinary completion notification, with
+   outcome `lost`. Swift reports nothing, so a model holding a background task id isn't told that the task is gone.
 3. **Spawn-derived request ids.** Child runs open directly rather than through admission, so `(parentRunId,
    toolCallId)` request ids aren't derived for them.
 4. **Trigger loopback digest.** The trigger loopback fallback uses the derived request id as its body digest, so a
    re-fire with different text under the same id replays instead of conflicting.
-5. **Archive or delete while parked.** The spec cancels a parked run with reason `conversation_closed`. Swift
-   doesn't hook archive or delete yet. A wake into an archived conversation is refused (`run_errored`,
-   `wake_refused`), which ends the run but under the wrong marker.
+5. **Archive or delete while parked.** The spec cancels a parked run with reason `conversation_closed` and runs its
+   `cancel` hooks. In Swift both only withdraw the queued input with that reason.
+   - Archiving leaves the parked run as it is. Its wake is refused later (`run_errored`, `wake_refused`), which ends the
+     run but under the wrong marker.
+   - Deleting cancels a run that still holds its runtime, with reason `task_cancelled`. A park re-armed after a restart
+     has no runtime to cancel, so its `cancel` hook doesn't run.
 6. **Children wakes.** `wake.children` (a delegation tool parking on its child runs) isn't implemented; in-process
    sub-agent children are still awaited by the spawn tool.
-7. **`replay: "safe"`.** Tools can't declare replay safety yet, so a call cut off by a crash before its park was
-   stored always gets an `interrupted` result, never a rerun.
-8. **Early signals.** A signal for a key no stored park declares is `not_found`; values that arrive before the
-   call parks aren't kept. The exception is `resume`, which is kept for a paused run that startup hasn't re-armed yet.
+7. **`replay: "safe"`.** Only a tool offered by a device can declare replay safety, and it is used only to send a call
+   again that never reached the device. Other tools can't declare it. A call cut off by a crash before its park was stored
+   always gets an `interrupted` result, never a rerun.
+8. **Early signals.** The spec keeps a value that arrives before the call parks on its key. In Swift a signal for a key
+   no stored park declares is `not_found`, and the value isn't kept. The exception is `resume`, which is kept for a
+   paused run that startup hasn't re-armed yet.
 9. **Branching at a parked call.** A branch taken where a parked call has no result isn't closed with an
-    `interrupted` result yet.
-10. **Idle timeout and run deadline while parked.** Parks don't yet suspend the idle timeout, and an explicit run
-    deadline isn't checked against a parked run's wall-clock time.
-11. **Key reuse within a run.** Signal keys are scoped to the run. A tool that parks again on a key that already
-    took a value or closed waits until its deadline, and senders get `duplicate` or `closed`.
-12. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
-    sub-agent; nor do pause and resume. A paused local delegate is also still subject to the pool's idle timeout
-    (see gap 10).
+   `interrupted` result yet. Branching also cancels a run of the original conversation that still holds its runtime, a
+   waiting one included, where the spec leaves the park with the original.
+10. **Idle timeout and run deadline while parked.** An approval wait pauses a sub-agent's idle timeout. A tool park or a
+    pause doesn't, so a sub-agent waiting on one can be cancelled as idle. Top-level runs have no deadline setting at all.
+    A sub-agent's `runTimeoutSeconds` counts parked time, as the spec asks, but isn't enforced again after a restart.
+11. **A sub-agent's parent.** The default signal rule (cancel authority) doesn't yet admit the parent run of a
+    sub-agent; nor do pause and resume.
 
 ## Planning
 
@@ -209,8 +214,8 @@ Spec: `core/conversation-manager/planning.md`.
 
 - **Plan artifact recovery tiers aren't implemented** (lifecycle invariant 4). The plan's source of truth is the local
   `~/.swiftAgentHarness/conversations/<id>/plan.md`. Journal snapshots, exit-tool recovery and restoring the plan
-  from a compaction attachment wait until a remote or ephemeral execution backend exists, since only such a backend
-  can lose the local file.
+  from a compaction attachment wait until a remote or ephemeral execution backend exists, since such a backend loses
+  the local file as a matter of course. Until then, a plan file that somebody deletes isn't recovered either.
 
 ## Tool System: callers, deferred tools and result channels
 
@@ -223,11 +228,13 @@ Spec: `core/tool-system/schema-and-registration.md` § Callers, `deferred-tools.
    where one exists. SwiftAgentKit's request models have no such field, so Swift always uses the harness path: the
    tool stays out of the offered list until loaded. This needs a SwiftAgentKit change first.
 2. **No plugin source.** The default "MCP and non-core plugin tools are deferred" has nothing to apply to on the
-   plugin side: Swift has no plugin tool source. Only MCP tools default to deferred.
+   plugin side: Swift has no plugin tool source. Only MCP and device tools default to deferred.
 3. **Operator selectors and tool families aren't implemented.** Operators can pin a tool with
    `loading:eager`, but there are no include/exclude selectors and no family grouping.
-4. **Validation errors don't carry the schema.** The spec has argument-validation failures echo the expected
-   signature. Swift returns SwiftAgentKit's validation text unchanged.
+4. **Arguments aren't validated.** The spec checks a call's arguments against the tool's schema, and has the error name
+   the field and carry the expected signature. Neither the harness nor SwiftAgentKit checks them, so a malformed call
+   reaches the tool, and the model sees whatever the tool says about it. The same holds for calls from a code-mode
+   program, and for calls shaped for a pinned definition that has since changed.
 5. **No-match replies list connected sources only.** The spec also lists servers that are configured but disconnected;
    those have no registered tools to count. What a source is for is said only when the operator wrote it
    (`MCPServerOptions.summary`), because a server's own description is third-party text.
@@ -374,12 +381,10 @@ Spec: `core/context-engine/cache-aware-operations.md`, with the matching edits t
   inside the cache key). Promoting one needs measured cache reads on that model and endpoint.
 - **Reinjected skills and files break the prefix once.** After a compaction they appear only on the request that
   commits it, so the next request misses the cache from that point.
-- **Calls aren't checked against the pinned tool definition.** The harness has no argument validation at all, so a call
-  shaped for a pinned definition that has since changed reaches the tool as it is.
 - **Continuation state, the cache-sharing book and held summaries aren't persisted.** Losing them costs one full
   request or one cold summary, as the spec allows.
-- **Archive doesn't release provider session state.** Only deletion calls `releaseSession`; the harness has no
-  archive operation that reaches the runtime.
+- **Archive doesn't release provider session state.** Only deletion calls `releaseSession`. Archiving a conversation
+  (`lifecycle: archived`) leaves the state in place.
 
 ## Decision models
 
@@ -450,9 +455,10 @@ fills), `execution-environments/README.md`, `computer-use/README.md` and the pro
 
 ### Gaps
 
-- **No placeholder through the model-call chain.** Provider credentials resolved from references are handed to
-  SwiftAgentKit's adapters as values at construction. Carrying a process-local placeholder to a guarded HTTP client
-  needs a client hook in SwiftAgentKit.
+- **No placeholder through the model-call chain.** Provider credentials resolved from references are handed to the
+  provider adapters as values at construction. The adapters are the harness's own, and most send their requests
+  themselves, so a guarded HTTP client that swaps in the value can be built here. Only LM Studio's requests go through
+  SwiftAgentKit's `RestAPIManager`.
 - **Tool results are scrubbed by exact value only.** Memory, compaction, events, traces and logs also mask credentials
   by shape and by field name, for secrets the harness never resolved. Tool results don't, because a model that reads a
   file with a masked key in it can no longer edit that file by exact match, or would write the mask back.
@@ -468,8 +474,6 @@ fills), `execution-environments/README.md`, `computer-use/README.md` and the pro
   conversation it's masked by shape, not by value.
 - **Logs are scrubbed where the harness is handed a logger.** A component that makes its own logger is covered only if
   the host installs `SecretRedactingLogHandler` in `LoggingSystem.bootstrap`, as `docs/QUICKSTART.md` shows.
-- **Code-mode interpreters get no placeholders.** Ambient interpreters run without secrets rather than with
-  placeholders.
 - **No job-scoped grants.** Grants are per process. A background process keeps its grant until it exits or is
   killed. Ending the run doesn't revoke it.
 - **Nothing outlives the harness.** The proxy and its CA stop with the harness, and processes that should outlive
@@ -555,13 +559,13 @@ Spec: `surfaces/triggers/`.
   `TriggerRegistrationService`, so those rows get creator stamping and an audit trail and are visible to
   `schedule_list` — previously they were written straight to the store with no creator and were both invisible and
   undeletable from the tools.
+- **Some prompt changes are refused, not asked about.** The spec has an update pass the same checks as a create. Creating
+  a task that fires into another conversation asks for approval, but `schedule_update` refuses to change the prompt of
+  one, because the approval was given for the earlier prompt. The way around it is to delete the task and create it again.
 
 ### Gaps
 
-- `timezone` is decoded on file-event payloads but neither stored on `ScheduledTask` nor honored by `CronSchedule`.
 - Session-scoped rows die with the process but are not dropped on conversation reset (no lifecycle hook is wired).
-- `schedule_update`'s approval gate is a hard refusal rather than an approval prompt, pending the phase-3 tool
-  consolidation.
 
 ## Placement and devices
 
@@ -643,7 +647,8 @@ Spec: `core/placement-and-devices.md`, `core/communication-layer/README.md`.
 
 1. **No compaction hooks.** The spec adds the workspace to `before_compaction` and `after_compaction`. Swift has no plugin
    hook system for them to run in.
-2. **No `sessionPatch`.** The spec renames its `permissionMode` to `mode`. Swift's slash commands have no such field.
+2. **No `sessionPatch`.** The spec lets a slash command's result change the conversation's model or mode through this
+   field. Swift's slash commands have no such field.
 3. **Agents' tasks don't report late after a Gateway crash.** A tool call that was with a device when the Gateway stopped
    gets its late report when the device is back. A task handed to an agent on a device ends as `interrupted`, and what
    the agent did isn't reported.
