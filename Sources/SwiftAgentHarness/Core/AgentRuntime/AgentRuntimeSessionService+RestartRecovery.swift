@@ -70,6 +70,7 @@ extension AgentRuntimeSessionService {
         for info in ordered {
             await recoverConversation(conversationID: info.id)
         }
+        await reportLostBackgroundTasks()
     }
 
     private static func lineageDepth(_ conversation: ModelConversation, in all: [ModelConversation]) -> Int {

@@ -70,6 +70,8 @@ public struct ExecRuntimeService: Sendable {
     public let globalSettings: SandboxGlobalSettings
     public let approvalDelivery: any ExecApprovalDelivering
     public let egressProvisioner: (any ExecEgressProvisioning)?
+    /// Follows commands handed to the background, for a conversation that has to hear how they ended.
+    var backgroundTasks: BackgroundTaskLedger?
     private let logger: Logger?
 
     public init(
@@ -159,6 +161,28 @@ public struct ExecRuntimeService: Sendable {
         requiresApproval: Bool = false,
         usePty: Bool = false,
         approvalContextLines: [String] = []
+    ) async throws -> ExecSupervisorResult {
+        let result = try await launchShell(
+            command: command,
+            context: context,
+            runInBackground: runInBackground,
+            requiresApproval: requiresApproval,
+            usePty: usePty,
+            approvalContextLines: approvalContextLines
+        )
+        if let taskID = result.backgroundTaskID {
+            await backgroundTasks?.started(taskID: taskID, sessionKey: context.sessionKey, command: command)
+        }
+        return result
+    }
+
+    private func launchShell(
+        command: String,
+        context: ExecRuntimeContext,
+        runInBackground: Bool,
+        requiresApproval: Bool,
+        usePty: Bool,
+        approvalContextLines: [String]
     ) async throws -> ExecSupervisorResult {
         if context.elevated.isActive {
             if ElevatedExecHost.requiresExecApproval(mode: context.elevated.mode) {

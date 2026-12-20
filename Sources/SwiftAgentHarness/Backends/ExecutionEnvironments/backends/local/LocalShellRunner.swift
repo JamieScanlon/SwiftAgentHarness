@@ -259,7 +259,7 @@ public enum ShellProcessRunner {
 /// `liveOut`/`liveErr` are `@unchecked Sendable` DataBuffers with their own locks.
 final class SupervisedHandle: @unchecked Sendable {
     let group: ProcessGroupHandle
-    private let pid: pid_t
+    let pid: pid_t
     private let liveOut: DataBuffer
     private let liveErr: DataBuffer
     private let outDoneTask: Task<Void, Never>

@@ -32,6 +32,9 @@ struct LocalSandboxBashExecutor: BashShellRunning, Sendable {
         guard let session = await BashProcessRegistry.shared.poll(id: taskID, sessionSlug: runtimeContext.sessionKey) else {
             return nil
         }
+        if session.exitCode != nil {
+            await execRuntime.backgroundTasks?.settled(taskID: taskID, sessionKey: runtimeContext.sessionKey)
+        }
         var stdout = String(decoding: session.pendingStdout, as: UTF8.self)
         var status = session.exitCode.map { "exit \($0)" } ?? "running"
         if session.stdoutTruncated {
@@ -54,7 +57,8 @@ struct LocalSandboxBashExecutor: BashShellRunning, Sendable {
 
     @discardableResult
     func killProcess(taskID: String) async -> Bool {
-        await BashProcessRegistry.shared.kill(id: taskID, sessionSlug: runtimeContext.sessionKey)
+        await execRuntime.backgroundTasks?.settled(taskID: taskID, sessionKey: runtimeContext.sessionKey)
+        return await BashProcessRegistry.shared.kill(id: taskID, sessionSlug: runtimeContext.sessionKey)
     }
 
     func sendKeys(taskID: String, keys: String) async throws {

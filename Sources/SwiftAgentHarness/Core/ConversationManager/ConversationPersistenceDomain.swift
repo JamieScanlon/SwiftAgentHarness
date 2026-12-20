@@ -386,6 +386,10 @@ public actor ConversationPersistenceDomain {
         CatalogProcessLifetimeStore(persistence: stack.conversationManager.harnessSessionPersistence)
     }
 
+    func backgroundTaskStore() -> CatalogBackgroundTaskStore {
+        CatalogBackgroundTaskStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
     /// What restart recovery needs from a conversation's transcript.
     func transcriptRecoveryScan(conversationID: UUID) -> TranscriptRecoveryScan {
         let entries = (try? readTranscriptEntries(conversationID: conversationID, request: .full)) ?? []

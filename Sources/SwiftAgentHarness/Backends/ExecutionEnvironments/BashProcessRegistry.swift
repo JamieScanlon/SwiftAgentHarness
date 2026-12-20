@@ -359,6 +359,9 @@ public actor BashProcessRegistry {
         if let revoke = grantRevokers.removeValue(forKey: id) { await revoke() }
     }
 
+    /// The process id, which is also its group's, while the process runs.
+    func processID(id: String) -> Int32? { handles[id]?.pid }
+
     func hasLiveGrant(id: String) -> Bool { grantRevokers[id] != nil }
 
     private func reapExpired() async {

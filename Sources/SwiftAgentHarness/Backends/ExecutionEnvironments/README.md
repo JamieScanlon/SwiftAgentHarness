@@ -89,6 +89,13 @@ Classification lives in `SandboxBackendError.isSandboxExecDenial`; orchestration
 
 Background exec does not call `finalizeExec` today; mirror sync-after applies to foreground supervised exec only.
 
+## Background commands and their exits
+
+`BashProcessRegistry` holds running background commands in memory. `BackgroundTaskLedger` keeps a row in the catalog for each one that belongs to a conversation, until the conversation knows how it ended:
+
+- **Exit or stop.** One `[Harness Notice]` message goes into the transcript: at once when the conversation is idle, otherwise between two model calls. It starts no run. If the model read the exit with the `process` tool, or stopped the command itself, there is no notice.
+- **Restart.** At startup every row an earlier process left is reported once as `lost`, whatever became of its run. `LeftoverProcessGroup` first kills what still runs, but only when process start times prove the group is still the same one.
+
 ## OpenShell gateway setup
 
 OpenShell sandboxes are auto-created per scope with the harness mirror directory bind-mounted at the configured `workdir` (default `/workspace`). Prerequisites:

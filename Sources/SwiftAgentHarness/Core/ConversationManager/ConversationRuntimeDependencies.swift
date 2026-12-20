@@ -37,6 +37,7 @@ struct ConversationRuntimeDependencies {
     let deviceApprovals: DeviceApprovals
     /// Tool calls that run on a device, and their answers.
     let deviceCalls: DeviceCalls
+    let backgroundTasks: BackgroundTaskLedger
     /// Workspaces whose files are on a device.
     let deviceWorkspaces: DeviceWorkspaces
     /// Computes compaction summaries while idle caches are still warm.
@@ -126,6 +127,12 @@ struct ConversationRuntimeDependencies {
         self.devices = devices
         let deviceCalls = DeviceCalls(store: persistenceDomain, logger: logger, awaitStartup: { await restartRecovery.startupFinished.wait() })
         self.deviceCalls = deviceCalls
+        self.backgroundTasks = BackgroundTaskLedger(
+            epoch: restartRecovery.epoch,
+            logger: logger,
+            currentRunID: { await persistenceDomain.modelConversation(id: $0)?.currentRunID },
+            store: { await persistenceDomain.backgroundTaskStore() }
+        )
         (self.llmFactory as? StandardModelLLMFactory)?.deviceModels.install(DeviceModels(devices: devices, calls: deviceCalls))
         let deviceWorkspaces = DeviceWorkspaces(devices: devices, calls: deviceCalls, store: persistenceDomain, logger: logger)
         self.deviceWorkspaces = deviceWorkspaces

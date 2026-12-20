@@ -1022,12 +1022,13 @@ public actor OrchestratorRuntimeService {
             let approvalDelivery = await execApprovalDelivery(for: activeConversation, sessionKey: sessionKey)
             // With the workspace on another device, the only files here are the conversation's own.
             let filesRoot = workspaceRoot ?? memoryDirectory?.path ?? "/var/empty"
-            let execRuntime = ExecRuntimeService(
+            var execRuntime = ExecRuntimeService(
                 workspaceRoot: filesRoot,
                 approvalDelivery: approvalDelivery,
                 egressProvisioner: SecretsExecEgressProvisioner(service: deps.secrets, runContext: secretRunContextProvider()),
                 logger: logger
             )
+            execRuntime.backgroundTasks = deps.backgroundTasks
             let skillsDirectory = workspaceRoot == nil ? nil : (deps.configurationSet.promptAssembly.skillsFolderPath)
                 .flatMap { SkillsDirectoryResolver.resolve(workspaceRoot: filesRoot, configuredPath: $0) }
             let runtimeContext = ExecRuntimeContext(

@@ -176,9 +176,11 @@ communication-layer and triggers sections it links to.
    is delivered to the parent exactly once through the async completion path. Swift's blocking delegation awaits the
    child's stream in memory, so after a restart a continued child's completion isn't routed back to the parent. It
    appears in the child's transcript only.
-2. **Lost background work.** Background processes started by tools (`BashProcessRegistry`) live in memory only.
-   The spec has each one that didn't survive a restart reported once, through its ordinary completion notification, with
-   outcome `lost`. Swift reports nothing, so a model holding a background task id isn't told that the task is gone.
+2. **What a lost background command leaves running.** A command the last process ran in the background is reported once as
+   `lost`, and what is left of its process group is killed. Two things can survive that:
+   - work inside a container or on an SSH host, because only the local client is in the group;
+   - the group itself on Linux, where Swift can't yet prove that a group id still belongs to the same command, so it
+     leaves the group alone.
 3. **Spawn-derived request ids.** Child runs open directly rather than through admission, so `(parentRunId,
    toolCallId)` request ids aren't derived for them.
 4. **Trigger loopback digest.** The trigger loopback fallback uses the derived request id as its body digest, so a

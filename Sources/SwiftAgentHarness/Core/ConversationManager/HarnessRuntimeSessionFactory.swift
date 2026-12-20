@@ -309,6 +309,9 @@ public enum HarnessRuntimeSessionFactory {
         deps.deviceCalls.onLateOutcome.install { [weak agentRuntimeSessionService] record, outcome, runID in
             await agentRuntimeSessionService?.recordLateDeviceOutcome(outcome, of: record, betweenCallsOf: runID) ?? false
         }
+        deps.backgroundTasks.announcer.install { [weak agentRuntimeSessionService] record, outcome, moment in
+            await agentRuntimeSessionService?.announceBackgroundTask(record, outcome: outcome, at: moment) ?? false
+        }
         conversationStartupService.installRestartRecovery(
             recover: { [weak agentRuntimeSessionService] in
                 await agentRuntimeSessionService?.recoverAfterRestart()
