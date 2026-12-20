@@ -47,7 +47,10 @@ type DeviceRecord = {
   deviceId: string
   name: string                        // "Studio Mac", "Phone"
   class: "desktop" | "laptop" | "phone" | "tablet" | "watch" | "server"
-  publicKey: string                   // device-held private key; nothing else is a device credential
+  principal: string                   // whose device this is: the principal it signs in as, known before its first sign-in
+  publicKey: string                   // "ed25519:<key>" or "p256:<key>"; the private key stays on the device, and
+                                      // nothing else is a device credential. P-256 is allowed because hardware key
+                                      // stores (secure enclaves) often hold only P-256 keys
   enrolledAt: number
   lastSeenAt?: number
   revokedAt?: number
@@ -90,7 +93,7 @@ Two new resources, each served with reconcile-and-watch like any other:
 Attention is a **routing hint**:
 
 - **Approvals** go to the attended device first. After **15 seconds** (default) with no answer, they fan out to every device whose grant can decide them. The exclusive window is skipped when the attended device's grant can't decide this approval, or when nothing is attended. All of them carry the same durable approval id, so the first valid answer wins and the others go stale cleanly ([approval UX](../surfaces/interface/approval-ux.md)).
-- **Notifications** for completed background work, parked-run wakes and trigger results follow attention instead of buzzing every device.
+- **Notifications** for completed background work, parked-run wakes and trigger results follow attention instead of buzzing every device. News is what the owner didn't just watch happen: the end of a run that a trigger or a background task started, and a run carrying on after a long wait (a minute or more) on something other than the person being notified. The end of a run the owner started by hand on the attended device isn't news. With no device connected, a notification goes to the host's push channel if one is configured.
 - **Output shape.** The attended device's class reaches the model as a per-turn context resource ([§ Stable declarations](#stable-declarations-typed-unavailability)), so a reply read on a watch can be short.
 
 Attention never grants anything. Which device is attended doesn't change who may approve, see or do anything. A spoofed attention signal should, at worst, send a notification to the wrong screen.
@@ -105,7 +108,7 @@ At connect (and on change), a capability-hosting device publishes a **capability
 
 Anything a device hosts is addressed *with* its device:
 
-- **Workspaces are `(deviceId, root)`.** A path without a device is ambiguous the moment two machines exist. The reference is `WorkspaceRef` ([conversation-manager § Workspace](./conversation-manager/README.md#workspace)), and a workspace on a user device is *device-canonical* in the execution-environment sense. Recording the device turns the ambient-`cwd` problem ([library-vs-server-boundary § inventory](./library-vs-server-boundary.md#the-inventory-implicit-library-state)) into an explicit, checkable property of the conversation ([execution environments](../backends/execution-environments/README.md)).
+- **Workspaces are `(deviceId, root)`.** A path without a device is ambiguous the moment two machines exist. The Gateway's own disk is the reserved device id `gateway`, the same name tool placement uses (`host: "gateway"`). It is never enrolled and has no key. The reference is `WorkspaceRef` ([conversation-manager § Workspace](./conversation-manager/README.md#workspace)), and a workspace on a user device is *device-canonical* in the execution-environment sense. Recording the device turns the ambient-`cwd` problem ([library-vs-server-boundary § inventory](./library-vs-server-boundary.md#the-inventory-implicit-library-state)) into an explicit, checkable property of the conversation ([execution environments](../backends/execution-environments/README.md)).
 - **Tool registry entries carry placement**: `host: "gateway"`, `host: { device: id }`, or `host: { selector }` (e.g. "the device that holds workspace W"). The dispatcher resolves the host *before* the gate runs, so the approval card can say where the command will run.
 - **Model offerings carry location.** A device's on-device models join the [Model Pool](./model-pool/README.md) as ordinary offerings whose availability follows presence. Where a role is `locality: "local-only"` ([model classes](./model-pool/model-classes.md)), configuration must say which hosts count as local: the user's own hardware (enrolled devices, and the Gateway host when the user runs it) versus anything a vendor runs. The Pool still fails closed when no local candidate is online.
 
@@ -136,7 +139,7 @@ This is the one genuinely new correctness problem. The Gateway sends `run_shell`
 
 The protocol has three parts.
 
-**1. The device journals before it acts.** On receiving `invoke {callId, tool, args, deadline}`, the device durably records `received(callId)`, then sends `ack(callId)`, then executes. It records `completed(callId, result)` *before* replying. Because receipt is journaled before anything else, an empty journal entry after reconnect proves the call never arrived. The `callId` is the conversation's `tool_use` id, so it is stable across retries and restarts. Journal entries are kept until the Gateway acknowledges that the result is committed to the log, and no longer.
+**1. The device journals before it acts.** On receiving `invoke {callId, tool, args, deadline}`, the device durably records `received(callId)`, then sends `ack(callId)`, then executes. It records `completed(callId, result)` *before* replying. Because receipt is journaled before anything else, an empty journal entry after reconnect proves the call never arrived. The `callId` is minted by the Gateway when the call is first dispatched, unique within the conversation (for example `<conversation>/<run>/<tool_use id>/<random>`), and stored with the call, so it is stable across reconnects and restarts. Don't use the bare `tool_use` id: some models reuse those within a conversation, and a reused id would match an old journal entry. Journal entries are kept until the Gateway acknowledges that the result is committed to the log, and no longer.
 
 **2. The Gateway parks the call across the gap.** If the connection drops while a device call is in flight, the call [parks](./conversation-manager/runs.md#parked-runs-durable-waits). It waits on signal key `device-result:{callId}`, with a deadline from the tool's `hostGrace` (seconds for interactive tools, longer for long jobs). The run holds nothing while parked, survives a Gateway restart like any park, and honors `onInput` so a new user message can supersede a wait that isn't worth keeping.
 
@@ -166,7 +169,7 @@ The rules for tool authors are the ones [parked runs](./conversation-manager/run
 
 Short network outages are a surface concern. The loop isn't involved:
 
-- **Outbox.** Messages sent while disconnected are queued on the device and shown as *queued*, each with a client-generated request id. On reconnect they are submitted in order, and [request-id deduplication](./conversation-manager/runs.md#request-ids-deduplicate-submissions-across-restarts) guarantees a retry never posts twice.
+- **Outbox.** Messages sent while disconnected are queued on the device and shown as *queued*, each with a client-generated request id. On reconnect they are submitted in order, and [request-id deduplication](./conversation-manager/runs.md#request-ids-deduplicate-submissions-across-restarts) guarantees a retry never posts twice. Order is kept per conversation: a busy conversation doesn't hold up another's messages. Queued approval answers go first, because a queued message may itself wait for the run an answer unblocks. Messages go out with `If-Match: *` ([runs § appendInput](./conversation-manager/runs.md#post-conversationsidmessages--appendinput)), since they were composed without a live view, so each is appended after whatever was said meanwhile.
 - **Snapshot plus cursor.** The device keeps its last reconciled state for each conversation it shows, so the transcript stays readable offline. On reconnect it resumes from its per-topic seq within the replay window, and re-snapshots beyond it ([communication-layer § Sequence numbers and replay window](./communication-layer/README.md#sequence-numbers-and-replay-window)).
 - **No offline approvals.** An approval tapped while disconnected is queued like any other request. It may arrive after the ask expired, or after another device already answered. The signal then returns `closed` or `duplicate`, and the surface must say so. A surface never shows an approval as granted until the Gateway confirms it.
 
