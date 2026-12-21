@@ -46,7 +46,7 @@ All thirteen recognized top-level keys, each optional:
 | Key | Configures |
 |---|---|
 | [`options`](#options) | System-prompt assembly toggles |
-| [`settings`](#settings) | Skills folder, thinking defaults, Model Pool preference/budget/failover |
+| [`settings`](#settings) | Skills folder, thinking defaults, model prices, Model Pool preference/budget/failover |
 | [`agentHarness`](#agentharness) | Agent-build loop behavior |
 | [`toolPolicy`](#toolpolicy) | Tool approval / escalation / elevation / dispatch / execution-environment policy |
 | [`subAgentHostingPolicy`](#subagenthostingpolicy) | Delegate-tool hosting and routing |
@@ -75,13 +75,49 @@ System-prompt assembly toggles (`PromptAssemblyConfiguration`).
 
 ## `settings`
 
-Mixed bag: skills path, thinking defaults, and the three Model Pool sub-objects.
+Mixed bag: skills path, thinking defaults, model prices, and the three Model Pool sub-objects.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `skillsFolderPath` | String | `nil` | Root folder for agent skills. Empty/whitespace → treated as unset. |
 | `defaultThinkingConfig` | String or object | `"disabled"` | Session-default thinking. `"disabled"`, `"adaptive"`, or `{ "level": "off\|minimal\|low\|medium\|high\|xhigh", "budgetTokens": Int? }`. |
 | `thinkingBudgets` | object | `{}` | Map of thinking level → token budget, e.g. `{ "high": 16000 }`. Negative values clamp to 0. Unknown level keys are ignored. Claude 4.6 and later take the level as an effort and ignore the budget. |
+
+### `settings.modelPrices`
+
+What models cost, in US dollars per million tokens. The library ships prices for the models in its catalogs; use this to correct one that has changed, or to price a model the catalog doesn't know, without waiting for a library update.
+
+Prices are listed by provider id, then by the model id that provider uses:
+
+```json
+"settings": {
+  "modelPrices": {
+    "anthropic": {
+      "claude-opus-4-6": { "inputPer1MUSD": 5, "outputPer1MUSD": 25, "cachedInputPer1MUSD": 0.5, "cacheWritePer1MUSD": 6.25 }
+    },
+    "openrouter": {
+      "anthropic/claude-sonnet-4-6": { "inputPer1MUSD": 3, "outputPer1MUSD": 15 }
+    }
+  }
+}
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `inputPer1MUSD` | Double | catalog | Input tokens. |
+| `outputPer1MUSD` | Double | catalog | Output tokens, thinking included. |
+| `cachedInputPer1MUSD` | Double | catalog | Input read from the provider's prompt cache. |
+| `cacheWritePer1MUSD` | Double | catalog | Input written to the provider's prompt cache. |
+
+A price left out keeps its catalog value, so set the cache prices too when a model's price changes. A price that isn't a number of zero or more, or has an unknown name, is skipped with a warning.
+
+Your app creates the `ModelManager`, so pass the prices to it. Without this they have no effect:
+
+```swift
+let modelManager = ModelManager(modelPrices: configuration.modelPrices, ...)
+```
+
+Prices are read when the app starts. Existing conversations use the new prices from their next turn; costs already recorded don't change.
 
 ### `settings.modelPoolProviderPreference`
 

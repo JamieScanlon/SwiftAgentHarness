@@ -1274,6 +1274,7 @@ public actor OrchestratorRuntimeService {
         primaryEntry: ModelRegistryEntry?,
         activeConversation: ModelConversation?
     ) async -> DispatchPrimaryModelResolution? {
+        let selectedModel = primaryEntry.map { selectedModel.refreshingCostAndOutputLimit(from: $0) } ?? selectedModel
         guard let activeConversation else {
             return DispatchPrimaryModelResolution(
                 model: selectedModel,

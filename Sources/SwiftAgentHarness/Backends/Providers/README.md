@@ -74,6 +74,7 @@ API-server providers are not auto-registered. Pass `DefaultProviderOptions.infer
 ## Integration points
 
 - **`StandardModelLLMFactory.makeBindingAdapter`** delegates adapter construction to `ProviderRegistry`.
+- **`ModelPriceConfiguration`** (`settings.modelPrices` in `PromptConfig.json`) replaces catalog and discovered prices. `ModelManager` applies it to every entry it takes in, before merging.
 - **`ModelManager.syncRegistryFromDiscovery`** merges entries from registered (opt-in) text-inference plugins only.
 - **`BindingFailoverClassifier`** consults provider `failoverError` before generic classification.
 - **`TurnLoop`** normalizes tools via `ProviderRuntimeHooks.normalizeToolSchemaBatch` (canonical schema from `ToolRegistryEntry.canonicalParametersSchema` + provider compat profile) and passes `toolParameterSchemasByName` / `toolSchemaStrictByName` through `LLMRequestConfig`.

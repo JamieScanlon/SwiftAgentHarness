@@ -50,6 +50,17 @@ public struct Model: Identifiable, Sendable {
     }
 }
 
+extension Model {
+    /// This model with the registry's current price and output limit. A conversation keeps the model as it was when
+    /// it was picked, and both can change after that.
+    func refreshingCostAndOutputLimit(from entry: ModelRegistryEntry) -> Model {
+        var refreshed = self
+        refreshed.cost = entry.cost ?? cost
+        refreshed.maxOutputTokens = entry.maxOutputTokens ?? maxOutputTokens
+        return refreshed
+    }
+}
+
 extension Model: Codable {
     private enum CodingKeys: String, CodingKey {
         case id, modelName, serverURL, capabilities, modelProtocol, maxContextLength, maxOutputTokens, requestFeatures, cost, performance, routing

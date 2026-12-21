@@ -227,6 +227,7 @@ extension HarnessRuntimeSession {
 
     internal struct TestingDispatchPrimaryModelResolution: Sendable, Equatable {
         let modelID: UUID
+        let cost: ModelCostBudget?
         let usedModeFallback: Bool
     }
 
@@ -243,6 +244,7 @@ extension HarnessRuntimeSession {
         }
         return TestingDispatchPrimaryModelResolution(
             modelID: resolved.model.id,
+            cost: resolved.model.cost,
             usedModeFallback: resolved.usedModeFallback
         )
     }
