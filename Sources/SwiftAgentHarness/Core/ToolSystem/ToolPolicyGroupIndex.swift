@@ -21,6 +21,7 @@ struct ToolPolicyGroupIndex: Sendable, Equatable {
 
         var mcpTools: Set<String> = []
         var a2aTools: Set<String> = []
+        var deviceTools: Set<String> = []
         var pluginTools: Set<String> = []
         var customGroups: [String: Set<String>] = [:]
 
@@ -31,6 +32,8 @@ struct ToolPolicyGroupIndex: Sendable, Equatable {
                 mcpTools.insert(registryName)
             case .a2a:
                 a2aTools.insert(registryName)
+            case .device:
+                deviceTools.insert(registryName)
             default:
                 break
             }
@@ -46,6 +49,7 @@ struct ToolPolicyGroupIndex: Sendable, Equatable {
 
         membership["mcp"] = mcpTools
         membership["a2a"] = a2aTools
+        membership["devices"] = deviceTools
         membership["plugins"] = pluginTools
         for (groupID, tools) in customGroups {
             membership[groupID, default: []].formUnion(tools)

@@ -57,9 +57,9 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         try await mapConversationNotFound { try await backend.apiGenerateFullSystemPrompt(conversationID: conversationID, withUserSystemPrompt: userSystemPrompt) }
     }
 
-    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, cwd: String?) async throws -> UUID {
+    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, workspace: WorkspaceRef?) async throws -> UUID {
         try await mapConversationNotFound {
-            try await backend.apiCreateConversation(with: selectedModel, userSystemPrompt: userSystemPrompt, topic: topic, description: description, metadata: metadata, interactionMode: interactionMode, modeProfileID: modeProfileID, cwd: cwd)
+            try await backend.apiCreateConversation(with: selectedModel, userSystemPrompt: userSystemPrompt, topic: topic, description: description, metadata: metadata, interactionMode: interactionMode, modeProfileID: modeProfileID, workspace: workspace)
         }
     }
 
@@ -124,6 +124,22 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
 
     func apiComputerUseControl() async -> ComputerUseControlService? {
         await backend.apiComputerUseControl()
+    }
+
+    func apiSecrets() async -> SecretsService? {
+        await backend.apiSecrets()
+    }
+
+    func apiDevices() async -> DevicesAPIService? {
+        await backend.apiDevices()
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        await backend.apiProjects()
+    }
+
+    func apiApprovalApprovers() async -> [ApprovalApprover] {
+        await backend.apiApprovalApprovers()
     }
 
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
@@ -223,7 +239,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await mapConversationNotFound {
             try await backend.apiResolveToolApproval(
@@ -235,7 +254,47 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
                 source: source,
                 reason: reason,
                 durable: durable,
-                arguments: arguments
+                arguments: arguments,
+                decidedBy: decidedBy,
+                expiresAt: expiresAt,
+                approvalID: approvalID
+            )
+        }
+    }
+
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await backend.apiListStandingGrants(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        try await backend.apiListDeniedAutomationOperations(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await backend.apiAllowDeniedAutomationOperation(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await backend.apiRevokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool {
+        try await mapConversationNotFound {
+            try await backend.apiOverruleReviewerDenial(
+                conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
             )
         }
     }
@@ -295,6 +354,10 @@ final class ConversationSessionService: APILayerConversationManaging, Sendable {
 
     func apiRegistryOwnerAccountID() async -> UUID? {
         await backend.apiRegistryOwnerAccountID()
+    }
+
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber {
+        await backend.apiSecretScrubber(ownerAccountID: ownerAccountID)
     }
 
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
@@ -402,6 +465,51 @@ final class ChatRuntimeService: APILayerChatRuntimeManaging, Sendable {
 
     func apiCancelMessageStream() async {
         await backend.apiCancelMessageStream()
+    }
+
+    func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        try await backend.apiAppendInput(command)
+    }
+
+    func apiListPendingInputs(conversationID: UUID) async -> [PendingInput] {
+        await backend.apiListPendingInputs(conversationID: conversationID)
+    }
+
+    func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        try await backend.apiWithdrawPendingInput(conversationID: conversationID, inputID: inputID, requester: requester)
+    }
+
+    func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        try await backend.apiCancelRun(conversationID: conversationID, runID: runID, canceller: canceller, pending: pending)
+    }
+
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
+        await backend.apiSignalRun(conversationID: conversationID, runID: runID, key: key, value: value, sender: sender, requestId: requestId)
+    }
+
+    func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        await backend.apiPendingElicitations(conversationID: conversationID)
+    }
+
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
+        try await backend.apiPauseRun(conversationID: conversationID, runID: runID, until: until, requester: requester, requestId: requestId)
+    }
+
+    func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        await backend.apiRunRecordsRetryAfterSeconds(conversationID: conversationID)
+    }
+
+    func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        try await backend.apiResumeRun(conversationID: conversationID, runID: runID, requester: requester, requestId: requestId)
+    }
+
+    func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        await backend.apiRunControlSnapshot(conversationID: conversationID)
     }
 
     func apiSetOrchestrationStateTopicRefreshHandler(

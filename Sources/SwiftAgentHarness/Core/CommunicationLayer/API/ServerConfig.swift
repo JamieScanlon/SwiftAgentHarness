@@ -95,6 +95,11 @@ public struct ServerConfig {
 
     /// When true, mutating `/api` routes require a validated Bearer JWT owner and conversation rows must match that UUID.
     public var requireAuthenticatedTenantOnAPI: Bool = false
+    /// The address the server listens on. Every caller from outside this process needs a device session or an account
+    /// token, whatever the address; ``localCallerAccess`` can make an exception on a loopback one.
+    public var bindHost: String = "0.0.0.0"
+    public var localCallerAccess: LocalCallerAccess = .signInRequired
+    public var firstDeviceEnrollment: FirstDeviceEnrollment = .console
     /// Owner account UUIDs permitted to subscribe to `trace/server` when operator enforcement is active.
     public var serverTraceOperatorOwnerIDs: Set<UUID> = []
     /// When true, `trace/server` and `pool/health` subscribe require an allowlisted operator owner.
@@ -104,7 +109,7 @@ public struct ServerConfig {
     public var engineArtifactMaxUploadBytes: Int = 16_777_216
     /// Optional override for Application Support directory naming and related on-disk layout.
     public var hostLayout: HarnessHostLayout? = nil
-    /// When true, CLI/embedded hosts may resolve sanctioned ambient workspace and backfill ``ModelConversation/harnessPersistenceCwd`` once.
+    /// When true, CLI/embedded hosts may resolve sanctioned ambient workspace and record it as ``ModelConversation/workspace`` once.
     public var allowAmbientWorkspaceFallback: Bool = false
 
     public init(
@@ -157,6 +162,9 @@ public struct ServerConfig {
         apiAccessTokenIssuer: String? = nil,
         apiAccessTokenAudience: String? = nil,
         requireAuthenticatedTenantOnAPI: Bool = false,
+        bindHost: String = "0.0.0.0",
+        localCallerAccess: LocalCallerAccess = .signInRequired,
+        firstDeviceEnrollment: FirstDeviceEnrollment = .console,
         serverTraceOperatorOwnerIDs: Set<UUID> = [],
         enforceOperatorForServerTraceSubscribe: Bool = true,
         engineArtifactMaxUploadBytes: Int = 16_777_216,
@@ -212,6 +220,9 @@ public struct ServerConfig {
         self.apiAccessTokenIssuer = apiAccessTokenIssuer
         self.apiAccessTokenAudience = apiAccessTokenAudience
         self.requireAuthenticatedTenantOnAPI = requireAuthenticatedTenantOnAPI
+        self.bindHost = bindHost
+        self.localCallerAccess = localCallerAccess
+        self.firstDeviceEnrollment = firstDeviceEnrollment
         self.serverTraceOperatorOwnerIDs = serverTraceOperatorOwnerIDs
         self.enforceOperatorForServerTraceSubscribe = enforceOperatorForServerTraceSubscribe
         self.engineArtifactMaxUploadBytes = max(1024, engineArtifactMaxUploadBytes)

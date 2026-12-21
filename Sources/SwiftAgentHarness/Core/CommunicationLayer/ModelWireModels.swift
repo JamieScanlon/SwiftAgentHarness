@@ -89,13 +89,7 @@ public enum CommEnvelopeTrustClass: String, Codable, Sendable, Equatable {
 }
 
 /// Provenance class for outbound harness envelopes.
-public enum CommEnvelopeOriginTrust: String, Codable, Sendable, Equatable, CaseIterable {
-    case system
-    case userDirect = "user-direct"
-    case userDeferred = "user-deferred"
-    case knownParty = "known-party"
-    case unknownParty = "unknown-party"
-}
+public typealias CommEnvelopeOriginTrust = TrustLevel
 
 /// Canonical trust tag attached to each outbound ``CommResourceTopicMessage``.
 public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
@@ -110,49 +104,13 @@ public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
     public static let systemTrusted = CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .system)
     public static let unknownRestricted = CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .unknownParty)
 
-    public static func fromMessageInputTrustRaw(_ raw: String?) -> CommEnvelopeTrustTag {
-        switch MessageInputTrustCodec.sanitizedInputTrustRaw(raw) {
-        case MessageInputTrust.directUserEntry.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .userDirect)
-        case MessageInputTrust.automation.rawValue, MessageInputTrust.scripted.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .userDeferred)
-        case .none:
-            return .unknownRestricted
-        case .some:
-            return .unknownRestricted
-        }
+    public init(originTrust: TrustLevel) {
+        self.init(trustClass: CommEnvelopeTrustClass(policyClass: originTrust.policyClass), originTrust: originTrust)
     }
 
-    public static func fromSubAgentTrustRaw(_ raw: String?) -> CommEnvelopeTrustTag {
-        let normalized = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch normalized {
-        case CommEnvelopeOriginTrust.system.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .system)
-        case CommEnvelopeOriginTrust.userDirect.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .userDirect)
-        case CommEnvelopeOriginTrust.knownParty.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .knownParty)
-        case CommEnvelopeOriginTrust.userDeferred.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .userDeferred)
-        case CommEnvelopeOriginTrust.unknownParty.rawValue:
-            return CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .unknownParty)
-        default:
-            return .unknownRestricted
-        }
-    }
-
-    /// Maps a recognized comm-envelope origin trust raw to execution policy class; returns `nil` for non-envelope vocab.
-    public static func executionPolicyClass(forOriginTrustRaw raw: String?) -> TrustPolicyClass? {
-        guard let sanitized = MessageInputTrustCodec.sanitizedInputTrustRaw(raw) else { return nil }
-        let normalized = sanitized.lowercased()
-        let recognized = CommEnvelopeOriginTrust.allCases.contains { $0.rawValue == normalized }
-        guard recognized else { return nil }
-        switch fromSubAgentTrustRaw(sanitized).trustClass {
-        case .trusted:
-            return .trusted
-        case .restricted:
-            return .lowTrust
-        }
+    /// The tag for a stored trust value. A missing one is restricted.
+    public init(stored raw: String?) {
+        self.init(originTrust: TrustLevel.decoding(stored: raw) ?? .unknownParty)
     }
 
     public static func mostRestrictive(
@@ -161,23 +119,8 @@ public struct CommEnvelopeTrustTag: Codable, Sendable, Equatable {
     ) -> CommEnvelopeTrustTag {
         guard !tags.isEmpty else { return fallback }
         let trustClass: CommEnvelopeTrustClass = tags.contains(where: { $0.trustClass == .restricted }) ? .restricted : .trusted
-        let originTrust = tags.max(by: { $0.originRiskRank < $1.originRiskRank })?.originTrust ?? fallback.originTrust
+        let originTrust = tags.max(by: { $0.originTrust.risk < $1.originTrust.risk })?.originTrust ?? fallback.originTrust
         return CommEnvelopeTrustTag(trustClass: trustClass, originTrust: originTrust)
-    }
-
-    private var originRiskRank: Int {
-        switch originTrust {
-        case .system:
-            return 0
-        case .userDirect:
-            return 1
-        case .knownParty:
-            return 2
-        case .userDeferred:
-            return 3
-        case .unknownParty:
-            return 4
-        }
     }
 }
 
@@ -276,6 +219,10 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
         public var promptCacheEstimatedSavingsUSD: Double?
         public var promptCacheValuesAreProviderReported: Bool?
         public var promptCacheUnexpectedCacheWrite: Bool?
+        public var promptCacheWriteTier: String?
+        public var promptCacheKeySent: Bool?
+        /// `cache_warm` for a cache-warming refresh; nil for an ordinary request.
+        public var usageKind: String?
         public var errorClass: String?
         public var errorCode: String?
         public var latencyMs: Double?
@@ -298,6 +245,9 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             promptCacheEstimatedSavingsUSD: Double? = nil,
             promptCacheValuesAreProviderReported: Bool? = nil,
             promptCacheUnexpectedCacheWrite: Bool? = nil,
+            promptCacheWriteTier: String? = nil,
+            promptCacheKeySent: Bool? = nil,
+            usageKind: String? = nil,
             errorClass: String? = nil,
             errorCode: String? = nil,
             latencyMs: Double? = nil
@@ -319,6 +269,9 @@ public struct ModelCallRecord: Codable, Sendable, Equatable {
             self.promptCacheEstimatedSavingsUSD = promptCacheEstimatedSavingsUSD
             self.promptCacheValuesAreProviderReported = promptCacheValuesAreProviderReported
             self.promptCacheUnexpectedCacheWrite = promptCacheUnexpectedCacheWrite
+            self.promptCacheWriteTier = promptCacheWriteTier
+            self.promptCacheKeySent = promptCacheKeySent
+            self.usageKind = usageKind
             self.errorClass = errorClass
             self.errorCode = errorCode
             self.latencyMs = latencyMs
@@ -1403,6 +1356,14 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
     /// Approvals still waiting on the user, oldest first, so a client that connects after one was raised can show and
     /// resolve it. Omitted when none are waiting.
     public var pendingApprovals: [PendingApprovalSummary]?
+    /// Pending-input queue sizes, so a client can badge the queue from the snapshot it already watches.
+    public var pendingInputs: PendingInputCounts?
+    /// Restart recovery of the in-flight run while it is deferred. Omitted otherwise.
+    public var recovery: ConversationRecoveryState?
+    /// What the in-flight run is parked on, oldest first. Omitted when it holds no park.
+    public var parks: [ParkSummary]?
+    /// Where the conversation's files live. Omitted when it has none.
+    public var workspace: WorkspaceRef?
 
     public init(
         schemaVersion: Int = ConversationStatePayload.schemaVersionV2,
@@ -1431,7 +1392,11 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         resourceRunStatus: ConversationResourceRunStatus? = nil,
         currentRunID: UUID? = nil,
         attachmentsCatalog: [ConversationAttachmentDescriptor]? = nil,
-        pendingApprovals: [PendingApprovalSummary]? = nil
+        pendingApprovals: [PendingApprovalSummary]? = nil,
+        pendingInputs: PendingInputCounts? = nil,
+        recovery: ConversationRecoveryState? = nil,
+        parks: [ParkSummary]? = nil,
+        workspace: WorkspaceRef? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.conversationID = conversationID
@@ -1460,6 +1425,10 @@ public struct ConversationStatePayload: Codable, Sendable, Equatable {
         self.currentRunID = currentRunID
         self.attachmentsCatalog = attachmentsCatalog
         self.pendingApprovals = pendingApprovals
+        self.pendingInputs = pendingInputs
+        self.recovery = recovery
+        self.parks = parks
+        self.workspace = workspace
     }
 
     /// After ``ConversationStateTopicHub`` broadcasts a tombstone for a deleted conversation.
@@ -1575,6 +1544,86 @@ public enum RuntimeLifecycleEventName: String, Codable, Sendable, Equatable {
     case turnCancelled = "turn.cancelled"
     case turnBounded = "turn.bounded"
     case subagentOrphaned = "subagent.orphaned"
+    case inputQueued = "input.queued"
+    case inputReceived = "input.received"
+    case inputWithdrawn = "input.withdrawn"
+    case inputConverted = "input.converted"
+    case inputHeld = "input.held"
+    case runRecovered = "run.recovered"
+    case runParked = "run.parked"
+    case runWoken = "run.woken"
+    /// A call that needed approval was dispatched without asking a person at that moment; carries the provenance.
+    case toolDispatched = "tool.dispatched"
+    case approvalReviewed = "approval.reviewed"
+    case approvalBreakerTripped = "approval.breaker_tripped"
+    case approvalGrantMinted = "approval.grant_minted"
+    case approvalGrantUsed = "approval.grant_used"
+    case approvalGrantRevoked = "approval.grant_revoked"
+    case approvalGrantInvalidated = "approval.grant_invalidated"
+}
+
+/// Typed facts of an automated approval decision, on `tool.dispatched` and `approval.*` events.
+public struct ApprovalDecisionDetail: Codable, Sendable, Equatable {
+    /// Which prior decision let a flagged call through (``ToolPriorDecisionSource`` raw value).
+    public var provenanceSource: String?
+    /// The one-sentence note attached to the tool result and the activity line.
+    public var provenanceNote: String?
+    /// The allow-always rule that matched, as its config token.
+    public var ruleToken: String?
+    /// Where that rule was written.
+    public var ruleScope: String?
+    public var grantID: String?
+    public var automationID: String?
+    /// Reviewer receipt for `approval.reviewed`, or the receipt a reviewer provenance cites.
+    public var receiptID: String?
+    /// Reviewer verdict: `allow`, `deny`, `ask` or `failure`.
+    public var verdict: String?
+    /// Closed concern category id on a reviewer deny or ask.
+    public var category: String?
+    public var modelVersion: String?
+    /// Policy band the reviewer's answer fell in (`act`, `confirm`, `refuse`).
+    public var band: String?
+    /// Consecutive reviewer denials in the approval conversation after this decision.
+    public var streak: Int?
+    public var threshold: Int?
+    /// Standing grant use count after this use.
+    public var useCount: Int?
+    /// Why a grant was invalidated or revoked.
+    public var stateReason: String?
+
+    public init(
+        provenanceSource: String? = nil,
+        provenanceNote: String? = nil,
+        ruleToken: String? = nil,
+        ruleScope: String? = nil,
+        grantID: String? = nil,
+        automationID: String? = nil,
+        receiptID: String? = nil,
+        verdict: String? = nil,
+        category: String? = nil,
+        modelVersion: String? = nil,
+        band: String? = nil,
+        streak: Int? = nil,
+        threshold: Int? = nil,
+        useCount: Int? = nil,
+        stateReason: String? = nil
+    ) {
+        self.provenanceSource = provenanceSource
+        self.provenanceNote = provenanceNote
+        self.ruleToken = ruleToken
+        self.ruleScope = ruleScope
+        self.grantID = grantID
+        self.automationID = automationID
+        self.receiptID = receiptID
+        self.verdict = verdict
+        self.category = category
+        self.modelVersion = modelVersion
+        self.band = band
+        self.streak = streak
+        self.threshold = threshold
+        self.useCount = useCount
+        self.stateReason = stateReason
+    }
 }
 
 public enum RuntimeLifecycleApprovalState: String, Codable, Sendable, Equatable {
@@ -1634,6 +1683,40 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
     public var mcpServerName: String?
     public var terminalReason: ConversationRunTerminalReason?
     public var source: String?
+    /// Pending-input id on `input.*` events, and the triggering steer on a skipped `tool.callCompleted`.
+    public var inputID: UUID?
+    /// Applied mode on `input.queued` and `input.converted`.
+    public var delivery: InputDelivery?
+    /// The live run a queued steer will be delivered into.
+    public var targetRunID: UUID?
+    /// 0-based place in the pending queue on `input.queued`.
+    public var position: Int?
+    /// How the input entered `rawEvents` on `input.received`.
+    public var admission: InputAdmissionKind?
+    /// `input.withdrawn` reason (`client`, `run_cancelled`, `conversation_closed`) or `input.held` reason.
+    public var reason: String?
+    /// Input content returned to its submitter on `input.withdrawn`.
+    public var inputContent: PendingInputContent?
+    /// `skipped` on a `tool.callCompleted` for a call a steer skipped; absent otherwise.
+    public var outcome: String?
+    /// `run.recovered`: what restart recovery did with the interrupted run.
+    public var recoveryAction: RunRecoveryAction?
+    /// `run.recovered`: the run that continues the interrupted one, when the action is `continued`.
+    public var continuedRunID: UUID?
+    /// `run.parked`: what the run waits on.
+    public var park: ParkSummary?
+    /// `tool.*` events for a nested call: the call it runs under, such as the `code` call whose program made it.
+    public var parentToolCallID: String?
+    /// `tool.dispatched` and `approval.*`: the automated decision's typed facts.
+    public var approval: ApprovalDecisionDetail?
+    /// `tool.approval*`: the id an answer names. The same on every device.
+    public var approvalID: String?
+    /// `tool.approval*`: where the call runs and how much it can change.
+    public var approvalPlacement: ToolCallPlacement?
+    /// `tool.approvalResolved`: who answered and on which device, when a person did.
+    public var approvalDecidedBy: ApprovalDeciderIdentity?
+    /// The machine the step ran on, or is about to: an enrolled device's id, or `gateway`.
+    public var deviceId: String?
     public var updatedAt: Date
 
     public init(
@@ -1681,8 +1764,31 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         mcpServerName: String? = nil,
         terminalReason: ConversationRunTerminalReason? = nil,
         source: String? = nil,
+        inputID: UUID? = nil,
+        delivery: InputDelivery? = nil,
+        targetRunID: UUID? = nil,
+        position: Int? = nil,
+        admission: InputAdmissionKind? = nil,
+        reason: String? = nil,
+        inputContent: PendingInputContent? = nil,
+        outcome: String? = nil,
+        recoveryAction: RunRecoveryAction? = nil,
+        continuedRunID: UUID? = nil,
+        park: ParkSummary? = nil,
+        parentToolCallID: String? = nil,
+        approval: ApprovalDecisionDetail? = nil,
+        approvalID: String? = nil,
+        approvalPlacement: ToolCallPlacement? = nil,
+        approvalDecidedBy: ApprovalDeciderIdentity? = nil,
+        deviceId: String? = nil,
         updatedAt: Date = Date()
     ) {
+        self.deviceId = deviceId
+        self.approvalID = approvalID
+        self.approvalPlacement = approvalPlacement
+        self.approvalDecidedBy = approvalDecidedBy
+        self.parentToolCallID = parentToolCallID
+        self.approval = approval
         self.schemaVersion = schemaVersion
         self.name = name
         self.conversationID = conversationID
@@ -1727,6 +1833,17 @@ public struct RuntimeLifecycleEventPayload: Codable, Sendable, Equatable {
         self.mcpServerName = mcpServerName
         self.terminalReason = terminalReason
         self.source = source
+        self.inputID = inputID
+        self.delivery = delivery
+        self.targetRunID = targetRunID
+        self.position = position
+        self.admission = admission
+        self.reason = reason
+        self.inputContent = inputContent
+        self.outcome = outcome
+        self.recoveryAction = recoveryAction
+        self.continuedRunID = continuedRunID
+        self.park = park
         self.updatedAt = updatedAt
     }
 }

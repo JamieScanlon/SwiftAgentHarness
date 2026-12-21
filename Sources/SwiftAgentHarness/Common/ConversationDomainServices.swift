@@ -15,11 +15,14 @@ protocol ConversationCatalogServicing: Sendable {
     func readTranscriptEntries(conversationID: UUID, request: SessionTranscriptReadRequest) async throws -> [SessionTranscriptEntry]
     func conversationEventsBackfill(conversationID: UUID, since: Int?) async throws -> ConversationEventsBackfillResponse
     func registryOwnerAccountID() async -> UUID?
+    func secretScrubber(ownerAccountID: UUID?) -> SecretScrubber
     /// A blob the conversation's attachments or messages reference; `nil` for any other blob, even one that exists.
     func conversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
 }
 
 extension ConversationCatalogServicing {
+    func secretScrubber(ownerAccountID _: UUID?) -> SecretScrubber { .patternsOnly }
+
     func conversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? { nil }
 }
 
@@ -40,7 +43,8 @@ protocol ConversationControlPlaneServicing: Sendable {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?,
+        workspace: WorkspaceRef?,
+        originTrust: TrustLevel,
         lineageKind: ConversationLineageKind,
         origin: ConversationOrigin
     ) async throws -> UUID
@@ -79,7 +83,7 @@ extension ConversationControlPlaneServicing {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String? = nil
+        workspace: WorkspaceRef? = nil
     ) async throws -> UUID {
         try await createConversation(
             with: selectedModel,
@@ -89,7 +93,8 @@ extension ConversationControlPlaneServicing {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )
@@ -204,8 +209,29 @@ protocol ConversationToolModePolicyServicing: Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: ApprovalDeciderIdentity?,
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
+    /// Who besides a conversation's owner the operator lets answer approvals.
+    func approvalApprovers() async -> [ApprovalApprover]
+    func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    func allowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
+    func revokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func overruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool
 }
 
 protocol ConversationToolModePolicyOwning: Sendable {
@@ -225,8 +251,28 @@ protocol ConversationToolModePolicyOwning: Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: ApprovalDeciderIdentity?,
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
+    func approvalApproversForAPI() async -> [ApprovalApprover]
+    func listStandingGrantsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    func listDeniedAutomationOperationsForAPI(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    func allowDeniedAutomationOperationForAPI(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
+    func revokeStandingGrantForAPI(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    func overruleReviewerDenialForAPI(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool
 }
 
 struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
@@ -269,7 +315,10 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         try await owner.resolveToolApprovalForAPI(
             conversationID: conversationID,
@@ -280,7 +329,49 @@ struct ConversationToolModePolicyService: ConversationToolModePolicyServicing {
             source: source,
             reason: reason,
             durable: durable,
-            arguments: arguments
+            arguments: arguments,
+            decidedBy: decidedBy,
+            expiresAt: expiresAt,
+            approvalID: approvalID
+        )
+    }
+
+    func approvalApprovers() async -> [ApprovalApprover] {
+        await owner.approvalApproversForAPI()
+    }
+
+    func listStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await owner.listStandingGrantsForAPI(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func listDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        try await owner.listDeniedAutomationOperationsForAPI(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func allowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await owner.allowDeniedAutomationOperationForAPI(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func revokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await owner.revokeStandingGrantForAPI(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func overruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool {
+        try await owner.overruleReviewerDenialForAPI(
+            conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
         )
     }
 }

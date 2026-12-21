@@ -44,6 +44,27 @@ struct ToolCallCapabilityClassifierTests {
         #expect(!ToolCallCapabilityClassifier.classify(toolName: "bash", arguments: args).isReadOnly)
     }
 
+    @Test("A command that reads by name but runs or changes something doesn't count as reading", arguments: [
+        "echo $(rm x)", "echo `rm x`", "cat <(rm x)", "ls & rm x", "env rm x", "env FOO=1 sh run.sh", "find . -delete",
+        "find . -exec rm {} +", "rg --pre ./run x", "date -s 2030-01-01", "git diff --output=x", "git log --ext-diff",
+        "find . \"-delete\"", "find . -del'ete'", "find . -{delete,print}", "find . $ARGS", "git diff '--output=x'", "file -C -m x",
+        "rg --hostname-bin=./run x", "date -us 2030-01-01",
+        #"echo \"; rm x; echo \""#, #"echo "\"; rm x; echo ""#, #"echo $'\'' ; rm x #'"#, "ls # it's\nrm x #'",
+        "cat <<E\n'\nE\nrm x #'", "echo 'unfinished", "echo a\r\nrm x", "ls # a\r\nrm x", "echo 'a'\u{301} ; rm x; echo 'b'",
+    ])
+    func hiddenCommands(command: String) {
+        #expect(!ToolCallCapabilityClassifier.classify(toolName: "bash", arguments: .object(["command": .string(command)])).isReadOnly)
+    }
+
+    @Test("Ordinary reading still counts as reading", arguments: [
+        "env", "find . -name '*.swift'", "rg --pretty x", "date -u +%F", "git diff HEAD", "ls && pwd",
+        #"grep -n 'a\.b & c' x"#, "ls -la # all files\npwd", "grep '#' x", "ls *.{swift,md}", "echo \"it's\"", "find . -name '*.{a,b}'",
+        "echo a | grep b#c", "grep cafe\u{301} x", "ls\r\npwd",
+    ])
+    func plainReading(command: String) {
+        #expect(ToolCallCapabilityClassifier.classify(toolName: "bash", arguments: .object(["command": .string(command)])).isReadOnly)
+    }
+
     @Test("bash empty command fails closed")
     func bashEmptyMutating() {
         let args = JSON.object(["command": .string("   ")])

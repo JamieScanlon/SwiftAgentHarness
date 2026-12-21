@@ -277,7 +277,7 @@ private struct UncappedTransportSubAgentPool: SubAgentPooling {
         backingPool.permissionPolicy(for: entry)
     }
 
-    func trustLevel(for entry: ToolRegistryEntry) -> SubAgentTrustLevel {
+    func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel {
         backingPool.trustLevel(for: entry)
     }
 

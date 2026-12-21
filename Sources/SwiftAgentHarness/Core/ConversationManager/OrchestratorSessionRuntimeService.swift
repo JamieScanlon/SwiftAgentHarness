@@ -252,7 +252,7 @@ public actor OrchestratorSessionRuntimeService {
             resolvedModeProfile: resolved,
             strictAgentHarnessPrompts: deps.agentHarness.strictAgentHarnessPrompts,
             includeAgentSkills: resolved.context.includeSkills ?? deps.configurationSet.promptAssembly.includeAgentSkills,
-            includeDateTime: deps.configurationSet.promptAssembly.includeCurrentDateTime,
+            includeDateTime: deps.configurationSet.promptAssembly.systemPromptIncludesDate,
             toolPolicySignature: deps.toolPolicy.stableAllowlistSignature(),
             routingPolicyTools: routingNames.tools,
             routingPolicySkills: routingNames.skills,
@@ -542,12 +542,16 @@ extension OrchestratorSessionRuntimeService: OrchestratorListenerServicing {
     }
 
     private func resumeConversationAfterPendingCompletionIfNeeded(conversationID: UUID) async {
-        await resumeConversationAfterParkIfNeeded(
+        // A running turn picks the completion up by itself.
+        guard await agentRuntime.lifecycleSnapshot(for: conversationID).generationTask == nil else { return }
+        let resumes = await resumeConversationAfterParkIfNeeded(
             conversationID: conversationID,
             eligibility: .delegateCompletionModeProfile,
             origin: .pendingCompletionResume,
             logLabel: "pending completion"
         )
+        // Otherwise the end of the resumed run is the news.
+        if !resumes { await agentRuntime.notifyOwner(.finished, conversationID: conversationID, runID: nil) }
     }
 
     /// After stop-on-approval park, rewrite pending tool results and resume (deny) or apply exit (approve).
@@ -653,16 +657,18 @@ extension OrchestratorSessionRuntimeService: OrchestratorListenerServicing {
         runtime.resumesOnDelegateCompletion ?? (interactionMode == .agent)
     }
 
+    /// - Returns: Whether a run was started.
+    @discardableResult
     private func resumeConversationAfterParkIfNeeded(
         conversationID: UUID,
         eligibility: ParkResumeEligibility,
         origin: RunLaneOriginKind,
         logLabel: String
-    ) async {
+    ) async -> Bool {
         let runtimeLifecycle = await agentRuntime.lifecycleSnapshot(for: conversationID)
-        guard runtimeLifecycle.generationTask == nil else { return }
-        guard var conversation = await persistenceDomain.modelConversation(id: conversationID) else { return }
-        guard await isEligibleToResume(eligibility, conversation: conversation) else { return }
+        guard runtimeLifecycle.generationTask == nil else { return false }
+        guard var conversation = await persistenceDomain.modelConversation(id: conversationID) else { return false }
+        guard await isEligibleToResume(eligibility, conversation: conversation) else { return false }
         let runID = UUID()
         let sessionLaneKey = await selection.runtimeSessionLaneKey(conversationID: conversationID)
         let admissionContext = RunLaneResolver.resolve(
@@ -682,7 +688,7 @@ extension OrchestratorSessionRuntimeService: OrchestratorListenerServicing {
             logger?.warning(
                 "[OrchestratorSessionRuntimeService] \(logLabel) resume skipped: lane admission failed \(admissionError)"
             )
-            return
+            return false
         }
 
         conversation.state = .generating
@@ -701,7 +707,7 @@ extension OrchestratorSessionRuntimeService: OrchestratorListenerServicing {
         ) else {
             logger?.warning("[OrchestratorSessionRuntimeService] \(logLabel) resume skipped: orchestrator unavailable")
             await deps.runtimeLaneCoordinator.release(runID: runID)
-            return
+            return false
         }
         await agentRuntime.storeRunOrchestratorHandle(runID: runID, handle: acquisition.handle)
         await startOrchestratorStateListeners(for: conversationID)
@@ -709,14 +715,15 @@ extension OrchestratorSessionRuntimeService: OrchestratorListenerServicing {
             logger?.warning("[OrchestratorSessionRuntimeService] \(logLabel) resume skipped: orchestrator unavailable")
             await agentRuntime.releaseRunOrchestrator(runID: runID)
             await deps.runtimeLaneCoordinator.release(runID: runID)
-            return
+            return false
         }
         await agentRuntime.startStreamingOrchestrationTask(
             sendingConversationID: conversationID,
             turnLoopAnchorUserMessageID: nil,
-            configuration: HarnessRuntimeSession.Configuration(),
+            configuration: HarnessRuntimeSession.Configuration(runLaneOrigin: origin),
             orchestrator: orchestrator
         )
+        return true
     }
 }
 

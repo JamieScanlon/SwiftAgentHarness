@@ -193,6 +193,26 @@ public struct ApprovalPresentation: Codable, Sendable, Equatable {
         return ApprovalPresentation(blocks: blocks)
     }
 
+    /// A copy with `lines` added as context blocks before the first button block. Empty lines are skipped.
+    public func appendingContext(_ lines: [String]) -> ApprovalPresentation {
+        let added = lines
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(ApprovalBlock.context)
+        var blocks = self.blocks
+        let index = blocks.firstIndex { if case .buttons = $0 { true } else { false } } ?? blocks.endIndex
+        blocks.insert(contentsOf: added, at: index)
+        return ApprovalPresentation(blocks: blocks)
+    }
+
+    /// A copy without the button for `decision`. A buttons block left empty is dropped.
+    public func removingDecision(_ decision: ApprovalDecision) -> ApprovalPresentation {
+        ApprovalPresentation(blocks: blocks.compactMap { block in
+            guard case .buttons(let buttons) = block else { return block }
+            let kept = buttons.filter { $0.id != decision.rawValue }
+            return kept.isEmpty ? nil : .buttons(kept)
+        })
+    }
+
     /// Conservative text rendering used as the universal fallback for any surface
     /// that can't render native controls. Includes the rich justification and the
     /// `/approve` and `/deny` recovery commands.

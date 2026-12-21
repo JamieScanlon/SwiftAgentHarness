@@ -128,6 +128,57 @@ final class ConversationPersistenceStack {
         payload: InteractionModeChangedEventPayload,
         expectedRawSequence: Int? = nil
     ) throws {
+        try appendRawJournalEvent(
+            conversationID: conversationID,
+            kind: .interactionModeChanged,
+            payloadJSON: ConversationEventCodec.encode(payload),
+            expectedRawSequence: expectedRawSequence
+        )
+    }
+
+    /// Points the conversation at a workspace, and journals the change when it names a different place.
+    @discardableResult
+    func recordWorkspace(
+        conversationID: UUID,
+        workspace: WorkspaceRef,
+        initiatedBy: String
+    ) throws -> ModelConversation {
+        let (before, after) = try conversationManager.recordWorkspace(conversationID: conversationID, workspace: workspace)
+        if let to = after.workspace, !to.isSameLocation(as: before.workspace),
+           (try? conversationManager.harnessSessionPersistence.catalogConversation(id: conversationID)) != nil {
+            try appendRawJournalEvent(
+                conversationID: conversationID,
+                kind: .workspaceChanged,
+                payloadJSON: ConversationEventCodec.encode(
+                    WorkspaceChangedEventPayload(from: before.workspace, to: to, initiatedBy: initiatedBy)
+                )
+            )
+        }
+        return after
+    }
+
+    /// The path on this machine that side-effecting work may use, recording the ambient one when policy allows it.
+    func resolveGatewayWorkspaceRoot(conversationID: UUID, policy: HarnessWorkspacePolicy) throws -> String {
+        guard let conversation = conversationManager.modelConversation(id: conversationID) else {
+            throw ConversationServiceError.conversationNotFound
+        }
+        let root = try HarnessWorkspaceResolver.resolveForSideEffects(conversation: conversation, policy: policy)
+        guard conversation.workspace == nil else {
+            return try conversationManager.ensureWorkspaceAttached(conversationID: conversationID)?.gatewayRoot ?? root
+        }
+        return try recordWorkspace(
+            conversationID: conversationID,
+            workspace: .gateway(root: root),
+            initiatedBy: "ambient"
+        ).workspace?.gatewayRoot ?? root
+    }
+
+    private func appendRawJournalEvent(
+        conversationID: UUID,
+        kind: ConversationEventKind,
+        payloadJSON inner: String,
+        expectedRawSequence: Int? = nil
+    ) throws {
         let harness = conversationManager.harnessSessionPersistence
         let lock = try harness.acquireTranscriptWriteLock(conversationID: conversationID, allowReentrant: false)
         defer { lock.unlock() }
@@ -139,12 +190,11 @@ final class ConversationPersistenceStack {
         }
         let nextGlobal = SessionTranscriptV2JournalTails.latestGlobalEventID(entries: entries) + 1
         let nextRaw = tail + 1
-        let inner = ConversationEventCodec.encode(payload)
         let env = SessionTranscriptJournalEnvelope(
             eventID: nextGlobal,
             journalStreamRaw: ConversationJournalStream.raw.rawValue,
             streamSequence: nextRaw,
-            kind: ConversationEventKind.interactionModeChanged.rawValue,
+            kind: kind.rawValue,
             basedOnEventID: nextGlobal - 1,
             coversStartEventID: nil,
             coversEndEventID: nil,
@@ -512,7 +562,8 @@ final class ConversationPersistenceStack {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID? = nil,
-        transcriptRunID: UUID? = nil
+        transcriptRunID: UUID? = nil,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) throws -> Message {
         if message.role == .tool {
             if let tid = message.toolCallId, !tid.isEmpty {
@@ -530,7 +581,8 @@ final class ConversationPersistenceStack {
                 resourceManager: resourceManager,
                 logger: logger,
                 expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-                transcriptRunID: transcriptRunID
+                transcriptRunID: transcriptRunID,
+                transcriptMetadata: transcriptMetadata
             )
         }
 
@@ -543,7 +595,8 @@ final class ConversationPersistenceStack {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) throws -> Message {
         let harness = conversationManager.harnessSessionPersistence
         let transcriptLock = try harness.acquireTranscriptWriteLock(conversationID: conversationID, allowReentrant: false)
@@ -613,7 +666,8 @@ final class ConversationPersistenceStack {
             sequence: v2Sequence,
             parentEntryId: parentEntryId,
             transcriptRunID: resolvedTranscriptRunID,
-            attachmentIngestRefs: ingestResult.ingestRefs.isEmpty ? nil : ingestResult.ingestRefs
+            attachmentIngestRefs: ingestResult.ingestRefs.isEmpty ? nil : ingestResult.ingestRefs,
+            metadata: transcriptMetadata
         )
         try harness.appendMirroredTranscriptEntry(conversationID: conversationID, entry: entry)
         conversationManager.appendPersistedMessageToRegistry(persistedMessage, conversationID: conversationID)

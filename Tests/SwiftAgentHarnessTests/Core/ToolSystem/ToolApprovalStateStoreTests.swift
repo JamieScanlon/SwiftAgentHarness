@@ -43,6 +43,75 @@ struct ToolApprovalStateStoreTests {
         #expect(recorded == "call-xyz")
     }
 
+    private func decide(
+        _ store: ToolApprovalStateStore, _ callBinding: ToolCallApprovalBinding, conversationID: UUID, runID: UUID,
+        _ status: ToolApprovalResolutionStatus, _ decision: ApprovalDecision
+    ) async {
+        await store.setResolution(
+            conversationID: conversationID, runID: runID, binding: callBinding, route: .user,
+            status: status, source: "api", reason: nil, kind: .manual, decision: decision
+        )
+    }
+
+    @Test("Allow once covers one call: the second identical call finds it spent, and is asked about again")
+    func allowOnceIsSpent() async {
+        let store = ToolApprovalStateStore()
+        let (conversationID, runID, callBinding) = (UUID(), UUID(), binding("bash"))
+        func ask() async {
+            _ = await store.registerPendingApproval(
+                conversationID: conversationID, runID: runID, binding: callBinding, spec: makeSpec(timeoutMs: nil)
+            )
+        }
+        func claim() async -> ToolAllowanceClaim {
+            await store.claimAllowance(conversationID: conversationID, runID: runID, binding: callBinding)
+        }
+        #expect(await claim() == .unknown)
+        await ask()
+        #expect(await claim() == .spent)
+        await decide(store, callBinding, conversationID: conversationID, runID: runID, .approved, .allowOnce)
+        #expect(await store.priorDecisions(conversationID: conversationID, runID: runID).runBindings == [callBinding])
+        #expect(await claim() == .claimed)
+        #expect(await claim() == .spent)
+        #expect(await store.priorDecisions(conversationID: conversationID, runID: runID).runBindings.isEmpty)
+        #expect(await store.resolution(conversationID: conversationID, runID: runID, binding: callBinding) == nil)
+
+        await ask()
+        #expect(await store.resolution(conversationID: conversationID, runID: runID, binding: callBinding)?.status != .approved)
+        await decide(store, callBinding, conversationID: conversationID, runID: runID, .approved, .allowOnce)
+        #expect(await claim() == .claimed)
+    }
+
+    @Test("Of many identical calls waiting on one allowance, exactly one takes it")
+    func oneClaimWins() async {
+        let store = ToolApprovalStateStore()
+        let (conversationID, runID, callBinding) = (UUID(), UUID(), binding("bash"))
+        _ = await store.registerPendingApproval(
+            conversationID: conversationID, runID: runID, binding: callBinding, spec: makeSpec(timeoutMs: nil)
+        )
+        await decide(store, callBinding, conversationID: conversationID, runID: runID, .approved, .allowOnce)
+        let claimed = await withTaskGroup(of: ToolAllowanceClaim.self) { group in
+            for _ in 0..<16 {
+                group.addTask { await store.claimAllowance(conversationID: conversationID, runID: runID, binding: callBinding) }
+            }
+            return await group.reduce(into: 0) { $0 += $1 == .claimed ? 1 : 0 }
+        }
+        #expect(claimed == 1)
+    }
+
+    @Test("A person's deny keeps answering identical calls in the run")
+    func denyStands() async {
+        let store = ToolApprovalStateStore()
+        let (conversationID, runID, callBinding) = (UUID(), UUID(), binding("bash"))
+        for _ in 0..<2 {
+            _ = await store.registerPendingApproval(
+                conversationID: conversationID, runID: runID, binding: callBinding, spec: makeSpec(timeoutMs: nil)
+            )
+            await decide(store, callBinding, conversationID: conversationID, runID: runID, .denied, .deny)
+            _ = await store.claimAllowance(conversationID: conversationID, runID: runID, binding: callBinding)
+            #expect(await store.resolution(conversationID: conversationID, runID: runID, binding: callBinding)?.status == .denied)
+        }
+    }
+
     @Test("waitForResolution resumes when approval is granted")
     func waitForResolutionResumesOnApprove() async throws {
         let store = ToolApprovalStateStore()

@@ -27,6 +27,8 @@ enum HarnessEmbeddedMutation {
         originSurface: String?,
         originSenderID: String?,
         originSenderIsOwner: Bool? = nil,
+        requestID: String? = nil,
+        automation: AutomationReference? = nil,
         session: EmbeddedHarnessAPISession = EmbeddedHarnessAPISession(),
         fallbackRuntime: (any APILayerChatRuntimeManaging)? = nil
     ) async throws {
@@ -61,7 +63,10 @@ enum HarnessEmbeddedMutation {
                 ifMatch: ifMatch,
                 originSurface: originSurface,
                 originSenderID: originSenderID,
-                originSenderIsNonOwner: senderIsNonOwner
+                originSenderIsNonOwner: senderIsNonOwner,
+                inputOrigin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
+                idempotencyKey: requestID,
+                automation: automation
             )
         )
             return
@@ -69,21 +74,53 @@ enum HarnessEmbeddedMutation {
         guard let fallbackRuntime else {
             throw HarnessMutationTransportError.notConfigured
         }
-        _ = try await fallbackRuntime.apiSendMessageAndStreamResponse(
-            conversationID: conversationID,
-            text,
-            images: [],
-            enableTools: enableTools,
-            enableAgents: enableAgents,
-            expectedPreviousTailHarnessMessageID: nil,
+        let sanitizedTrust = MessageInputTrustCodec.sanitizedInputTrustRaw(inputTrustRaw)
+        let outcome = try await fallbackRuntime.apiAppendInput(
+            AppendInputCommand(
+                conversationID: conversationID,
+                text: text,
+                submitter: triggerSubmitter(
+                    originSurface: originSurface,
+                    originSenderID: originSenderID,
+                    senderIsOwner: originSenderIsOwner,
+                    inputTrustRaw: sanitizedTrust,
+                    automation: automation
+                ),
+                idempotencyKey: requestID,
+                bodyDigest: requestID,
+                configuration: AgentRuntimeTurnConfiguration(
+                    enableTools: enableTools,
+                    enableAgents: enableAgents,
+                    inputTrustRaw: sanitizedTrust,
+                    resolvedInputTrustClass: resolvedInputTrustClass,
+                    ephemeralSystemReminder: systemReminder,
+                    originSurface: originSurface,
+                    originSenderID: originSenderID,
+                    // In-process: nothing is serialized, so the verdict travels intact rather than being
+                    // narrowed to a self-restriction.
+                    originSenderIsOwner: originSenderIsOwner
+                )
+            )
+        )
+        if let stream = outcome.stream {
+            Task { for await _ in stream.partialContent {} }
+        }
+    }
+
+    static func triggerSubmitter(
+        originSurface: String?,
+        originSenderID: String?,
+        senderIsOwner: Bool?,
+        inputTrustRaw: String?,
+        automation: AutomationReference?
+    ) -> InputSubmitter {
+        InputSubmitter(
+            principal: APIInputAdmissionHTTP.principal(originSenderID: originSenderID),
             inputTrustRaw: inputTrustRaw,
-            resolvedInputTrustClass: resolvedInputTrustClass,
-            systemReminder: systemReminder,
-            originSurface: originSurface,
-            originSenderID: originSenderID,
-            // In-process: nothing is serialized, so the verdict travels intact rather than being
-            // narrowed to a self-restriction.
-            originSenderIsOwner: originSenderIsOwner
+            senderIsOwner: senderIsOwner,
+            origin: InputOrigin.forTriggerDispatch(originSurface: originSurface),
+            authSource: automation?.authSource ?? InputAuthSource(kind: .trigger, ref: originSurface ?? "trigger"),
+            automation: automation
         )
     }
 

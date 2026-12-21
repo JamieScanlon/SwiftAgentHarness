@@ -78,14 +78,21 @@ enum RenderableMessageInvariant: Sendable {
         return injectLastResortUserQuery(messages)
     }
 
-    /// Final pre-dispatch sanitization: repairs tool pairing, guarantees a system message, then
-    /// guarantees a renderable user query. Logs a `warning` whenever it has to drop, repair, or
-    /// inject so the condition is observable.
-    static func sanitizeForDispatch(_ messages: [Message], logger: Logger?) -> [Message] {
-        let repaired = repairToolPairs(messages)
-        if repaired.count != messages.count {
+    /// Final pre-dispatch sanitization: replaces stored tool results a provider would reject with markers, repairs
+    /// tool pairing, guarantees a system message, then guarantees a renderable user query. Logs a `warning` whenever
+    /// it has to drop, repair, or inject so the condition is observable; marker repairs log once per conversation.
+    static func sanitizeForDispatch(
+        _ messages: [Message],
+        logger: Logger?,
+        conversationID: UUID? = nil,
+        guardLog: ToolResultRequestGuardLog = .shared
+    ) -> [Message] {
+        let (guarded, repair) = ToolResultRequestGuard.guarding(messages)
+        guardLog.log(repair, conversationID: conversationID, logger: logger)
+        let repaired = repairToolPairs(guarded)
+        if repaired.count != guarded.count {
             logger?.warning(
-                "[RenderableMessageInvariant] dropped \(messages.count - repaired.count) orphaned tool result(s) before dispatch"
+                "[RenderableMessageInvariant] dropped \(guarded.count - repaired.count) orphaned tool result(s) before dispatch"
             )
         }
         let withSystem = ensuringSystemPrompt(repaired)

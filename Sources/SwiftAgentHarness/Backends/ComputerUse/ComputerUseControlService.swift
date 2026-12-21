@@ -94,15 +94,11 @@ public struct ComputerUseControlService: Sendable {
                 sharedScreen: entry.session.manifest.humanPresence == .shared
             ))
         }
-        return ComputerUseControlStatus(pending: pending, sessions: sessions, targets: await targets(lockStateTimeout: lockStateTimeout))
+        return ComputerUseControlStatus(pending: pending, sessions: sessions, targets: await targets(principal: installation.principal.value?(conversationID), lockStateTimeout: lockStateTimeout))
     }
 
-    private func targets(lockStateTimeout: Duration) async -> [ComputerUseTargetStatus] {
-        guard let registry = installation.configuration?.registry else { return [] }
-        var targets: [any DisplayTarget] = []
-        for manifest in await registry.manifests {
-            if let target = await registry.target(for: manifest.id) { targets.append(target) }
-        }
+    private func targets(principal: String?, lockStateTimeout: Duration) async -> [ComputerUseTargetStatus] {
+        guard let targets = await installation.configuration?.registry.targets(principal: principal) else { return [] }
         let locked = await withTaskGroup(of: (Int, Bool).self) { group in
             for (index, target) in targets.enumerated() {
                 group.addTask { (index, await Self.isLocked(target, timeout: lockStateTimeout)) }

@@ -56,12 +56,14 @@ enum ConversationStateSnapshotBuilder {
         let projectedCostUSD = await projectedCostProvider?(conversationID)
         let projectionBudget = await projectionBudgetProvider?(conversationID)
         let pendingApprovals = await pendingApprovalsProvider?(conversationID) ?? []
+        let pendingInputs = PendingInputCounts(queue: await runtime?.apiListPendingInputs(conversationID: conversationID) ?? [])
+        let runControl = await runtime?.apiRunControlSnapshot(conversationID: conversationID) ?? .empty
         let contextBudget = makeContextBudget(
             projectionBudget: projectionBudget,
             orchestration: orchestration
         )
 
-        return ConversationStatePayload(
+        let payload = ConversationStatePayload(
             conversationID: conversationID,
             exists: true,
             sessionSelected: sessionSelected,
@@ -87,8 +89,13 @@ enum ConversationStateSnapshotBuilder {
             resourceRunStatus: row.resourceRunStatus,
             currentRunID: row.currentRunID,
             attachmentsCatalog: row.attachmentsCatalog.isEmpty ? nil : row.attachmentsCatalog,
-            pendingApprovals: pendingApprovals.isEmpty ? nil : pendingApprovals
+            pendingApprovals: pendingApprovals.isEmpty ? nil : pendingApprovals,
+            pendingInputs: pendingInputs,
+            recovery: runControl.recovery,
+            parks: runControl.parks.isEmpty ? nil : runControl.parks,
+            workspace: row.workspace
         )
+        return await conversation.apiSecretScrubber(ownerAccountID: row.ownerAccountID).scrub(encoded: payload)
     }
 
     /// Derives ``ConversationContextBudget`` with projection-policy precedence for

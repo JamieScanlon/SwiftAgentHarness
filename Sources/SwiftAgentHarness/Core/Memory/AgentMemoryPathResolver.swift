@@ -14,8 +14,7 @@ enum AgentMemoryPathResolver {
     static let overrideEnvKey = "SAH_MEMORY_PATH_OVERRIDE"
 
     static func resolveMemoryDirectory(
-        canonicalGitRoot: String?,
-        cwd: String,
+        projectKey: String,
         ownerAccountID: UUID? = nil,
         tenancyPolicy: TenancyPolicySettings = .disabled,
         fileManager: FileManager = .default
@@ -30,7 +29,6 @@ enum AgentMemoryPathResolver {
         if let fromSettings = readTrustedAutoMemoryDirectory(fileManager: fileManager) {
             return try validateAbsoluteDirectory(fromSettings, fileManager: fileManager)
         }
-        let key = sanitizedProjectKey(canonicalGitRoot: canonicalGitRoot, cwd: cwd)
         var base = MemoryConfigHome.resolve(fileManager: fileManager)
         if tenancyPolicy.requireAuthenticatedOwnerOnMutations, let ownerAccountID {
             base = base
@@ -39,7 +37,7 @@ enum AgentMemoryPathResolver {
         }
         let dir = base
             .appendingPathComponent("projects", isDirectory: true)
-            .appendingPathComponent(key, isDirectory: true)
+            .appendingPathComponent(projectKey, isDirectory: true)
             .appendingPathComponent("memory", isDirectory: true)
         try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -70,7 +68,8 @@ enum AgentMemoryPathResolver {
         ownerAccountID.uuidString.lowercased()
     }
 
-    static func sanitizedProjectKey(canonicalGitRoot: String?, cwd: String) -> String {
+    /// Names a folder after a path. Used where no project id can be worked out, and to find folders named this way before.
+    static func pathKey(canonicalGitRoot: String?, cwd: String) -> String {
         let basis = canonicalGitRoot ?? cwd
         let normalized = (basis as NSString).standardizingPath
         let slug = normalized

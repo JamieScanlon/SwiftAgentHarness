@@ -27,6 +27,8 @@ public enum MessageBlock: Codable, Sendable, Equatable {
     case image(PresentationImage)
     case buttons([ApprovalButton])
     case select(options: [MessageSelectOption], label: String?)
+    /// A masked credential prompt; its text fallback is a link, never a text prompt.
+    case secretInput(SecretInputBlock)
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -35,6 +37,7 @@ public enum MessageBlock: Codable, Sendable, Equatable {
         case buttons
         case options
         case label
+        case secretInput
     }
 
     private enum BlockType: String, Codable {
@@ -44,6 +47,7 @@ public enum MessageBlock: Codable, Sendable, Equatable {
         case image
         case buttons
         case select
+        case secretInput = "secret-input"
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +69,8 @@ public enum MessageBlock: Codable, Sendable, Equatable {
                 options: try container.decode([MessageSelectOption].self, forKey: .options),
                 label: try container.decodeIfPresent(String.self, forKey: .label)
             )
+        case .secretInput:
+            self = .secretInput(try container.decode(SecretInputBlock.self, forKey: .secretInput))
         }
     }
 
@@ -89,6 +95,9 @@ public enum MessageBlock: Codable, Sendable, Equatable {
             try container.encode(BlockType.select, forKey: .type)
             try container.encode(options, forKey: .options)
             try container.encodeIfPresent(label, forKey: .label)
+        case .secretInput(let block):
+            try container.encode(BlockType.secretInput, forKey: .type)
+            try container.encode(block, forKey: .secretInput)
         }
     }
 }
@@ -138,6 +147,8 @@ public struct MessagePresentation: Codable, Sendable, Equatable {
                     lines.append(label)
                 }
                 lines.append(options.map(\.label).joined(separator: ", "))
+            case .secretInput(let block):
+                lines.append(block.textFallback)
             }
         }
         return lines.joined(separator: "\n")

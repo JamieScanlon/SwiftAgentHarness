@@ -128,7 +128,7 @@ public actor ModelPoolDecisionDispatcher {
         var firstStage: DecisionResult?
         if let escalation,
            !first.candidate.entry.isNamed(escalation.to),
-           escalation.when.matches(first.result, defaultQuestion: policy?.question) {
+           escalation.when.matches(first.result, defaultQuestion: policy?.question, policy: policy) {
             firstStage = first.result
             let firstResolved = receipt.resolved
             var target: [PlannedCandidate] = []
@@ -258,12 +258,15 @@ public actor ModelPoolDecisionDispatcher {
             for key in tuned {
                 if let owner = served.first(where: { $0.entry.lifecycle.aliases.contains(key) }) {
                     problems.append(.bandsKeyedByAlias(alias: key, pinnedVersion: owner.version))
-                } else if ModelLifecycle.looksLikeMovingAlias(key) {
+                } else if served.contains(where: { $0.entry.isDeclaredAlias(key, binding: $0.binding) }) {
                     problems.append(.bandsKeyedByAlias(alias: key, pinnedVersion: nil))
                 }
             }
             let tunedSet = policy.tunedVersions
-            if !served.isEmpty, !served.contains(where: { tunedSet.contains($0.version) }) {
+            let tunedCandidates = served.filter {
+                tunedSet.contains($0.version) && !$0.entry.isDeclaredAlias($0.version, binding: $0.binding)
+            }
+            if !served.isEmpty, tunedCandidates.isEmpty {
                 problems.append(.noTunedVersionServed(tuned: tuned, served: servedVersions))
             } else {
                 let untuned = servedVersions.filter { !tunedSet.contains($0) }
@@ -400,9 +403,16 @@ public actor ModelPoolDecisionDispatcher {
         let estimatedTokens = DecisionCostEstimator.estimateInputTokens(characterCount: request.canonicalData.count)
         let prices = entry.effectivePrices(binding: providerBinding)
         let projected = DecisionCostEstimator.project(prices: prices, estimatedInputTokens: estimatedTokens)
-        if let cap = binding.budget?.maxUSDPerCall, let usd = projected.usd, usd > cap {
-            rejected.append(.init(modelID: label, reason: "projected $\(usd) over role cap $\(cap)"))
-            return nil
+        if let cap = binding.budget?.maxUSDPerCall {
+            guard let usd = budgetPolicy.projectedCostFallback.usd(projected: projected.usd) else {
+                rejected.append(.init(modelID: label, reason: "unknown cost under role cap $\(cap)"))
+                return nil
+            }
+            if usd > cap {
+                let kind = projected.usd == nil ? "assumed" : "projected"
+                rejected.append(.init(modelID: label, reason: "\(kind) $\(usd) over role cap $\(cap)"))
+                return nil
+            }
         }
 
         if let profile = entry.profile(for: .decide, binding: providerBinding) {
@@ -472,7 +482,8 @@ public actor ModelPoolDecisionDispatcher {
         return nil
     }
 
-    /// Rank by the role's explicit preferences, language fit, projected cost, observed latency, then binding priority.
+    /// Rank by language fit, then the role's explicit preferences, projected cost, observed latency, and binding
+    /// priority. Language is a preference, not a filter: a weak candidate still answers when nothing better can.
     nonisolated private func rank(
         _ planned: [PlannedCandidate],
         role: ModelRole,
@@ -487,16 +498,6 @@ public actor ModelPoolDecisionDispatcher {
             if prefer.roles.contains(where: entry.roles.contains) { score += 500 }
             if let useClass = prefer.useClass, entry.useClasses.contains(useClass) { score += 300 }
             if let family = prefer.family, entry.family == family { score += 200 }
-            if let language = context.language?.lowercased() {
-                let options = DecisionSurfaceOptions(profile: item.candidate.profile)
-                if options.languagesStrong.contains(language) {
-                    score += 150
-                } else if options.languagesWeak.contains(language) {
-                    score -= 150
-                } else if !options.languagesStrong.isEmpty {
-                    score -= 75
-                }
-            }
             if let usd = item.projected.usd {
                 if let cap = prefer.maxProjectedUSD, usd > cap { score -= 400 }
                 score -= min(100, usd * 10_000)
@@ -510,7 +511,16 @@ public actor ModelPoolDecisionDispatcher {
             }
             return score
         }
+        func languageTier(_ item: PlannedCandidate) -> Int {
+            guard let language = context.language?.lowercased() else { return 0 }
+            let options = DecisionSurfaceOptions(profile: item.candidate.profile)
+            if options.languagesStrong.contains(language) { return 0 }
+            return options.languagesWeak.contains(language) ? 2 : 1
+        }
         return planned.enumerated().sorted { lhs, rhs in
+            let leftTier = languageTier(lhs.element)
+            let rightTier = languageTier(rhs.element)
+            if leftTier != rightTier { return leftTier < rightTier }
             let l = score(lhs.element)
             let r = score(rhs.element)
             if l != r { return l > r }
@@ -616,7 +626,7 @@ public actor ModelPoolDecisionDispatcher {
             case .failure(let error):
                 await budgetAccounting.recordCompletion(
                     policy: budgetPolicy, modelID: entry.id, conversationID: context.conversationID,
-                    accountID: context.accountID, actualCostUSD: nil
+                    accountID: context.accountID, actualCostUSD: 0
                 )
                 let classification = classify(error, planned: planned)
                 logger.warning("decide call failed on \(planned.candidate.bindingID): \(classification.rawValue)")
@@ -710,12 +720,13 @@ public actor ModelPoolDecisionDispatcher {
 
     // MARK: - Version checks
 
-    /// Evaluates `policy`, forcing an untuned verdict when the server answered as an alias (the version behind it
-    /// is unknown, so no band can apply), and warns once per `(role, version)` whenever the answer is untuned.
+    /// Evaluates `policy`, forcing an untuned verdict when the server answered as a declared alias (the version behind
+    /// it is unknown, so no band can apply), and warns once per `(role, version)` whenever the answer is untuned. An id
+    /// that only looks like an alias is tuned when the policy has bands for exactly that id.
     private func evaluate(_ stage: StageResult, policy: DecisionPolicy, role: ModelRole) -> DecisionEvaluation {
         let version = stage.result.modelVersion
         let tunedList = policy.tunedVersions.sorted()
-        if stage.candidate.entry.isAliasName(version, binding: stage.candidate.binding) {
+        if stage.candidate.entry.isDeclaredAlias(version, binding: stage.candidate.binding) {
             warnUntunedOnce(role: role, version: version) {
                 "decide role=\(role) was answered as alias \(version), so the version that answered is unknown; " +
                 "policy is tuned for \(tunedList). Verdict forced to \(policy.onUnavailable.rawValue). " +
@@ -812,7 +823,7 @@ public actor ModelPoolDecisionDispatcher {
                 logger.warning("decide role=\(role): policy bands are keyed by moving alias \(alias) and will never match; \(hint)")
             case .movingAliasEndpoint(let id):
                 logger.warning(
-                    "decide role=\(role): candidate is addressed by moving alias \(id); pin the versioned id as endpointModelID and list \(id) under aliases"
+                    "decide role=\(role): candidate is addressed by \(id), which is or looks like a moving alias; pin the versioned id as endpointModelID and list \(id) under aliases"
                 )
             }
         }

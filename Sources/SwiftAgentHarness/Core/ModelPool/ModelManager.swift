@@ -25,23 +25,33 @@ public actor ModelManager {
     /// Optional provider for runtime-observed performance overlays.
     private var observedPerformanceProvider: (@Sendable (UUID) async -> ModelObservedPerformance?)?
     private let providerPreference: ModelPoolProviderPreferenceConfiguration
+    private let modelPrices: ModelPriceConfiguration
     private let authProfileStore: AuthProfileStore
     /// Discovers non-chat registry rows (today: `decide`). Defaults to the registered `decision` provider slot.
     private let contractEntryDiscovery: @Sendable (AuthProfileStore, Logger?) async -> [ModelRegistryEntry]
 
+    private let localHosts: ModelLocalHosts
+    /// Models on the owner's devices that can be reached now.
+    private var deviceEntries: (@Sendable (ModelLocalHosts) async -> [ModelRegistryEntry])?
+
+    /// - Parameter modelPrices: Prices that replace the catalog's, usually ``HarnessConfigurationSet/modelPrices``.
     public init(
         logger: Logger? = nil,
         registryTopicHub: (any ModelPoolResourceTopicPublishing)? = nil,
         observedPerformanceProvider: (@Sendable (UUID) async -> ModelObservedPerformance?)? = nil,
         providerPreference: ModelPoolProviderPreferenceConfiguration? = nil,
+        modelPrices: ModelPriceConfiguration = .none,
         authProfileStore: AuthProfileStore = .production(),
+        localHosts: ModelLocalHosts = .ownHardware,
         contractEntryDiscovery: (@Sendable (AuthProfileStore, Logger?) async -> [ModelRegistryEntry])? = nil
     ) {
         self.logger = logger
         self.registryTopicHub = registryTopicHub
         self.observedPerformanceProvider = observedPerformanceProvider
         self.providerPreference = providerPreference ?? ModelPoolProviderPreferenceConfiguration.specDefaults
+        self.modelPrices = modelPrices
         self.authProfileStore = authProfileStore
+        self.localHosts = localHosts
         self.contractEntryDiscovery = contractEntryDiscovery ?? Self.registeredDecisionEntries
     }
 
@@ -185,6 +195,10 @@ public actor ModelManager {
             }
         }
         discovered.append(contentsOf: await contractEntryDiscovery(authProfileStore, logger))
+        if !localHosts.gateway {
+            for index in discovered.indices where discovered[index].locality == .local { discovered[index].locality = nil }
+        }
+        discovered.append(contentsOf: await deviceEntries?(localHosts) ?? [])
         registryByID = mergeDiscoveredEntries(discovered)
         if let observedPerformanceProvider {
             for id in registryByID.keys {
@@ -198,9 +212,31 @@ public actor ModelManager {
         await publishRegistryWireIfChanged()
     }
 
+    func installDeviceEntries(_ entries: @escaping @Sendable (ModelLocalHosts) async -> [ModelRegistryEntry]) async {
+        deviceEntries = entries
+        await deviceModelsChanged()
+    }
+
+    /// Devices came or went. The other providers aren't asked again for that.
+    func deviceModelsChanged() async {
+        guard let deviceEntries else { return }
+        let current = Dictionary(await deviceEntries(localHosts).map { ($0.id, modelPrices.applying(to: $0)) }, uniquingKeysWith: { $1 })
+        let known = registryByID.filter { $0.value.providers.contains(where: \.isOnDevice) }
+        guard !(known.isEmpty && current.isEmpty) else { return }
+        for id in known.keys { registryByID[id] = nil }
+        registryByID.merge(current) { $1 }
+        rebuildSlugIndex()
+        activeModels = sortedModelsFromRegistry()
+        await publishRegistryWireIfChanged()
+    }
+
+    #if DEBUG
+    var knownDeviceModelCount: Int { registryByID.values.count { $0.providers.contains(where: \.isOnDevice) } }
+    #endif
+
     private func mergeDiscoveredEntries(_ entries: [ModelRegistryEntry]) -> [UUID: ModelRegistryEntry] {
         LogicalModelRegistryMerger.merge(
-            entries: entries,
+            entries: entries.map(modelPrices.applying(to:)),
             providerPreference: providerPreference,
             logger: logger
         )

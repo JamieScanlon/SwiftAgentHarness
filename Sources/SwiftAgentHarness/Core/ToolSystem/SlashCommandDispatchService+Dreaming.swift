@@ -61,13 +61,13 @@ extension SlashCommandDispatchService {
     private func currentMemoryDirectory(conversationID: UUID) async -> URL? {
         guard let memoryService = (deps.contextEngine as? DefaultContextEngine)?.memoryService,
               let conv = await deps.persistenceDomain.modelConversation(id: conversationID),
-              let cwd = conv.harnessPersistenceCwd
+              let workspace = try? await deps.persistenceDomain.attachedWorkspace(conversationID: conversationID)
         else {
             return nil
         }
         return try? memoryService.makeSessionContext(
             conversationID: conversationID,
-            cwd: cwd,
+            workspace: workspace,
             ownerAccountID: conv.ownerAccountID
         ).memoryDirectory
     }

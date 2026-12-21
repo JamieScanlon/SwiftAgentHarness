@@ -17,24 +17,18 @@ extension AgentRuntimeSessionService {
         }
 
         let initial = await selection.projectedMessages(for: conv)
-        return AsyncStream { continuation in
-            Task { [weak self] in
-                guard let self else {
-                    continuation.finish()
-                    return
-                }
-                await self.storeMessageStreamContinuation(continuation)
-                await self.wireMessageStream(continuation: continuation, initial: initial)
-            }
-        }
+        // Wired before it is returned, so a stream that replaces another is always the later one.
+        let (stream, continuation) = AsyncStream<[Message]>.makeStream()
+        sessionState.messageStreamContinuation?.finish()
+        sessionState.messageStreamContinuation = continuation
+        await wireMessageStream(continuation: continuation, initial: initial)
+        return stream
     }
 
-    func cancelRuntimeMessageStream() {
+    func cancelRuntimeMessageStream() async {
         sessionState.messageStreamContinuation?.finish()
         sessionState.messageStreamContinuation = nil
-        Task { [weak self] in
-            await self?.cancelMessageStreamBridge()
-        }
+        await cancelMessageStreamBridge()
     }
 
     func wireMessageStream(
@@ -46,9 +40,5 @@ extension AgentRuntimeSessionService {
 
     func cancelMessageStreamBridge() async {
         await selection.cancelMessageStreamBridge()
-    }
-
-    private func storeMessageStreamContinuation(_ continuation: AsyncStream<[Message]>.Continuation) {
-        sessionState.messageStreamContinuation = continuation
     }
 }

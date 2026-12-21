@@ -1,16 +1,46 @@
 asyncapi: 2.6.0
 info:
   title: SwiftAgentHarness WebSocket data plane
-  version: 1.1.0
+  version: 1.6.0
   description: |
     Complements `openapi/openapi.yaml` (HTTP control plane). Text frames on `/ws` are JSON.
     **Harness path:** `kind: subscribe` | `unsubscribe` | **`ack`** / `snapshot` / `event` / `lagging` with per-topic `seq` — see `schemas/ws/`.
     **Payload shapes** for `CommResourceTopicMessage.value` are documented in sibling files (e.g.
     `model-state-payload.schema.json`, `model-calls-payload.schema.json`, `conversation-state-payload.schema.json`, `tools-registry-payload.schema.json`, …).
+    **1.2.0:** Input admission and steering. Runtime lifecycle events add `input.queued`, `input.received`,
+    `input.withdrawn`, `input.converted` and `input.held` (fields `inputID`, `delivery`, `targetRunID`, `position`,
+    `admission`, `reason`, `inputContent`). `tool.callCompleted` carries `outcome: "skipped"`, `reason: "steer"` and
+    the steer's `inputID` for a call a pending steer skipped. Other calls whose result the harness wrote carry
+    `outcome: "superseded"`, `"cancelled"` or `"interrupted"`. `ConversationStatePayload.pendingInputs` gives the
+    queue's `steer` / `followup` / `held` counts. All additive.
+    **1.2.0:** Restart recovery and parked runs. Runtime lifecycle events add `run.recovered` (`recoveryAction`,
+    `reason`, `continuedRunID`), `run.parked` (`toolCallID` and a `park` summary: `kind`, `toolCallIds`, `signals`,
+    `until`, `deadline`) and `run.woken` (`reason`: `signal`, `until`, `children`, `deadline`, `superseded`,
+    `cancelled`), mirroring the `run_parked` / `run_woken` transcript entries. `ConversationStatePayload` adds
+    `recovery` (`status: deferred`, `reason`, `nextAttemptAt`) while restart recovery waits on the requester's
+    authority, and `parks` while the run is parked; `resourceRunStatus` adds `recovering` and `parked`. All additive.
+    **1.3.0:** Devices. A connection opened with a device token also carries the `device_…` frames: what its surface
+    says about itself, what it offers to run, and the calls it takes (`device-client-frame.schema.json`,
+    `device-server-frame.schema.json`). After any reconnect the Gateway first asks about the calls it still waits for,
+    so a dropped connection never runs a call twice. Topics add `devices/registry` and `attention`. All additive.
+    **1.4.0:** Approvals on devices. The `approvals` device frame lists the open approvals a device should show. The
+    device in use gets a new one first, and the others that may decide it get it shortly after. An entry that takes
+    verification has a `nonce` for the device to sign, which works once. Tool approval events add
+    `approvalID`, `approvalPlacement` (where the call runs and its risk) and `approvalDecidedBy`. All additive.
+    **1.5.0:** More that devices can host. The capability manifest adds `displays`, `agents` and `models`, and
+    `devices/registry` names them. `invoke` adds the kinds `agent` and `model`. A display is used over a channel on the
+    same connection (`channel_…` frames from the Gateway, `device_channel_…` frames from the device). The
+    `notification` device frame tells the device in use that work nobody was watching is over or carries on. Runtime
+    lifecycle events and trace spans add `deviceId`, the machine they happened on, and `ConversationStatePayload` adds
+    `workspace`. All additive.
     Outbound server frames are harness-shaped only:
-    topic envelopes (`kind: snapshot|event|lagging`) and control responses
-    (`kind: error`, `kind: dedupe_result`).
-
+    topic envelopes (`kind: snapshot|event|lagging`), control responses
+    (`kind: error`, `kind: dedupe_result`) and device frames.
+    An approval's placement names the `agent` when the call hands work to one.
+    **1.6.0:** A program (`code`) whose nested calls wait parks once for all of them. `run.parked` and
+    `ConversationStatePayload.parks` then list them under `nested` (`toolCallId`, `tool`, `kind`, `signals`, `until`,
+    `deadline`), and the first to wake wakes the program. A nested approval's signal key is
+    `approval:<program call>:c<n>`. All additive.
 servers:
   production:
     url: "{origin}/ws"
@@ -25,12 +55,15 @@ channels:
     description: Bidirectional WebSocket; each text frame is one JSON object.
     publish:
       message:
-        $ref: "#/components/messages/CommClientControl"
+        oneOf:
+          - $ref: "#/components/messages/CommClientControl"
+          - $ref: "#/components/messages/DeviceClientFrame"
     subscribe:
       message:
         oneOf:
           - $ref: "#/components/messages/CommResourceTopic"
           - $ref: "#/components/messages/HarnessServerControlResponse"
+          - $ref: "#/components/messages/DeviceServerFrame"
 
 components:
   messages:
@@ -44,6 +77,16 @@ components:
       title: Topic snapshot, event, or lagging
       payload:
         $ref: "./schemas/ws/comm-resource-topic.schema.json"
+    DeviceClientFrame:
+      name: deviceClientFrame
+      title: Device state, offer, and call answers
+      payload:
+        $ref: "./schemas/ws/device-client-frame.schema.json"
+    DeviceServerFrame:
+      name: deviceServerFrame
+      title: Calls to a device, and the end of its connection
+      payload:
+        $ref: "./schemas/ws/device-server-frame.schema.json"
     HarnessServerControlResponse:
       name: harnessServerControlResponse
       title: Harness server control response

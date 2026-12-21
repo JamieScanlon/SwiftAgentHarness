@@ -7,6 +7,15 @@ public protocol CompactionReinjectionInstructionProviding: Sendable {
         canonicalGitRoot: String?,
         config: ContextCompactionConfiguration
     ) async -> String?
+
+    /// The same for a file that isn't on this machine.
+    func postCompactionInstructionContext(content: String, config: ContextCompactionConfiguration) async -> String?
+}
+
+extension CompactionReinjectionInstructionProviding {
+    public func postCompactionInstructionContext(content: String, config: ContextCompactionConfiguration) async -> String? {
+        DefaultCompactionReinjectionInstructionProvider.context(from: content, config: config, now: Date())
+    }
 }
 
 public struct DefaultCompactionReinjectionInstructionProvider: CompactionReinjectionInstructionProviding {
@@ -28,15 +37,19 @@ public struct DefaultCompactionReinjectionInstructionProvider: CompactionReinjec
     ) -> String? {
         _ = canonicalGitRoot
         guard config.reinjectionInstructionSectionsEnabled else { return nil }
+        guard let path = ProjectInstructionDiscovery.nearestPrimaryInstructionFile(cwd: cwd),
+              let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        return Self.context(from: raw, config: config, now: now)
+    }
+
+    static func context(from raw: String, config: ContextCompactionConfiguration, now: Date) -> String? {
+        guard config.reinjectionInstructionSectionsEnabled else { return nil }
 
         let sectionNames = config.reinjectionInstructionSectionNames
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !sectionNames.isEmpty else { return nil }
 
-        guard let path = ProjectInstructionDiscovery.nearestPrimaryInstructionFile(cwd: cwd) else { return nil }
-
-        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         let scan = ProjectInstructionContentScanner.scan(raw)
         guard scan.isClean else { return nil }
 
@@ -89,7 +102,7 @@ public struct DefaultCompactionReinjectionInstructionProvider: CompactionReinjec
 """
     }
 
-    private func utcDateStamp(_ date: Date) -> String {
+    private static func utcDateStamp(_ date: Date) -> String {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = TimeZone(secondsFromGMT: 0)

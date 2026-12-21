@@ -159,7 +159,7 @@ actor SlashCommandDispatchService {
                         conversationID: conversationID,
                         args: innerParsed.args
                     )
-                case "active-memory":
+                case "recall":
                     return try await runSlashActiveMemoryCommand(
                         conversationID: conversationID,
                         args: innerParsed.args

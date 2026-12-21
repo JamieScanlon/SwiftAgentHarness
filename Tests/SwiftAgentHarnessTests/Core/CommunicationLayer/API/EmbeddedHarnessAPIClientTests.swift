@@ -65,7 +65,7 @@ struct EmbeddedHarnessAPIClientTests {
 
       let conversation = try #require(await host.runtimeSession.modelConversation(id: conversationID))
       #expect(conversation.description == "patched")
-      #expect(conversation.harnessPersistenceCwd == "/embedded/patched/workspace")
+      #expect(conversation.workspace?.root == "/embedded/patched/workspace")
     }
   }
 

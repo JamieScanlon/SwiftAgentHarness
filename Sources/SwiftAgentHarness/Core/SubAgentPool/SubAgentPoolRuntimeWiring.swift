@@ -19,6 +19,7 @@ enum SubAgentPoolRuntimeWiring {
         sessionStore: SubAgentRemoteTransportSessionStore = .shared,
         toolCallTimeout: TimeInterval = 300,
         hostingPolicyConfiguration: SubAgentHostingPolicyConfiguration,
+        deviceDelegates: LateBound<DeviceDelegates> = LateBound(),
         logger: Logger? = nil
     ) -> Resolved {
         let a2aManagerProvider = SubAgentPoolA2AManagerProvider()
@@ -37,6 +38,7 @@ enum SubAgentPoolRuntimeWiring {
             customEndpointExecutor: executor,
             sessionStore: sessionStore,
             toolCallTimeout: toolCallTimeout,
+            deviceDelegates: deviceDelegates,
             logger: logger
         )
         let pool = DefaultSubAgentPool(

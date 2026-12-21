@@ -167,7 +167,7 @@ struct SessionCatalogSchemaV17Tests {
         )
 
         let catalog = try SQLiteSessionCatalog(fileURL: url)
-        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == 18)
+        #expect(try catalog.exposedSchemaVersionForRecoveryIndex() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
 
         let subAgentDepth = try #require(try catalog.fetchCatalogConversation(id: subAgentDepthID))
         #expect(subAgentDepth.lineageKind == .subAgent)
@@ -186,7 +186,7 @@ struct SessionCatalogSchemaV17Tests {
         #expect(userBranch.origin == .user)
 
         let reopened = try SQLiteSessionCatalog(fileURL: url)
-        #expect(try reopened.exposedSchemaVersionForRecoveryIndex() == 18)
+        #expect(try reopened.exposedSchemaVersionForRecoveryIndex() == SQLiteSessionCatalog.kSupportedCatalogSchemaVersion)
         let unchanged = try #require(try reopened.fetchCatalogConversation(id: memoryExtractionID))
         #expect(unchanged.lineageKind == .subAgent)
         #expect(unchanged.origin == .system)

@@ -17,6 +17,8 @@ struct SubAgentACPToolDispatchContext: Sendable {
     let permissionPolicy: SubAgentPermissionPolicy
     let permissionAlreadyGranted: Bool
     let delegateToolName: String?
+    /// Takes credentials out of what the agent writes to memory.
+    var memoryScrubber = SecretScrubber.patternsOnly
 }
 
 enum ACPTerminalWaitPolicy {
@@ -58,13 +60,20 @@ struct HarnessACPClientDelegate: ACPClientDelegate {
             memoryDirectory: context.runtimeContext.memoryDirectory.map { URL(fileURLWithPath: $0) },
             memoryWriteOnly: context.runtimeContext.memoryWriteOnly
         )
+        let memoryDirectory = context.runtimeContext.memoryDirectory.map { URL(fileURLWithPath: $0) }
+        let userMemoryDirectory = context.runtimeContext.userMemoryDirectory.map { URL(fileURLWithPath: $0) }
+        let isMemory = memoryDirectory.map {
+            AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(path, projectMemoryDirectory: $0, userMemoryDirectory: userMemoryDirectory)
+        } ?? false
+        let content = isMemory ? context.memoryScrubber.scrub(request.content) : request.content
         try MemoryContentScanner.validateWriteIfSensitiveTarget(
             path: path,
-            memoryDirectory: context.runtimeContext.memoryDirectory.map { URL(fileURLWithPath: $0) },
+            memoryDirectory: memoryDirectory,
+            userMemoryDirectory: userMemoryDirectory,
             skillsDirectory: context.runtimeContext.skillsDirectory.map { URL(fileURLWithPath: $0) },
-            content: request.content
+            content: content
         ).get()
-        try await bridge.writeFile(path: request.path, content: Data(request.content.utf8))
+        try await bridge.writeFile(path: request.path, content: Data(content.utf8))
         return ACPWriteTextFileResponse()
     }
 
@@ -79,7 +88,7 @@ struct HarnessACPClientDelegate: ACPClientDelegate {
             parentConversationID: context.conversation.id,
             runID: context.conversation.currentRunID,
             delegateToolName: context.delegateToolName,
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: context.permissionPolicy.rawValue,
             request: request,
             policy: context.permissionPolicy
@@ -153,7 +162,7 @@ struct HarnessACPClientDelegate: ACPClientDelegate {
             throw JSONRPCConnectionError.methodNotFound(toolName)
         }
         var childConfiguration = context.runtimeConfiguration
-        childConfiguration.inputTrustRaw = SubAgentTrustLevel.unknownParty.rawValue
+        childConfiguration.inputTrustRaw = TrustLevel.unknownParty.rawValue
         let decision = context.gateway.evaluateAvailability(
             entry: entry,
             conversation: context.conversation,

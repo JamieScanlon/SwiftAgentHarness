@@ -270,7 +270,7 @@ struct AnthropicLLMStreamContractTests {
         let source = CapturingStreamSource()
         let adapter = try await makeAdapter(streamSource: source)
         let config = LLMRequestConfig(
-            maxTokens: 1024,
+            maxTokens: 4096,
             additionalParameters: .object([
                 "thinkingConfig": .object([
                     "level": .string("high"),

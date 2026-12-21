@@ -85,6 +85,23 @@ public enum ProviderRuntimeHooks {
         return ProviderCatalogLoader.systemPromptContribution(for: binding)
     }
 
+    public static func cacheCapabilities(binding: ProviderBinding?, compat: ProviderModelCompat? = nil) -> ProviderCacheCapabilities {
+        guard let binding else { return .none }
+        ProviderRegistry.ensureBootstrapped()
+        guard let provider = ProviderRegistry.textInferenceProvider(forBinding: binding) else {
+            return .none
+        }
+        // Runtime bindings name the model protocol, not the provider; the catalog is keyed by the provider's id.
+        let resolvedCompat = compat
+            ?? compatForBinding(binding)
+            ?? (try? ProviderCatalogLoader.decodeBundledCatalog(for: provider.manifest.id))?
+                .first(where: { $0.endpointModelId == binding.endpointModelId })?.compat
+        return provider.cacheCapabilities(
+            ProviderSystemPromptContext(providerID: provider.manifest.id, endpointModelId: binding.endpointModelId),
+            compat: resolvedCompat
+        )
+    }
+
     public static func cacheTtlEligibility(binding: ProviderBinding?) -> ProviderCacheTTLEligibility {
         guard let binding else { return .none }
         ProviderRegistry.ensureBootstrapped()

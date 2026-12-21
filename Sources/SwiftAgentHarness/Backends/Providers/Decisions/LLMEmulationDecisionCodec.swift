@@ -255,10 +255,16 @@ public struct LLMEmulationDecisionCodec: Sendable {
         return try? DecisionResponseParsing.parse(Data(trimmed[start...end].utf8))
     }
 
+    /// Completion counts include the thinking ones, so reasoning tokens are taken out of them to be priced apart.
     static func usage(from response: LLMResponse) -> DecisionUsage {
-        DecisionUsage(
+        let extra = response.metadata?.modelMetadata
+        let reported = extra?[wire: "reasoning_tokens"]?.wireInt
+            ?? extra?[wire: "completion_tokens_details"]?[wire: "reasoning_tokens"]?.wireInt
+        let reasoning = reported.map { max(0, $0) }
+        return DecisionUsage(
             inputTokens: response.metadata?.promptTokens,
-            outputTokens: response.metadata?.completionTokens
+            outputTokens: response.metadata?.completionTokens.map { max(0, $0 - (reasoning ?? 0)) },
+            reasoningTokens: reasoning
         )
     }
 }

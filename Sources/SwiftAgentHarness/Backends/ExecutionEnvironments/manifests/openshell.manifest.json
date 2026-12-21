@@ -5,7 +5,8 @@
   "capabilities": {
     "browser": false,
     "bindMounts": true,
-    "persistentRuntime": true
+    "persistentRuntime": true,
+    "egress": "direct"
   },
   "adapterID": "tool-env.openshell.default",
   "hostTools": ["openshell"],

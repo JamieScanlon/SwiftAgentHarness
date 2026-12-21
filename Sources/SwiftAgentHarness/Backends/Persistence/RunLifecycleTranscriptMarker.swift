@@ -10,6 +10,12 @@ enum RunLifecycleTranscriptMarkerKind: String, Codable, Sendable {
     case run_orphaned
     case run_errored
     case run_bounded
+    /// Opens a run for a `continue` input. The only marker that opens a run rather than closing one.
+    case run_continued
+    /// A call parked: the run waits without a runtime. Not a boundary.
+    case run_parked
+    /// A parked call woke and the run resumed. Not a boundary.
+    case run_woken
 }
 
 /// JSON object stored in ``SessionTranscriptEntry/payloadJSON`` for run lifecycle markers.
@@ -24,6 +30,34 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
     var terminalReasonCategory: String?
     var terminalReasonBounded: String?
     var terminalReasonDetail: String?
+    /// `run_continued`: the opening entry's id, returned to the caller as the run's `messageId`.
+    var id: UUID?
+    /// `run_continued`: the run being resumed.
+    var continuesRunId: UUID?
+    /// `run_continued`: the principal that sent the `continue`, or `harness` for a restart continuation.
+    var requestedBy: String?
+    /// `run_continued`: `request` or `restart`. `run_orphaned`: `crash` or `shutdown`.
+    var cause: String?
+    /// `run_continued`: the chain opener's principal, whom the continued run acts for. Authority over the run is tested
+    /// against it, never against `requestedBy`.
+    var actingAs: String?
+    /// `run_orphaned`: when the interrupted run was last known to be alive.
+    var lastSeenAt: Date?
+    /// `run_orphaned`: when restart recovery handled it.
+    var recoveredAt: Date?
+    /// `run_orphaned`: what restart recovery did with it.
+    var recovery: OrphanedRunRecovery?
+    /// `run_parked` / `run_woken`: the calls that parked or woke.
+    var toolCallIds: [String]?
+    /// `run_parked`: what wakes the calls.
+    var wake: ParkWakeSources?
+    /// `run_parked`: when the run parked.
+    var parkedAt: Date?
+
+    struct OrphanedRunRecovery: Codable, Sendable, Equatable {
+        var action: RunRecoveryAction
+        var reason: String?
+    }
 
     init(
         kind: RunLifecycleTranscriptMarkerKind,
@@ -47,6 +81,92 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
             self.terminalReasonBounded = nil
             self.terminalReasonDetail = nil
         }
+    }
+
+    /// The opening entry of a run started by a `continue` input.
+    static func continued(
+        runId: UUID,
+        continuesRunId: UUID,
+        requestedBy: String,
+        actingAs: String,
+        cause: RunContinueCause = .request,
+        id: UUID = UUID(),
+        createdAt: Date = Date()
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_continued, runId: runId, createdAt: createdAt)
+        payload.cause = cause.rawValue
+        payload.actingAs = actingAs
+        payload.id = id
+        payload.continuesRunId = continuesRunId
+        payload.requestedBy = requestedBy
+        return payload
+    }
+
+    /// The opening entry of a run restart recovery started to resume an interrupted one.
+    static func restartContinued(
+        runId: UUID,
+        continuesRunId: UUID,
+        actingAs: String,
+        id: UUID = UUID(),
+        createdAt: Date = Date()
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        continued(
+            runId: runId,
+            continuesRunId: continuesRunId,
+            requestedBy: harnessRequester,
+            actingAs: actingAs,
+            cause: .restart,
+            id: id,
+            createdAt: createdAt
+        )
+    }
+
+    /// The `requestedBy` of a continuation the harness sent itself.
+    static let harnessRequester = "harness"
+
+    static func parked(runId: UUID, toolCallIds: [String], wake: ParkWakeSources, parkedAt: Date) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_parked, runId: runId, createdAt: parkedAt)
+        payload.toolCallIds = toolCallIds
+        payload.wake = wake
+        payload.parkedAt = parkedAt
+        return payload
+    }
+
+    /// `reason` is a ``ParkWakeReason``.
+    static func woken(runId: UUID, toolCallIds: [String], reason: ParkWakeReason, id: UUID = UUID(), createdAt: Date = Date()) -> RunLifecycleTranscriptMarkerPayload {
+        var payload = RunLifecycleTranscriptMarkerPayload(kind: .run_woken, runId: runId, reason: reason.rawValue, createdAt: createdAt)
+        payload.id = id
+        payload.toolCallIds = toolCallIds
+        return payload
+    }
+
+    var isRestartContinuation: Bool {
+        customType == RunLifecycleTranscriptMarkerKind.run_continued.rawValue && cause == RunContinueCause.restart.rawValue
+    }
+
+    /// Closes a run its process lifetime ended under, recording what restart recovery did with it.
+    static func orphaned(
+        runId: UUID,
+        cause: RunInterruptionCause,
+        lastSeenAt: Date,
+        recoveredAt: Date,
+        action: RunRecoveryAction,
+        reason: String?,
+        detail: String? = nil
+    ) -> RunLifecycleTranscriptMarkerPayload {
+        let detail = detail ?? (cause == .crash ? "process_crash" : "process_shutdown")
+        var payload = RunLifecycleTranscriptMarkerPayload(
+            kind: .run_orphaned,
+            runId: runId,
+            reason: detail,
+            createdAt: recoveredAt,
+            terminalReason: ConversationRunTerminalReason(category: .failure, detail: detail)
+        )
+        payload.cause = cause.rawValue
+        payload.lastSeenAt = lastSeenAt
+        payload.recoveredAt = recoveredAt
+        payload.recovery = OrphanedRunRecovery(action: action, reason: reason)
+        return payload
     }
 
     /// Cancellation reasons a `run_cancelled` marker records when the run's terminal detail names one.
@@ -99,9 +219,9 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
         )
     }
 
-    /// Boundary-authoritative terminal reason for derived run projections.
+    /// Boundary-authoritative terminal reason for derived run projections; `nil` for the run-opening `run_continued`.
     /// Category always comes from ``kind``; structured fields enrich only and never re-categorize.
-    func projectedTerminalReason(for kind: RunLifecycleTranscriptMarkerKind) -> ConversationRunTerminalReason {
+    func projectedTerminalReason(for kind: RunLifecycleTranscriptMarkerKind) -> ConversationRunTerminalReason? {
         let structuredDetail = terminalReasonDetail?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let detailOrNil: String? = {
@@ -146,6 +266,8 @@ struct RunLifecycleTranscriptMarkerPayload: Codable, Sendable, Equatable {
                 category: .failure,
                 detail: detailOrNil ?? reasonOrNil ?? kind.rawValue
             )
+        case .run_continued, .run_parked, .run_woken:
+            return nil
         }
     }
 }

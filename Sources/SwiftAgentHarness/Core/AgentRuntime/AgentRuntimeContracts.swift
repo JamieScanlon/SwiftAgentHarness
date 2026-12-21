@@ -78,7 +78,17 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
     public var originSenderIsOwner: Bool?
     public var turnThinkingOverride: ThinkingConfig?
     public var turnModelSlug: String?
+    /// Per-run iteration cap from `runOptions.maxIterations`; tightens the mode's cap, never loosens it.
+    public var turnMaxIterations: Int?
+    /// Per-run tool restriction from `runOptions.toolWhitelist`, intersected with what the turn would offer.
+    public var turnToolAllowlist: Set<String>?
     public var runLaneOrigin: RunLaneOriginKind
+    /// The calls whose park woke this run. Before its next model call the run settles the calls its last batch
+    /// left without results: these run again, later ones run, and earlier ones (whose results died with an earlier
+    /// process) get `interrupted` results. Empty for every other run.
+    public var resumedParkToolCallIDs: [String] = []
+    /// Earlier decisions a flagged call may run under, kept apart so the match can name which one it was.
+    public var priorDecisions: ToolPriorDecisions = .none
 
     public init(
         enableTools: Bool = true,
@@ -96,6 +106,8 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
         originSenderIsOwner: Bool? = nil,
         turnThinkingOverride: ThinkingConfig? = nil,
         turnModelSlug: String? = nil,
+        turnMaxIterations: Int? = nil,
+        turnToolAllowlist: Set<String>? = nil,
         runLaneOrigin: RunLaneOriginKind = .interactive
     ) {
         self.enableTools = enableTools
@@ -113,6 +125,8 @@ public struct AgentRuntimeTurnConfiguration: Sendable {
         self.originSenderIsOwner = originSenderIsOwner
         self.turnThinkingOverride = turnThinkingOverride
         self.turnModelSlug = turnModelSlug
+        self.turnMaxIterations = turnMaxIterations
+        self.turnToolAllowlist = turnToolAllowlist
         self.runLaneOrigin = runLaneOrigin
     }
 }

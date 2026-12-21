@@ -56,6 +56,28 @@ struct ProviderCatalogLoaderTests {
         #expect(sonnet.modelFamily == "claude-sonnet")
     }
 
+    @Test("Anthropic rows carry the published prices and output limits", arguments: [
+        ("claude-opus-4-6", 5.0, 25.0, 0.5, 6.25, 128_000),
+        ("claude-sonnet-4-6", 3.0, 15.0, 0.3, 3.75, 128_000),
+        ("claude-haiku-4-5", 1.0, 5.0, 0.1, 1.25, 64_000),
+    ])
+    func anthropicPricesAndLimits(
+        model: String, input: Double, output: Double, cacheRead: Double, cacheWrite: Double, maxOutput: Int
+    ) throws {
+        prepare()
+        let entries = try ProviderCatalogLoader.decodeBundledCatalog(for: "anthropic")
+        let row = try #require(entries.first { $0.endpointModelId == model })
+        #expect(row.modelConfig.hardcodedCost == ModelCostBudget(
+            inputPer1MUSD: input, outputPer1MUSD: output, cachedInputPer1MUSD: cacheRead, cacheWritePer1MUSD: cacheWrite
+        ))
+        #expect(row.maxOutputTokens == maxOutput)
+        let endpoint = try #require(try ProviderTestManifestSupport.loadManifest(for: "anthropic").defaultEndpoint)
+        let model = row.toRegistryEntry(providerID: "anthropic", serverURL: endpoint.baseURL).toModel()
+        #expect(model.maxOutputTokens == maxOutput)
+        #expect(try JSONDecoder().decode(Model.self, from: JSONEncoder().encode(model)).maxOutputTokens == maxOutput)
+        #expect(ModelRegistryEntry.from(model: model).maxOutputTokens == maxOutput)
+    }
+
     @Test("OpenRouter sonnet row shares canonicalModelKey with Anthropic")
     func openRouterCanonicalKey() throws {
         prepare()

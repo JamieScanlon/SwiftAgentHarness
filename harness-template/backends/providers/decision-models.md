@@ -114,7 +114,7 @@ At the reference vendor, the `box` kind and any image asset need a model version
 | Response wrapped in a platform envelope `{success, errors, result:{...}}` | an edge-platform REST route (its in-worker binding returns the bare payload) | `unwrap: "result"` |
 | `model` must be the server's own name; vendor aliases rejected | edge platform | `endpointModelId` from the binding, never the alias |
 | `model` optional; only selects a model when the server hosts several | llama.cpp server | Send the binding's id when routing, otherwise omit |
-| Images as a top-level `images` array (data URLs) instead of `assets` | llama.cpp, vLLM, Ollama, edge platform | `imagesEncoding: "images-array"`; reference by index in `state` |
+| Images as a top-level `images` array (data URLs) instead of `assets` | llama.cpp, vLLM, Ollama, edge platform | `imagesEncoding: "images-array"`; reference by index in `state`: assets are ordered by sorted asset key, and a state string exactly equal to an asset key is replaced by its index |
 | Image feature behind an opt-in header | reference vendor (`…-Danger-Zone-Images: true`), also a long-context opt-in header | `headers` from feature params; set only when the request uses the feature |
 | Max questions per request | 64 on the edge platform, Ollama and vLLM; no stated limit at the reference vendor | `limits.maxItemsPerCall`; the codec splits and merges, since answers are independent |
 | Context limits per request and per question | 64k / 32k tokens at the reference vendor | `limits.contextTokens`; a `max_tokens_exceeded` 400 → `context-overflow` |
@@ -191,11 +191,11 @@ The Pool's hard filter (step 2 of the [selection pipeline](../../core/model-pool
 - **Error classification** (provider → Pool):
   - 401/403 → `auth-error`.
   - 400 with a token-limit code → `context-overflow`. The codec may split the questions across requests, or trim the state, and retry once.
-  - 413 (body over the size cap, almost always image assets) → `permanent`, unless the codec can re-encode or drop assets and retry once.
+  - 413 (body over the size cap, almost always image assets) → `permanent`, unless the codec can re-encode the assets smaller and retry once. Never drop an asset to fit: a gating question asked without its evidence is a different question. Don't re-encode below the descriptor's minimum useful image size.
   - 415/422 → `permanent`. This is a codec bug; log it with the field named in the body.
   - 429 → `rate-limited`.
   - 408/529/5xx/timeout → `transient`.
-- **Billing.** Settle on input tokens. Most deciders price output at zero. Where a vendor reports output tokens as a billing artifact, record them as informational usage only.
+- **Billing.** Settle on input tokens. Most deciders price output at zero. Where a vendor reports output tokens as a billing artifact, record them as informational usage only. Emulated calls are `generate` calls and settle as one, at the chat model's own price vector (input, output and any reasoning tokens, each at its own price). A missing price makes the cost unknown, never zero.
 
 ### Confidence is computed, not trusted
 
@@ -240,6 +240,8 @@ type Bands =
 type DecisionPolicy = {
   question: string                            // question id
   on?: "p" | "margin"                         // which signal the ranges test (default "p")
+  winner?: string | string[]                  // choice only: the bands apply only when one of these options wins
+  otherwise?: "confirm" | "refuse"            // with `winner`: what any other winner resolves to (default "confirm")
   bands: Record<string, Bands>                // keyed by modelVersion: primary, escalation target, AND every fallback
   acceptsUncalibrated?: boolean               // only meaningful with bands tuned for that exact emulating version
   onUnavailable: "confirm" | "refuse"         // NEVER "act"; also used for untuned versions and range gaps
@@ -253,10 +255,12 @@ type DeferralCondition =
   | { marginBelow: number; question?: string }
   | { pBetween: [number, number]; question?: string }              // ambiguous band for yes-no
   | { spreadAbove: number; question?: string }                     // score
-  | { refused: true } | { unavailable: true }
+  | { refused: true } | { unavailable: true }                       // unavailable: whatever signals() reports as unavailable,
+                                                                   // including every uncalibrated answer without tuned bands
   | { any: DeferralCondition[] } | { all: DeferralCondition[] }
 ```
 
+- **Bands test the winner, so name it.** For a `choice` question the ranges test the winning option's probability, whichever option that is. A policy that means "act when `clear` wins" must say `winner: "clear"`. Without it, a confident concern lands in the act band too. Any other winner resolves to `otherwise`, which is never `act`.
 - **Three bands, scaled to risk.** *Act* automatically, *confirm* (ask a human, gather more context, or escalate), or *refuse*. Destructive or irreversible actions get a narrow act band, and a reasonable default is to never act on them from a decision alone.
 - **Evaluation order is conservative.** Test *refuse*, then *confirm*, then *act*. Validate at load time that the ranges are disjoint. A value that falls in no range, a gap, gets `onUnavailable`. A misconfigured policy can therefore over-ask but never over-act.
 - **Escalation is one stage, declared once.** The consuming policy declares `escalate`. For `decide` roles the Pool executes it as the role's cascade, and `RoleBinding.cascade` is derived from the policy rather than set separately. The whole request reruns on the escalation target. Answers are not merged, and the stage-2 answer is final. A missing or non-finite signal counts as a match for escalation, the conservative reading. Both stages are billed and their latencies add, so record that in the receipt.
@@ -269,7 +273,7 @@ type DeferralCondition =
 
 | Integration | Layer | Question shape | Failure default |
 |---|---|---|---|
-| **Classifier-assisted permission gate.** It sits between rules and the human and can only turn `ask` into `allow-once`. | [Tool System](../../core/tool-system/permissions.md#classifier-assisted-gating-optional-layer) | `choice` over `{clear, caution}` on tool name + arguments + the user's request. **No tool outputs in the state.** | `ask` |
+| **Approval reviewer.** It sits between rules and the human. It uses two policies, because bands test the winning answer: an allow policy whose *act* band on a winning `clear` allows one call, and an optional deny policy whose *refuse* band on a winning concern category denies the call with that category as the reason. Anything else asks the human. Without a deny policy the reviewer is allow-only. | [Tool System](../../core/tool-system/automated-approvals.md#the-reviewer-allow-deny-with-a-reason-or-ask) | `choice` over `clear` plus closed concern categories (beyond the request, destructive, credentials or external parties, repeats a denial, addressed to the reviewer, unclear) on the user's request, the delimited proposed call, and harness-derived recent denials. **No tool outputs in the state.** | `ask` |
 | **Skill / tool pre-filter.** Narrow 100+ skills to a few before the main call. | [Context Engine](../../core/context-engine/system-prompt-composition.md) | One `choice` over skill names + `yes-no` gates ("does any skill apply?") | Load nothing extra |
 | **Memory-write gate.** "Does this state a durable fact?" | [Memory](../../core/memory/memory.md) | `yes-no` per candidate | Don't write |
 | **Model router.** Pick a policy or tier for the turn. | [Model Pool](../../core/model-pool/model-classes.md#the-selection-pipeline) | `choice` over policy ids | Role default |
@@ -285,7 +289,7 @@ Common rules across these: background priority unless the user is blocked on the
 - **Injection-sensitive.** In published tests a single injected instruction in the state changed 12–22% of answers. Keep untrusted content (tool outputs, web pages, screen text) out of the state for *gating* questions. When it must be in the state, as in the injection probe, the answer can only *add* caution, never remove it.
 - **Literal and shallow.** These models are weak at counting, arithmetic, date math, and indirection, and accuracy drops with large irrelevant state. Do numbers and policy in code, and ask the model only about facts.
 - **Position effects.** Option order matters, but sources disagree on the direction. The reference vendor reports a bias toward the first option. One black-box study found end-of-list placement most accurate, and found that adding an irrelevant option shifts the probabilities of the others. Freeze option order per policy, and shuffle only when calibrating.
-- **Language skew.** Accuracy is lower outside the primary training language. Declare `languages` on the binding and let the Pool route other languages to a different decider or to emulation.
+- **Language skew.** Accuracy is lower outside the primary training language. Declare `languages` on the binding and let the Pool route other languages to a different decider or to emulation. It is a ranking preference, not a hard filter: candidates strong in the request's language rank first, unlisted ones next, weak ones last. Emulation is used only where the role lists an emulating fallback; a weak-language decider is never silently swapped for a chat model.
 - **No explanations.** If a human needs a reason, the reason is the question, the band, and the probability, not prose from the model.
 
 ---
@@ -336,6 +340,6 @@ Use each vendor's client library directly in the consuming layer.
 
 - [model-pool/model-classes.md](../../core/model-pool/model-classes.md): the `decide` contract, output-guarantee ladder, roles (`gatekeeper`, `guard`, `router`, `skill-filter`, `memory-gate`), selection pipeline, route receipts.
 - [providers/README.md](./README.md): plugin shape, manifest slots, failover classification. Decision codecs follow the same runtime contract.
-- [tool-system/permissions.md](../../core/tool-system/permissions.md): classifier-assisted gating, where the `gatekeeper` answer lands.
+- [tool-system/automated-approvals.md](../../core/tool-system/automated-approvals.md): the approval reviewer, where the `gatekeeper` answer lands, and why its deny reason is a category rather than prose.
 - [surfaces/triggers/input-provenance.md](../../surfaces/triggers/input-provenance.md): the optional classifier-based injection layer.
 - [backends/computer-use](../computer-use/): per-action intent checks.

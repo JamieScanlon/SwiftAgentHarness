@@ -347,7 +347,7 @@ type CommandResult = {
   // Effects on session state
   sessionPatch?: {
     modelOverride?: ModelOverride | null
-    permissionMode?: PermissionMode
+    mode?: string                       // ModeProfile id; see conversation-manager/modes.md
     // ... extensible
   }
 

@@ -12,7 +12,9 @@ struct ConvoRequest: Codable {
     let interactionMode: String?
     /// Persisted mode profile id; when set without `interactionMode`, routing resolves policy from this id.
     let modeProfileID: String?
-    /// Optional initial working directory (trusted workspace root) for the conversation; defaults to the env-derived cwd when omitted.
+    /// Where the conversation's files live. Nothing is assumed when it is omitted.
+    let workspace: WorkspaceRequest?
+    /// The earlier way to name a workspace: a path on the Gateway's own disk. Ignored when `workspace` is present.
     let cwd: String?
 }
 

@@ -6,7 +6,7 @@ Treat the conversation's `state.mode` as an **id into a `ModeRegistry` of `ModeP
 
 The system prompt is assembled by the Context Engine each turn from a **sectioned template** (Identity / Capabilities / Constraints / Mode directive / Memory / Skills / Tool guidance / Attachments / Extra instructions). A profile's `context` slice plugs into specific sections — directive, suppressions, overrides — rather than blob-prepending a string.
 
-A `PermissionMode` registry (`default` / `plan` / `acceptEdits` / `bypassPermissions` / `dontAsk` / `auto`) plus `EnterPlanModeTool` / `ExitPlanModeTool` transition tools and a `prepareContextForPlanMode` hook are the closest single-binary-CLI realization, narrowed to the permission slice. The recommendation here generalizes that shape to all five inner-ring slices.
+A permission-mode registry (default / plan / accept-edits / bypass / don't-ask / auto) plus enter- and exit-plan-mode transition tools and a plan-mode context-preparation hook are the closest single-binary-CLI realization, narrowed to the permission slice. The recommendation here generalizes that shape to all five inner-ring slices.
 
 ---
 
@@ -54,6 +54,7 @@ type ModeProfile = {
     autoContinue?: boolean
     stopOnApprovalRequest?: boolean
     termination?: TerminationPolicy     // how the loop decides a turn is over
+    acceptsSteering?: boolean           // default true; false = mid-run input never steers this mode's runs (runs.md § Input admission)
   }
 
   // Model Pool reads this
@@ -146,7 +147,7 @@ Every consuming layer queries `registry.resolve(conv.state.mode)` at the start o
 
 **Context Engine** reads `.context` during the `assemble` phase to decide compaction policy, fill the Mode directive section of the system prompt, and decide which sections to emit at all. See "System-prompt assembly under modes" below for detail. See [../context-engine/](../context-engine/).
 
-**Agent Runtime** reads `.runtime` to bound iterations, decide autoContinue, and — via `.runtime.termination` — choose *how a turn ends*. Chat mode's `bare-message` policy stops on a no-tool-call turn (with `maxIterations: 1`, one input → one response → stop). Agent mode's `terminal-tool` policy continues until the model calls a halt-signal tool and recovers stalls via forced tool choice. Plan mode's `terminal-tool` policy halts on `exit_plan_mode` and parks on `stopOnApprovalRequest: true`. The runtime runs one generic loop over these as data — see [../agent-runtime/](../agent-runtime/).
+**Agent Runtime** reads `.runtime` to bound iterations, decide autoContinue, and — via `.runtime.termination` — choose *how a turn ends*. Chat mode's `bare-message` policy stops on a no-tool-call turn (with `maxIterations: 1`, one input → one response → stop). Agent mode's `terminal-tool` policy continues until the model calls a halt-signal tool and recovers stalls via forced tool choice. Plan mode's `terminal-tool` policy halts on `exit_plan_mode` and parks on `stopOnApprovalRequest: true`. The runtime runs one generic loop over these as data — see [../agent-runtime/](../agent-runtime/). `.runtime.acceptsSteering` is read by the Conversation Manager, not the runtime: it decides at admission whether mid-run input may steer this mode's runs, or must wait as a followup — see [runs.md § Input admission while a run is in flight](./runs.md#input-admission-while-a-run-is-in-flight-steering).
 
 **Model Pool** reads `.model.query` as the per-conversation default model query, composing with the conversation-level `routing.modelQuery` (mode is the default; per-conversation override wins). Plan mode might prefer a reasoning-strong model; chat mode a cheap fast one.
 
@@ -232,7 +233,7 @@ The assembled prompt lands as a `SystemPromptAssembly` checkpoint in `derivedEve
 
 ### Mode-transition hooks
 
-Some modes need to do work on enter or exit beyond what the per-turn slices express. Plan mode, for example, can run a `prepareContextForPlanMode` function on enter (sets up the plan file, attaches a plan-mode system message reminding the agent of the plan-file path) and a transition hook on exit (clears the plan-mode flag, archives the plan). The plan artifact these hooks provision has its own lifecycle contract — identity, fork/resume semantics, compaction survival, tiered recovery — specified in [planning.md](./planning.md).
+Some modes need to do work on enter or exit beyond what the per-turn slices express. Plan mode, for example, can run a context-preparation hook on enter (sets up the plan file, attaches a plan-mode system message reminding the agent of the plan-file path) and a transition hook on exit (clears the plan-mode flag, archives the plan). The plan artifact these hooks provision has its own lifecycle contract — identity, fork/resume semantics, compaction survival, tiered recovery — specified in [planning.md](./planning.md).
 
 The profile's `hooks.onEnter` and `hooks.onExit` are async functions the Conversation Manager runs synchronously around the mode change:
 
@@ -269,12 +270,12 @@ manager.update(conversationId, { state: { mode: "plan" } })
 The Manager:
 
 1. Validates the mode id against the registry. Unknown mode → reject.
-2. Checks `state.runStatus`. If `running`, **reject by default** — same family as the mid-run prompt-override anti-pattern. Optionally queue the change to take effect on the next turn (mark `state.pendingMode`; clear and apply it on `runStatus → idle`).
+2. Checks `state.runStatus`. If a run is in flight (`running`, `awaiting-approval` or `parked`, including a paused run), **reject by default**. A parked run is still mid-run, and its mode was resolved when it opened — same family as the mid-run prompt-override anti-pattern. Optionally queue the change to take effect on the next turn (mark `state.pendingMode`; clear and apply it on `runStatus → idle`).
 3. Runs the transition hooks per the sequence above.
 4. Appends a `ModeChangeMessage` to `rawEvents` so the switch is part of conversation history and survives branching.
 5. Emits `modeChanged` on `conversation/{id}/state` with both old and new mode for diffing.
 
-The next turn's projection is assembled fresh — there is no system-prompt or context cache that survives a mode change. The Engine's `assemble` consults the new profile.
+The next turn's projection is assembled from the new profile. Where the model's binding can encode in-history updates, the prompt delta (and any tool-set change) goes out as an update appended at the switch and the cached prefix survives; otherwise the switch collapses into a re-rendered prompt and costs one cache rebuild ([cache-aware-operations § in-history updates](../context-engine/cache-aware-operations.md#pinned-prompt-series-and-in-history-updates)). A tool-surface change (direct ↔ deferred ↔ code mode) is always a rebuild point.
 
 ```ts
 interface ModeChangeMessage extends Message {
@@ -290,7 +291,7 @@ interface ModeChangeMessage extends Message {
 
 ### Mode-callable transition tools
 
-A strong pattern: expose mode transitions as **tools the model can call**. `EnterPlanModeTool` and `ExitPlanModeTool` are tools whose only effect is to call `manager.update(...)` with the appropriate target mode (and run the hooks).
+A strong pattern: expose mode transitions as **tools the model can call**. `enter_plan_mode` and `exit_plan_mode` are tools whose only effect is to call `manager.update(...)` with the appropriate target mode (and run the hooks).
 
 This is the cleanest answer to "how does the agent know it's done planning?" — it calls the exit tool, the Runtime sees the mode flip, the next turn assembles under the new mode. The exit tool's prompt should make the contract explicit ("call this when your plan is complete; do not ask the user textually whether to proceed"). 
 
@@ -415,7 +416,7 @@ Treat each mode as a skill loaded by the Skills registry; switching modes loads 
 
 ### Permission-only modes (single-binary CLI alternative)
 
-A registry of named modes that *only* affect the permission slice — `default` / `plan` / `acceptEdits` / `bypassPermissions` / `dontAsk` / `auto`. Other slices (model selection, compaction, runtime bounds) are not part of the profile.
+A registry of named modes that *only* affect the permission slice — default / plan / accept-edits / bypass / don't-ask / auto. Other slices (model selection, compaction, runtime bounds) are not part of the profile.
 
 **When this works:** when permission policy is the dominant axis modes vary along. Permission modes capture nuanced auto-approval patterns without needing the full profile shape.
 
@@ -429,7 +430,7 @@ The recommendation here is "extend the permission-only pattern to all slices," n
 
 - **Mode as a hard-coded enum read via `switch` in every consuming layer.** Every new mode requires touching every layer. Generalizes badly. Use a registry of profiles whose slices each layer reads.
 - **Per-layer mode-name checks (`if (mode === 'plan') { ... }`) anywhere outside the registry resolution path.** The point of profiles is that layers don't know mode names. If you're string-comparing the mode id outside the Manager's hooks, you're undoing the abstraction.
-- **Mid-run mode change applied mid-stream.** Reject during `runStatus: running`, or queue for the next turn. Don't swap the system prompt or tool list while the model is generating. Same family as the prompt-override anti-pattern in the README.
+- **Mid-run mode change applied mid-stream.** Reject while a run is in flight (`running`, `awaiting-approval`, `parked`), or queue for the next turn. Don't swap the system prompt or tool list while the model is generating. Same family as the prompt-override anti-pattern in the README.
 - **Mode emits a synthetic "user message" instead of changing the system prompt.** Inserting `[user]: switching to plan mode now` into the conversation and hoping the model honors it. The model is much more likely to comply with a real system-prompt directive than a turn buried in history.
 - **Blob-prepending the system prompt.** Mode dumps a long string in front of whatever the harness already produced. Loses composition with memory, skills, and per-conversation overrides; the dump can contradict or override defaults silently. Use sectioned assembly with a Mode directive section and explicit suppressions.
 - **Mode change with no `ModeChangeMessage` in `rawEvents`.** History becomes opaque. Branching from before the change replays under the wrong mode. Auditing "when did this conversation switch to plan?" requires log-scraping. Persist the transition as a real event.

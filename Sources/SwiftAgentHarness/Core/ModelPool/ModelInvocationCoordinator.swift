@@ -291,6 +291,9 @@ public actor ModelInvocationCoordinator: ModelInvocationLifecycleTracking {
             promptCacheEstimatedSavingsUSD: observation.promptCacheEstimatedSavingsUSD,
             promptCacheValuesAreProviderReported: observation.promptCacheValuesAreProviderReported,
             promptCacheUnexpectedCacheWrite: observation.promptCacheUnexpectedCacheWrite,
+            promptCacheWriteTier: observation.promptCacheWriteTier,
+            promptCacheKeySent: observation.promptCacheKeySent,
+            usageKind: observation.usageKind,
             errorClass: observation.errorClass,
             errorCode: observation.errorCode,
             latencyMs: observation.latencyMs

@@ -3,19 +3,42 @@ import Foundation
 actor SubdirectoryHintTracker {
     private var visitedDirectories = Set<String>()
 
+    /// - Parameter root: What relative paths are relative to. Without it they are passed over, because the process's own
+    ///   directory has nothing to do with the conversation.
     func appendHintsIfNeeded(
         toolName: String,
         toolArgumentsJSON: String?,
         toolResultContent: String,
+        root: String? = nil,
         fileManager: FileManager = .default
     ) -> String {
-        guard isPathObservingTool(toolName) else { return toolResultContent }
-        let paths = extractPaths(from: toolArgumentsJSON)
-        guard !paths.isEmpty else {
-            return toolResultContent
+        let files = newInstructionFiles(toolName: toolName, toolArgumentsJSON: toolArgumentsJSON, root: root, fileManager: fileManager)
+        return Self.appending(files, to: toolResultContent)
+    }
+
+    /// Adds the files that pass the content scan.
+    static func appending(_ files: [(path: String, content: String)], to toolResultContent: String) -> String {
+        let hints = files.filter { ProjectInstructionContentScanner.scan($0.content).isClean }.map { file in
+            """
+[Subdirectory instruction hint from \(file.path)]
+\(ProjectInstructionLoader.truncateIfNeeded(file.content, path: file.path))
+"""
         }
-        var hints: [String] = []
-        for path in paths {
+        guard !hints.isEmpty else { return toolResultContent }
+        return toolResultContent + "\n\n" + hints.joined(separator: "\n\n")
+    }
+
+    /// The instruction files in directories this call is the first to touch.
+    func newInstructionFiles(
+        toolName: String,
+        toolArgumentsJSON: String?,
+        root: String?,
+        fileManager: FileManager = .default
+    ) -> [(path: String, content: String)] {
+        guard isPathObservingTool(toolName) else { return [] }
+        var files: [(path: String, content: String)] = []
+        for named in extractPaths(from: toolArgumentsJSON) {
+            guard let path = named.hasPrefix("/") ? named : root.map({ ($0 as NSString).appendingPathComponent(named) }) else { continue }
             let directory = pathIsDirectory(path, fileManager: fileManager)
                 ? path
                 : (path as NSString).deletingLastPathComponent
@@ -26,17 +49,10 @@ actor SubdirectoryHintTracker {
             let discovered = ProjectInstructionDiscovery.discoverInDirectory(normalized, fileManager: fileManager)
             for filePath in discovered {
                 guard let content = try? String(contentsOfFile: filePath, encoding: .utf8) else { continue }
-                let scan = ProjectInstructionContentScanner.scan(content)
-                guard scan.isClean else { continue }
-                let truncated = ProjectInstructionLoader.truncateIfNeeded(content, path: filePath)
-                hints.append("""
-[Subdirectory instruction hint from \(filePath)]
-\(truncated)
-""")
+                files.append((filePath, content))
             }
         }
-        guard !hints.isEmpty else { return toolResultContent }
-        return toolResultContent + "\n\n" + hints.joined(separator: "\n\n")
+        return files
     }
 
     func reset() {

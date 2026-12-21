@@ -124,6 +124,7 @@ public extension RouteReceipt {
         switch reason {
         case .band(let verdict): return "band:\(verdict.rawValue)"
         case .rangeGap: return "range-gap"
+        case .otherWinner: return "other-winner"
         case .untunedVersion: return "untuned-version"
         case .uncalibrated: return "uncalibrated"
         case .unavailableAnswer: return "unavailable-answer"

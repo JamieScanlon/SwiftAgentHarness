@@ -16,6 +16,7 @@ struct HarnessConfigurationSetBuilderTests {
         #expect(built.modelPoolBudget == baseline.modelPoolBudget)
         #expect(built.modelPoolFailover == baseline.modelPoolFailover)
         #expect(built.modelPoolProviderPreference == baseline.modelPoolProviderPreference)
+        #expect(built.modelPrices == .none)
         #expect(built.trustPolicy.mode == baseline.trustPolicy.mode)
         #expect(built.toolPolicy.parallelDispatchEnabled == baseline.toolPolicy.parallelDispatchEnabled)
     }

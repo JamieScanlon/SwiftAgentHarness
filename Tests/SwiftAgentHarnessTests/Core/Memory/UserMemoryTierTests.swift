@@ -12,8 +12,7 @@ struct UserMemoryTierTests {
 
         let userDir = try AgentMemoryPathResolver.resolveUserMemoryDirectory()
         let projectDir = try AgentMemoryPathResolver.resolveMemoryDirectory(
-            canonicalGitRoot: root.path,
-            cwd: root.path
+            projectKey: AgentMemoryPathResolver.pathKey(canonicalGitRoot: root.path, cwd: root.path)
         )
 
         #expect(userDir.path.contains("/memory/user"))

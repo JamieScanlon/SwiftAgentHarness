@@ -18,6 +18,9 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
     private let subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing
     private let subAgentCompletion: any SubAgentCompletionIngressServicing
     private let computerUse: ComputerUseInstallation?
+    private let secrets: SecretsService?
+    private let projects: ProjectsService?
+    private let devices: DevicesAPIService?
 
     init(
         catalog: any ConversationCatalogServicing,
@@ -29,8 +32,14 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         policy: any ConversationToolModePolicyServicing,
         subAgentLifecycle: any SubAgentLifecycleOrchestrationServicing,
         subAgentCompletion: any SubAgentCompletionIngressServicing,
-        computerUse: ComputerUseInstallation? = nil
+        computerUse: ComputerUseInstallation? = nil,
+        secrets: SecretsService? = nil,
+        projects: ProjectsService? = nil,
+        devices: DevicesAPIService? = nil
     ) {
+        self.devices = devices
+        self.projects = projects
+        self.secrets = secrets
         self.catalog = catalog
         self.controlPlane = controlPlane
         self.lifecycle = lifecycle
@@ -127,6 +136,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         await catalog.registryOwnerAccountID()
     }
 
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber {
+        catalog.secretScrubber(ownerAccountID: ownerAccountID)
+    }
+
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
         await catalog.latestTranscriptSequence(conversationID: conversationID)
     }
@@ -171,7 +184,7 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?
+        workspace: WorkspaceRef?
     ) async throws -> UUID {
         try await controlPlane.createConversation(
             with: selectedModel,
@@ -181,7 +194,8 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: modeProfileID,
-            cwd: cwd,
+            workspace: workspace,
+            originTrust: .userDirect,
             lineageKind: .root,
             origin: .user
         )
@@ -259,6 +273,22 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         computerUse.map(ComputerUseControlService.init)
     }
 
+    func apiSecrets() async -> SecretsService? {
+        secrets
+    }
+
+    func apiDevices() async -> DevicesAPIService? {
+        devices
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        projects
+    }
+
+    func apiApprovalApprovers() async -> [ApprovalApprover] {
+        await policy.approvalApprovers()
+    }
+
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
         if let blob = await catalog.conversationBlob(conversationID: conversationID, blobID: blobID) { return blob }
         return await apiComputerUseControl()?.runBlob(conversationID: conversationID, blobID: blobID)
@@ -287,7 +317,10 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON? = nil
+        arguments: JSON? = nil,
+        decidedBy: ApprovalDeciderIdentity? = nil,
+        expiresAt: Date? = nil,
+        approvalID: String? = nil
     ) async throws {
         guard await catalog.getConversation(id: conversationID) != nil else {
             throw APILayerConversationRouteError.conversationNotFound
@@ -301,7 +334,48 @@ public final class APILayerConversationAdapter: APILayerConversationManaging, Se
             source: source,
             reason: reason,
             durable: durable,
-            arguments: arguments
+            arguments: arguments,
+            decidedBy: decidedBy,
+            expiresAt: expiresAt,
+            approvalID: approvalID
+        )
+    }
+
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        try await policy.listStandingGrants(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        try await policy.listDeniedAutomationOperations(automationID: automationID, ownerAccountID: ownerAccountID)
+    }
+
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        try await policy.allowDeniedAutomationOperation(
+            id: id, decidedBy: decidedBy, expiresAt: expiresAt, ownerAccountID: ownerAccountID
+        )
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        try await policy.revokeStandingGrant(id: id, by: actor, ownerAccountID: ownerAccountID)
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool {
+        guard await catalog.getConversation(id: conversationID) != nil else {
+            throw APILayerConversationRouteError.conversationNotFound
+        }
+        return try await policy.overruleReviewerDenial(
+            conversationID: conversationID, toolName: toolName, arguments: arguments, route: route, decidedBy: decidedBy
         )
     }
 

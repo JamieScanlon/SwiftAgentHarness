@@ -57,6 +57,22 @@ enum ExternalContentEnvelope {
         content.contains(boundaryMarkerPrefix)
     }
 
+    /// The sanitized content inside an envelope, without its preamble and markers; nil when `content` isn't one.
+    static func unwrapped(_ content: String) -> String? {
+        guard let open = content.range(of: boundaryMarkerPrefix),
+              let idEnd = content.range(of: "\">>>", range: open.upperBound..<content.endIndex)
+        else { return nil }
+        let boundaryID = content[open.upperBound..<idEnd.lowerBound]
+        let closing = "<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"\(boundaryID)\">>>"
+        guard let close = content.range(of: closing, options: .backwards, range: idEnd.upperBound..<content.endIndex) else {
+            return nil
+        }
+        var inner = content[idEnd.upperBound..<close.lowerBound]
+        if inner.hasPrefix("\n") { inner = inner.dropFirst() }
+        if inner.hasSuffix("\n") { inner = inner.dropLast() }
+        return String(inner)
+    }
+
     static func wrap(_ content: String, options: ExternalContentEnvelopeOptions) -> String {
         let boundaryID = randomHexID()
         var parts: [String] = []

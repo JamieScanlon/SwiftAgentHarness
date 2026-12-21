@@ -10,7 +10,7 @@ The prescriptive shape:
 2. **An approval is just a `MessagePresentation`.** Because the [portable presentation vocabulary](./README.md) already includes a `buttons` block, an approval request rides the same portable-output path as any message: describe it once, render it natively, degrade it to text. There is no separate "approval rendering" subsystem.
 3. **Native control where the surface can; a `/approve` text fallback everywhere.** Interactive cards/buttons on capable platforms (via the channel's `approvalCapability` slot or a terminal overlay); a chat `/approve` command as the universal floor. The runtime prompt is told to rely on native UI first and fall back to text.
 4. **Core owns the approval lifecycle; the surface owns only presentation and transport.** Request filtering, routing, dedupe, expiry, and "this approval went to your DMs" reroute notices are core's. The surface maps the request to a native payload, delivers it, and reports the decision back.
-5. **One decision vocabulary.** `allow-once | allow-always | deny | timeout | cancelled`, plus a declared `timeoutBehavior` (`allow` or `deny`) so an unanswered request resolves deterministically. `allow-always` writes a persisted permission rule; `allow-once` does not.
+5. **One decision vocabulary.** `allow-once | allow-always | deny | timeout | cancelled`, plus a declared `timeoutBehavior` (`allow` or `deny`) so an unanswered request resolves deterministically. `allow-always` writes a persisted permission rule (on an automation's approval, a [standing grant](../../core/tool-system/automated-approvals.md#standing-grants-approve-recurring-work-once) for that automation's exact operation); `allow-once` does not. Every decision records *who* decided (a person, the reviewer, a grant, a rule), and a call that ran without a prompt shows which.
 6. **The rich per-tool data travels as presentation content, not as a surface-coupled widget.** A file-edit diff becomes presentation blocks the classifier emits; it does *not* become a `FileEditPermissionRequest` component that only one renderer understands.
 
 The producer describes the approval once; core guarantees a conservative text rendering for any surface that can't do better. Beautiful per-tool, per-surface approval cards are the thing to *not* build — see [Alternatives](#per-tool-permission-components-the-cautionary-tale).
@@ -58,6 +58,8 @@ When the justification is visual, as for a computer-use click, the card adds an 
 
 Because this is the *same* `MessagePresentation` an ordinary agent message uses, it flows through the *same* outbound path: the surface's `renderPresentation` maps it to a native card (Block Kit, an inline keyboard, an Adaptive Card, a terminal overlay with selectable buttons), and **core's text fallback** renders it conservatively when the surface can't — title as a line, the command inline, the choices listed as "`/approve` to allow, `/deny` to reject." No producer ever branches on surface type; no surface needs an approval-specific rendering path distinct from its message-rendering path.
 
+**One block breaks the degradation rule.** A credential request carries a `secret-input` block ([secrets § The masked prompt](../../backends/secrets/README.md#the-masked-prompt-is-a-presentation-block)). A surface that can render a masked field with direct transport to the harness renders it. Everywhere else, core degrades it to **a link to a trusted surface**, never to text, and a plain-text reply is never captured as the answer. The submitted value goes to the secret store on its own request path, not through the conversation's events.
+
 This is why approval delivery can be portable while approval classification stays per-tool: the *classification* carries tool-specific richness, but it's expressed in a *surface-agnostic* presentation that every renderer already knows how to degrade.
 
 ### Native control, with a universal `/approve` fallback
@@ -89,12 +91,20 @@ This keeps a new surface cheap: implement render + deliver + report-decision, in
 Normalize every surface's input to one set of outcomes:
 
 - `allow-once` — permit this call only.
-- `allow-always` — permit and **persist a permission rule** so future matching calls auto-approve (scope it: this exact command, this tool, this directory — the rule shape lives at the [Tool System](../../core/tool-system/permissions.md) layer).
+- `allow-always` — permit and **persist a permission rule** so future matching calls auto-approve (scope it: this exact command, this tool, this directory — the rule shape lives at the [Tool System](../../core/tool-system/permissions.md) layer). On an automation's approval, where *allow always* mints a [standing grant](../../core/tool-system/automated-approvals.md#standing-grants-approve-recurring-work-once), it may carry an `expiresAt` the person chose. Ordinary allow-always rules carry no expiry and last until revoked.
 - `deny` — reject this call; the model gets a tool error it can react to.
 - `timeout` — no answer within `timeoutMs`; resolved by `timeoutBehavior` (`allow` or `deny`, declared per request — default `deny` for anything destructive).
 - `cancelled` — the turn was cancelled out from under the request.
 
-A surface collects a button click or a slash command and maps it to one of these; core applies it. `allow-always` is the only outcome with persistence, and it's why the decision is richer than a boolean — "yes" and "yes, and stop asking" are different facts.
+A surface collects a button click or a slash command and maps it to one of these; core applies it. `allow-always` is the only outcome with persistence, and it's why the decision is richer than a boolean — "yes" and "yes, and stop asking" are different facts. A free-text reply such as "yes" in the conversation is never mapped to a decision: it is a message to the agent, not an answer to the card.
+
+Not every call that needed approval produces a card. A [prior decision or the reviewer](../../core/tool-system/automated-approvals.md) may settle it first, and the surface has four jobs for those cases:
+
+- **Provenance on the activity line.** A call that ran without a prompt shows one line naming what let it through ("ran under rule `exec(npm test)` in project settings", "standing grant for Nightly report, use 14", "cleared by the approval reviewer"), linked to the rule or ledger row so the user can revoke it from where they noticed it.
+- **Reviewer denials are notices, not cards.** A denial does not block anything and asks nothing. It appears as a non-blocking notice with the operation and the reason. For principals with approval authority over the call it may carry one *allow once* control, which records a person's decision over the reviewer's and never offers *allow always*.
+- **Breaker escalations show the streak.** When consecutive reviewer denials hand a call to a person, the card lists each denied operation and its reason above the choices, so the person decides about the pattern rather than only the last attempt.
+- **Automation approvals state what *allow always* mints.** An approval raised by an automation's run goes to the owner's approval surfaces, not into the channel the automation announces to (the people there can't approve, and the card would repeat on every occurrence), and at most one card per automation is pending. Its card carries a scope line ("*Always allow* lets Nightly report run `git pull --ff-only` in `~/reports` on every future run, until you revoke it or the automation changes"), may offer an expiry choice beside *allow always*, and offers only *allow once* and *deny* for operations that can't be granted. Surfaces that can host settings show the standing-grant ledger (automation, exact operation, minted by, use count, state) with a revoke action per row.
+
 
 ### Rich data as content, not as a widget
 
@@ -136,6 +146,10 @@ The thin alternative: instead of per-tool components or an approval capability, 
 
 - **The model narrating text prompts on a button surface.** "Type yes to continue" is redundant and confusing where a native card is delivered. Tell the runtime to assume native delivery and let the surface own the affordance.
 
+- **Treating a chat reply as a decision.** Resolving a pending approval because the user typed "yes" lets any message in the conversation, including a quoted or forwarded one, answer a card. Decisions come from the card's controls or `/approve`, bound to the request id.
+
+- **Silent automated approvals.** A flagged call that ran under a rule, a grant or the reviewer, with nothing on the surface, looks like a bypass. Show the provenance line.
+
 - **Per-channel approval follow-up messages.** Channels each emitting their own "approval went elsewhere" notices produces duplicates and drift. Core owns reroute notices, aggregating actual deliveries before posting back to the origin.
 
 - **Losing the rich justification in the name of portability.** Portability is not an excuse to show a bare "Approve tool call?" Carry the diff/command/URL as presentation content so every surface shows *why*, degrading gracefully rather than omitting.
@@ -146,8 +160,10 @@ The thin alternative: instead of per-tool components or an approval capability, 
 
 - [Interface README](./README.md) — § Rec 6–7 (classification vs delivery), the `MessagePresentation` vocabulary (`buttons` block), `presentationCapabilities`, core-owned text fallback.
 - [Tool System permissions](../../core/tool-system/permissions.md) — where approval is *classified* and where persisted permission rules (`allow-always`) live.
+- [Automated approvals](../../core/tool-system/automated-approvals.md) — the reviewer's verdicts and denial reasons, the breaker, standing grants and their ledger, provenance notes.
 - [Execution Environments](../../backends/execution-environments/) — the exec-approval argument this page's split mirrors.
 - [channels.md](./channels.md) — the `approvalCapability` slot, native card delivery, and the `/approve` floor.
 - [tui.md](./tui.md) — approval as a terminal overlay.
 - [Extensibility](../../cross-cutting/extensibility/) — the `before_tool_call` `requireApproval` return and the `onResolution` decision callback (the plugin-driven approval path).
 - [canvas.md](./canvas.md) — when an approval wants richer interactive UI than buttons (agent-hosted web UI).
+- [Secrets](../../backends/secrets/README.md) — the `secret-input` block, its link-only fallback, and card-fill confirmations.

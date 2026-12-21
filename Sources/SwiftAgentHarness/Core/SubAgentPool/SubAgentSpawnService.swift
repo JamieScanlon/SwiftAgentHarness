@@ -315,8 +315,9 @@ public actor SubAgentSpawnService {
                 selectionBehavior: selectionBehavior,
                 childLineageKind: .subAgent
             )
+            // A child loads its own deferred tools: the parent's loaded set says nothing about the child's task.
             let meta = metadataBySettingSubAgentDepth(
-                launchPlan.request.metadata ?? parentConversation.metadata,
+                DeferredToolLoading.replacingLoadedToolNames([], in: launchPlan.request.metadata ?? parentConversation.metadata),
                 depth: parentDepth + 1,
                 lifecycleID: lifecycleID,
                 delegateToolName: launchPlan.delegationContext.delegateToolName,
@@ -770,6 +771,17 @@ public actor SubAgentSpawnService {
                 $0.harnessTypeRaw == RunLifecycleTranscriptMarkerKind.run_cancelled.rawValue
             }
             guard !wasCancelled else { continue }
+            // Restart recovery decided each interrupted child run. A child continued under its parent's delegation
+            // is reported once, by the process that continued it, and keeps running.
+            let scan = TranscriptRecoveryScan(entries: entries)
+            let latestOrphan = scan.orphanedByRunID.values.max { ($0.recoveredAt ?? $0.createdAt) < ($1.recoveredAt ?? $1.createdAt) }
+            let action = latestOrphan?.recovery?.action
+            let continued = latestOrphan.map { scan.continuationByContinuedRunID[$0.runId] != nil } ?? false
+            if continued {
+                let queue = await deps.persistenceDomain.pendingInputQueueStore()
+                let inFlight = (try? queue.load(conversationID: conversation.id))?.inFlight
+                guard inFlight?.continueCause == .restart, inFlight?.processEpoch == deps.restartRecovery.epoch else { continue }
+            }
             let delegateToolName = object["subAgentDelegateToolName"]?.literalValue as? String
             let handleID = object["subAgentAsyncHandleID"]?.literalValue as? String
             let orphanError = "gateway_restart_orphan"
@@ -779,19 +791,20 @@ public actor SubAgentSpawnService {
                 childConversationID: conversation.id,
                 delegateToolName: delegateToolName,
                 asyncHandleID: handleID,
-                phase: .orphaned,
-                eventTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
-                error: orphanError,
+                phase: continued ? .running : .orphaned,
+                eventTrustLevel: TrustLevel.unknownParty.rawValue,
+                error: continued ? nil : orphanError,
                 runtimeLifecycleEvent: RuntimeLifecycleEventPayload(
                     name: .subagentOrphaned,
                     conversationID: parentConversationID,
                     toolName: delegateToolName,
                     policyReason: orphanError,
-                    originTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                    originTrustLevel: TrustLevel.unknownParty.rawValue,
                     childConversationID: conversation.id,
                     delegateHandleID: lifecycleRaw,
                     toolCallID: handleID,
                     source: "subagent.pool.orphan",
+                    recoveryAction: action,
                     updatedAt: Date()
                 ),
                 updatedAt: Date()

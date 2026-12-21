@@ -180,7 +180,7 @@ struct ValidatedWebhookRoute: Sendable {
         let ceiling = policy.maxTrust(for: authority.creator, kind: .webhook)
         let trust = RegistrationTrustRank.clamp(existing?.trust ?? .knownParty, ceiling: ceiling)
 
-        let route = WebhookRoute(
+        var route = WebhookRoute(
             name: name,
             secret: secret,
             signatureScheme: spec.signatureScheme,
@@ -204,6 +204,10 @@ struct ValidatedWebhookRoute: Sendable {
             createdAtMs: existing?.createdAtMs ?? Int64(now.timeIntervalSince1970 * 1000),
             updatedAtMs: Int64(now.timeIntervalSince1970 * 1000)
         )
+        if let existing {
+            route.definitionGeneration = existing.resolvedDefinitionGeneration
+                + (route.isSubstantivelyDifferent(from: existing) ? 1 : 0)
+        }
 
         // Deliver-only was previously only checked at ingest, so a misconfigured route was accepted
         // and then failed on every delivery. Check it where the mistake is made.

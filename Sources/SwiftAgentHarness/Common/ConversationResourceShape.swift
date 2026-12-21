@@ -23,6 +23,10 @@ public enum ConversationResourceRunStatus: String, Codable, Sendable, CaseIterab
     case running
     case awaitingApproval
     case errored
+    /// Restart recovery is waiting to check the interrupted run's requester; the run holds no runtime.
+    case recovering
+    /// The run is parked on a durable wait; it holds no runtime.
+    case parked
 }
 
 // MARK: - Prompt
@@ -150,11 +154,11 @@ public struct ConversationAttachmentDescriptor: Codable, Sendable, Equatable, Id
     public var byteSize: Int64?
     public var addedAt: Date?
     public var addedBy: ConversationAttachmentAddedBy?
-    /// Raw trust class string for forward-compatible storage/wire semantics.
+    /// The stored ``TrustLevel``, as a string so older rows still decode.
     public var trustRaw: String?
-    /// Typed trust helper for known classes (`nil` for unknown or missing raw values).
-    public var typedTrust: AttachmentInputTrust? {
-        get { AttachmentInputTrustCodec.typedTrust(from: trustRaw) }
+    /// The trust level of whoever supplied the attachment; `nil` if none was recorded.
+    public var trust: TrustLevel? {
+        get { TrustLevel.decoding(storedAttachment: trustRaw) }
         set { trustRaw = newValue?.rawValue }
     }
 
@@ -177,7 +181,7 @@ public struct ConversationAttachmentDescriptor: Codable, Sendable, Equatable, Id
         self.byteSize = byteSize
         self.addedAt = addedAt
         self.addedBy = addedBy
-        self.trustRaw = AttachmentInputTrustCodec.sanitizedInputTrustRaw(trustRaw)
+        self.trustRaw = TrustLevel.decoding(storedAttachment: trustRaw)?.rawValue
     }
 }
 

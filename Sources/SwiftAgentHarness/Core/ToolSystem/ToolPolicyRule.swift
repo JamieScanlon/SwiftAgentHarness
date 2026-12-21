@@ -42,7 +42,8 @@ public enum ToolPolicyRule: Sendable, Equatable, Hashable, Codable {
         case .groupAlias(let id):
             return "group:\(id)"
         case .argumentMatcher(let toolName, let pattern):
-            let escaped = pattern.replacingOccurrences(of: "(", with: "\\(")
+            let escaped = pattern.replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "(", with: "\\(")
                 .replacingOccurrences(of: ")", with: "\\)")
             return "\(toolName)(\(escaped))"
         }

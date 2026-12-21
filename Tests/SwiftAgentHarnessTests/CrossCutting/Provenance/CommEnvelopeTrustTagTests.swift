@@ -2,42 +2,26 @@ import Testing
 @testable import SwiftAgentHarness
 
 struct CommEnvelopeTrustTagTests {
-    @Test func messageInputTrustMapping() {
-        let omitted = CommEnvelopeTrustTag.fromMessageInputTrustRaw(nil)
-        #expect(omitted.trustClass == .restricted)
-        #expect(omitted.originTrust == .unknownParty)
-
-        let direct = CommEnvelopeTrustTag.fromMessageInputTrustRaw("direct_user_entry")
-        #expect(direct.trustClass == .trusted)
-        #expect(direct.originTrust == .userDirect)
-
-        let scripted = CommEnvelopeTrustTag.fromMessageInputTrustRaw("scripted")
-        #expect(scripted.trustClass == .restricted)
-        #expect(scripted.originTrust == .userDeferred)
-
-        let unknown = CommEnvelopeTrustTag.fromMessageInputTrustRaw("custom_sender")
-        #expect(unknown.trustClass == .restricted)
-        #expect(unknown.originTrust == .unknownParty)
-    }
-
-    @Test func subAgentTrustMapping() {
-        let known = CommEnvelopeTrustTag.fromSubAgentTrustRaw("known-party")
-        #expect(known.trustClass == .trusted)
-        #expect(known.originTrust == .knownParty)
-
-        let unknown = CommEnvelopeTrustTag.fromSubAgentTrustRaw("unknown-party")
-        #expect(unknown.trustClass == .restricted)
-        #expect(unknown.originTrust == .unknownParty)
+    @Test("A tag's class follows from its trust level, whichever name the level was stored under")
+    func storedMapping() {
+        let expected: [(String?, CommEnvelopeTrustClass, TrustLevel)] = [
+            (nil, .restricted, .unknownParty),
+            ("direct_user_entry", .trusted, .userDirect),
+            ("user-direct", .trusted, .userDirect),
+            ("scripted", .restricted, .userDeferred),
+            ("user-deferred", .restricted, .userDeferred),
+            ("known-party", .trusted, .knownParty),
+            ("unknown-party", .restricted, .unknownParty),
+            ("custom_sender", .restricted, .unknownParty),
+            ("system", .trusted, .system),
+        ]
+        for (raw, trustClass, originTrust) in expected {
+            #expect(CommEnvelopeTrustTag(stored: raw) == CommEnvelopeTrustTag(trustClass: trustClass, originTrust: originTrust))
+        }
     }
 
     @Test func floorChoosesMostRestrictiveClassAndOrigin() {
-        let tags: [CommEnvelopeTrustTag] = [
-            CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .system),
-            CommEnvelopeTrustTag(trustClass: .trusted, originTrust: .knownParty),
-            CommEnvelopeTrustTag(trustClass: .restricted, originTrust: .userDeferred),
-        ]
-        let result = CommEnvelopeTrustTag.mostRestrictive(tags)
-        #expect(result.trustClass == .restricted)
-        #expect(result.originTrust == .userDeferred)
+        let tags = [TrustLevel.system, .knownParty, .userDeferred].map(CommEnvelopeTrustTag.init(originTrust:))
+        #expect(CommEnvelopeTrustTag.mostRestrictive(tags) == CommEnvelopeTrustTag(originTrust: .userDeferred))
     }
 }

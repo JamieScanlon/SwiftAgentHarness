@@ -7,6 +7,15 @@ enum ConversationEventKind: String {
     case messageAppended = "message_appended"
     /// Raw-stream durability marker when interaction mode / phase changes (harness mode history).
     case interactionModeChanged = "interaction_mode_changed"
+    /// The conversation was pointed at another workspace (`WorkspaceChangedEventPayload`), so history shows which
+    /// machine each turn worked against.
+    case workspaceChanged = "workspace_changed"
+    /// Deferred tools loaded into the conversation (`DeferredToolsLoadedEventPayload`). Branches rebuild their loaded
+    /// set from these, up to the fork point.
+    case deferredToolsLoaded = "deferred_tools_loaded"
+    /// A successful code-mode program's store writes (`CodeModeStoreCommittedEventPayload`). The store is folded from
+    /// these, so it survives compaction and a branch sees it as it was at the fork point.
+    case codeStoreCommitted = "code_store_committed"
     /// Turn summary for UI projection (`SummaryCreatedEventPayload`).
     case turnSummaryEvent = "turn_summary_event"
     case turnFinalized = "turn_finalized"
@@ -133,6 +142,15 @@ struct ToolAuditLifecycleEventPayload: Codable, Sendable {
     let executionIsolationLevel: String?
     let source: String?
     let createdAt: Date
+    /// Set for a nested call: the call it ran under.
+    var parentToolCallID: String? = nil
+    /// The automated decision's typed reason, on `tool.dispatched` and `approval.*` audit rows.
+    var approval: ApprovalDecisionDetail? = nil
+    var approvalPlacement: ToolCallPlacement? = nil
+    /// Who answered an approval, and on which device.
+    var approvalDecidedBy: ApprovalDeciderIdentity? = nil
+    /// The machine the step ran on. Absent in rows written before devices existed.
+    var deviceId: String? = nil
 }
 
 struct ToolUsageSummaryEventPayload: Codable, Sendable {
@@ -218,6 +236,47 @@ struct CompletionAnnounceEventPayload: Codable, Sendable {
         self.pendingNotification = pendingNotification
         self.createdAt = createdAt
     }
+}
+
+struct DeferredToolsLoadedEventPayload: Codable, Sendable, Equatable {
+    var toolNames: [String]
+    /// `search` or `direct-call`.
+    var via: String
+    var queries: [String]
+    /// The tier of the directory the model was shown.
+    var tier: Int?
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case trigger
+    }
+
+    init(toolNames: [String], via: String, queries: [String], tier: Int? = nil) {
+        self.toolNames = toolNames
+        self.via = via
+        self.queries = queries
+        self.tier = tier
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        toolNames = try container.decode([String].self, forKey: .toolNames)
+        queries = try container.decode([String].self, forKey: .queries)
+        tier = try container.decodeIfPresent(Int.self, forKey: .tier)
+        if let via = try container.decodeIfPresent(String.self, forKey: .via) {
+            self.via = via
+        } else {
+            let trigger = try decoder.container(keyedBy: LegacyCodingKeys.self).decode(String.self, forKey: .trigger)
+            via = trigger == "direct_call" ? "direct-call" : trigger
+        }
+    }
+}
+
+struct WorkspaceChangedEventPayload: Codable, Sendable, Equatable {
+    /// `nil` when the conversation had no workspace before.
+    var from: WorkspaceRef?
+    var to: WorkspaceRef
+    /// `patch`, or `ambient` when the host's own directory was used.
+    var initiatedBy: String
 }
 
 struct InteractionModeChangedEventPayload: Codable, Sendable, Equatable {

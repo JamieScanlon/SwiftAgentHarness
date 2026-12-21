@@ -196,9 +196,7 @@ enum ToolPolicyAvailabilityExplainer {
             record(.escalation, .pass)
         }
 
-        let toolIsReadOnly = ToolCallCapabilityClassifier.isPolymorphic(entry.name)
-            ? true
-            : (entry.effectClass == .readOnly)
+        let toolIsReadOnly = entry.isReadOnlyForTurnApproval
         let requiresApproval = toolPolicy.requiresApproval(
             toolName: entry.name,
             context: modePolicyContext,
@@ -212,7 +210,7 @@ enum ToolPolicyAvailabilityExplainer {
         let delegatePermissionPolicy = isDelegateTool
             ? (subAgentToolClassifier?.permissionPolicy(for: entry) ?? .askUser)
             : nil
-        let approvalRequiredByDelegationRoute = isDelegateTool && delegatePermissionPolicy != .auto
+        let approvalRequiredByDelegationRoute = delegatePermissionPolicy == .askUser
         let approvalRequiredFinal = requiresApproval || isElevated || approvalRequiredByDelegationRoute
         let approvalGranted = ToolNamePolicyNormalization.setContains(
             configuration.preApprovedToolNames,

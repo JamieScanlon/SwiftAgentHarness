@@ -11,12 +11,12 @@ The prescriptive shape:
 3. **Two hook systems, deliberately kept distinct.** *Internal hooks* (`HOOK.md` + `handler.ts`, filesystem-discovered, operator-installed) fire on command and Gateway lifecycle events. *Plugin SDK hooks* (`api.on(event, handler, { priority })`, in-process, registered in code) intercept the agent turn, tool calls, message flow, and sub-agent routing. They have different trust boundaries, different catalogs, and different audiences; collapsing them into one mechanism loses both.
 4. **Hook semantics: descending priority, terminal block, decision-vs-observation typing.** Handlers run sequentially in descending `priority`; same-priority preserves registration order. A small set of hooks accept a *decision* (block / cancel / override / `requireApproval`); the rest are observation-only. The decision-vs-observation split is in the type, so a plugin can't accidentally mutate from an observation hook.
 5. **Multi-bundle loader that normalizes without importing.** One loader auto-detects native, Codex, Claude, and Cursor bundle layouts and maps each into the *same* registry (skills, commands, hook packs, MCP servers, LSP defaults) **without importing the bundle's runtime code**. Compatibility is a content-mapping problem, not a runtime-emulation problem — the trust boundary stays narrow.
-6. **MCP as both client and server.** The harness is an MCP *client* (it launches stdio / connects HTTP servers and exposes their tools to the model through the [Tool System](../../core/tool-system/)) and an MCP *server* (the Gateway exposes endpoints other agents call). Tool catalogs are sorted deterministically before registration so upstream `listTools()` reordering doesn't thrash the prompt-cache tool block.
+6. **MCP as both client and server.** The harness is an MCP *client* (it launches stdio / connects HTTP servers and exposes their tools to the model through the [Tool System](../../core/tool-system/)) and an MCP *server* (the Gateway exposes endpoints other agents call). Tool catalogs are sorted deterministically before registration so upstream `listTools()` reordering doesn't thrash the prompt-cache tool block. The client speaks both protocol eras (session-based and stateless), detected per server, and projects every result to text and images once, before it is persisted, so one unusual block from a server can't break every later turn; see [`./mcp-client.md`](./mcp-client.md).
 7. **Packaging, distribution, and trust are the registry's job, not core's.** A skills/plugins registry owns provenance, version pinning, and security review. A bundled scanner runs on installer metadata and skill code at install time; `critical` findings block by default; a `before_install` hook lets a plugin observe or veto. Untrusted skills run sandboxed by default.
 
 The recommended shape treats *registration* (what a plugin provides), *validation* (what the manifest declares before code runs), *interception* (the two hook systems), and *distribution* (registry, scan, trust) as four orthogonal concerns. Conflating any two is where extensibility systems calcify: a base-class plugin model can't express partial capability; a hook system without a decision/observation split can't be reasoned about; a loader that imports bundle code to inspect it can't keep a narrow trust boundary.
 
-Slash commands are broken out as their own page — see [`./slash-commands.md`](./slash-commands.md). The telemetry hook points this page enumerates feed [Observability](../observability/); the capability slots it registers are detailed on [Providers](../../backends/providers/) (model/media slots) and [Interface](../../surfaces/interface/) (channel/surface slots).
+Slash commands are broken out as their own page — see [`./slash-commands.md`](./slash-commands.md). The MCP client (protocol eras, server input requests, catalog freshness, result projection) is on [`./mcp-client.md`](./mcp-client.md). The telemetry hook points this page enumerates feed [Observability](../observability/); the capability slots it registers are detailed on [Providers](../../backends/providers/) (model/media slots) and [Interface](../../surfaces/interface/) (channel/surface slots).
 
 ---
 
@@ -97,7 +97,7 @@ Two guardrails worth stating as invariants. **Reserved admin namespaces stay adm
 Two systems — see [§Two hook systems](#two-hook-systems-kept-distinct). The plugin-SDK catalog, with **bold** = accepts a decision:
 
 ```
-Agent turn:    before_model_resolve, before_prompt_build, before_agent_start(compat),
+Agent turn:    before_model_resolve, before_prompt_build(compat), before_agent_start(compat),
                *before_agent_reply, agent_end
 Conversation:  model_call_started/ended, llm_input, llm_output
 Tools:         *before_tool_call, after_tool_call, *tool_result_persist, *before_message_write
@@ -107,6 +107,8 @@ Sessions:      session_start/end, before_compaction, after_compaction, before_re
 Subagents:     subagent_spawning, subagent_delivery_target, subagent_spawned, subagent_ended
 Lifecycle:     gateway_start, gateway_stop, *before_install
 ```
+
+Hooks marked `(compat)` exist for migrating older plugins only. In particular, `before_prompt_build` must not hand a plugin the assembled prompt string to mutate: new plugins contribute named sections through the prompt-composition seams ([system-prompt-composition.md](../../core/context-engine/system-prompt-composition.md)).
 
 The internal `HOOK.md` catalog is smaller and operator-facing: `command:new`, `command:reset`, `command:stop`, `command`, `session:compact:before`, `session:compact:after`, `session:patch`, `agent:bootstrap`, `gateway:startup`, `message:received`, `message:transcribed`, `message:preprocessed`, `message:sent`.
 
@@ -180,7 +182,7 @@ Two reasons this is the right factoring. First, it lets the harness *consume the
 
 Treat MCP as a first-class, bidirectional integration, not a tool sub-feature.
 
-- **Client.** The harness launches stdio MCP servers (child process) or connects to HTTP MCP servers, lists their tools, and exposes them through the [Tool System](../../core/tool-system/) as ordinary dispatch targets — subject to the same approval and denylist machinery as native tools (`tools.deny: ["bundle-mcp"]` opts an agent out). Capability changes mid-session are reloadable as deltas. **Sort the tool catalog deterministically before registration** so an upstream server reordering its `listTools()` response doesn't invalidate the prompt-cache tool block — a real, easy-to-miss cache-thrash bug.
+- **Client.** The harness launches stdio MCP servers (child process) or connects to HTTP MCP servers, lists their tools, and exposes them through the [Tool System](../../core/tool-system/) as ordinary dispatch targets — subject to the same approval and denylist machinery as native tools (`tools.deny: ["bundle-mcp"]` opts an agent out). It speaks both MCP eras, the `initialize`-based revisions and the stateless `2026-07-28` revision, with the era detected and remembered per server, and it projects every result into text and images before persistence. Both are on [`./mcp-client.md`](./mcp-client.md). Capability changes mid-session are reloadable as deltas. MCP tools are [deferred by default](../../core/tool-system/deferred-tools.md#the-loading-field): callable, listed in the directory, and loaded into the model's tool list by search, with an operator pinning a server's most-used tools. **Sort the tool catalog deterministically before registration** so an upstream server reordering its `listTools()` response doesn't invalidate the prompt-cache tool block — a real, easy-to-miss cache-thrash bug.
 - **Server.** The Gateway exposes MCP server endpoints so other agents/clients can call into this harness. Plugins advertise their own MCP servers via bundle metadata.
 
 One scoping decision worth making explicitly: **reject session-level MCP configuration on the external bridge (ACP).** Configure MCP on the Gateway/agent, not per inbound session — session-scoped server spawning from untrusted callers is a process-spawn attack surface with no upside.
@@ -265,6 +267,8 @@ A library-shaped harness ships essentially no plugin host; an integration like a
 - **Importing bundle runtime code to support compatibility.** Emulating another ecosystem's plugin runtime in-process makes every foreign bundle a full-trust code execution. Map *content* (skills, commands, hook packs, MCP config) into the native registry without importing the bundle's code; keep the trust boundary narrow and the blast radius bounded by the mapping.
 
 - **Letting upstream MCP `listTools()` order reach the prompt unsorted.** Servers reorder tools across restarts; an unsorted catalog thrashes the prompt-cache tool block and quietly inflates cost. Sort deterministically before registration.
+
+- **Passing raw MCP result blocks into history.** Audio, resource links, binary resources and malformed images make some providers reject the whole request, and once stored they fail every later turn. Project once, before persistence ([`./mcp-client.md`](./mcp-client.md#projecting-results-once-before-persistence)).
 
 - **Session-scoped MCP spawning from untrusted callers.** Per-inbound-session server configuration on the external bridge is a process-spawn attack surface. Configure MCP on the Gateway/agent; reject it at the session boundary.
 

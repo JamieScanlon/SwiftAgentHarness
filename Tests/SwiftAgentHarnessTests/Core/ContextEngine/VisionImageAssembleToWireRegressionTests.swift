@@ -20,7 +20,7 @@ struct VisionImageAssembleToWireRegressionTests {
             durability: .durable,
             originalName: "shot.png",
             mimeType: "image/png",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -58,7 +58,7 @@ struct VisionImageAssembleToWireRegressionTests {
             durability: .durable,
             originalName: "gym.jpg",
             mimeType: "image/jpeg",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         )
@@ -79,7 +79,7 @@ struct VisionImageAssembleToWireRegressionTests {
             timestamp: Date(),
             images: [Message.Image(name: attachment.name, path: SessionBlobImageRef.path(for: blobRef.id))],
             toolCalls: [],
-            inputTrustRaw: AttachmentInputTrust.directUserEntry.rawValue
+            inputTrustRaw: TrustLevel.userDirect.rawValue
         )
         let systemMessage = Message(
             id: UUID(),
@@ -94,7 +94,7 @@ struct VisionImageAssembleToWireRegressionTests {
             name: attachment.name,
             kind: "image",
             mimeType: "image/jpeg",
-            trust: AttachmentInputTrust.directUserEntry.rawValue
+            trust: TrustLevel.userDirect.rawValue
         )
         let transcriptEntries = [
             try SessionTranscriptMapping.entry(from: systemMessage, sequence: 0, parentEntryId: nil),

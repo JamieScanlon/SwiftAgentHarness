@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import SwiftAgentKit
 import SwiftAgentKitMCP
 import SwiftAgentKitA2A
@@ -41,11 +42,13 @@ public actor ConversationStartupService: StartupServicing {
     private var conversationTopicPublisher: (any ConversationTopicPublishing)?
     private var subAgentLifecyclePublisher: (any SubAgentPoolResourceTopicPublishing)?
     private var resourceManager: ResourceManager?
-    private var mcpManager: MCPManager?
+    private var mcpConnections: MCPServerConnections?
     private var a2aManager: A2AManager?
     private var acpManager: ACPManager?
     nonisolated(unsafe) private var subAgentA2AManagerProvider: SubAgentPoolA2AManagerProvider?
     nonisolated(unsafe) private var subAgentACPManagerProvider: SubAgentPoolACPManagerProvider?
+    private let restartRecovery = Mutex<(@Sendable () async -> Void)?>(nil)
+    private let gracefulShutdown = Mutex<(@Sendable () async -> Void)?>(nil)
 
     init(
         deps: ConversationRuntimeDependencies,
@@ -61,6 +64,16 @@ public actor ConversationStartupService: StartupServicing {
         self.messaging = messaging
         self.runtimeLifecyclePublication = runtimeLifecyclePublication
         self.lifecycle = lifecycle
+    }
+
+    /// Installs restart recovery, which startup runs after the catalog is loaded, and the graceful-shutdown step
+    /// that `shutdown` runs before tearing down runtimes.
+    nonisolated func installRestartRecovery(
+        recover: @escaping @Sendable () async -> Void,
+        prepareShutdown: @escaping @Sendable () async -> Void
+    ) {
+        restartRecovery.withLock { $0 = recover }
+        gracefulShutdown.withLock { $0 = prepareShutdown }
     }
 
     nonisolated func installSpawn(_ spawn: any SubAgentSpawnLifecycleServicing) {
@@ -88,8 +101,8 @@ public actor ConversationStartupService: StartupServicing {
         resourceManager
     }
 
-    func mcpManagerForOrchestration() -> MCPManager? {
-        mcpManager
+    func mcpConnectionsForOrchestration() -> MCPServerConnections? {
+        mcpConnections
     }
 
     func a2aManagerForOrchestration() -> A2AManager? {
@@ -101,6 +114,8 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func resetConversationsFromCatalog(availableModels: [Model]) async throws {
+        deps.restartRecovery.setLoadingRecords(true)
+        await deps.activateAuthSecretReferences()
         if SessionPersistenceConfiguration.transcriptVerifyOnStartup,
            let root = SessionPersistenceConfiguration.sessionStoreRoot {
             let report = try SessionTranscriptIntegrityScanner.runTranscriptIntegrityMaintenance(
@@ -111,13 +126,21 @@ public actor ConversationStartupService: StartupServicing {
             SessionTranscriptIntegrityMaintenance.logReport(report, phase: "boot", logger: deps.logger)
         }
         try await deps.persistenceDomain.resetConversationsFromCatalog(availableModels: availableModels)
-        await durablyRepairOrphanedRunsAfterReset()
+        await deps.inputAdmission.installStore(await deps.persistenceDomain.pendingInputQueueStore())
+        deps.restartRecovery.setLoadingRecords(false)
+        await deps.restartRecovery.lifetimes.open(store: await deps.persistenceDomain.processLifetimeStore())
+        if let recover = restartRecovery.withLock({ $0 }) {
+            await recover()
+        } else {
+            await durablyRepairOrphanedRunsAfterReset()
+        }
         await installedSpawn.rebuildSubAgentLifecycleFromPersistedConversations()
         var projectedByConversationID: [UUID: [Message]] = [:]
         for conversation in await deps.persistenceDomain.listConversationInfo() {
             projectedByConversationID[conversation.id] = await deps.persistenceDomain.projectedMessagesForUI(conversation: conversation)
         }
         await sessionProjection.replaceAllProjectedMessages(projectedByConversationID)
+        await deps.restartRecovery.startupFinished.open()
     }
 
     public func refreshTranscriptIntegrityFlagsAfterMaintenance(report: SessionTranscriptIntegrityReport) async {
@@ -137,6 +160,9 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func setConversationTopicPublisher(_ publisher: (any ConversationTopicPublishing)?) async {
+        let publisher = publisher.map { [deps] in
+            SecretScrubbingTopicPublisher(base: $0, scrubber: { await deps.secretScrubber(conversationID: $0) })
+        }
         conversationTopicPublisher = publisher
         await runtimeLifecyclePublication.setConversationTopicPublisher(publisher)
     }
@@ -146,7 +172,9 @@ public actor ConversationStartupService: StartupServicing {
     }
 
     public func setSubAgentLifecyclePublisher(_ publisher: (any SubAgentPoolResourceTopicPublishing)?) async {
-        subAgentLifecyclePublisher = publisher
+        subAgentLifecyclePublisher = publisher.map { [deps] in
+            SecretScrubbingSubAgentPublisher(base: $0, scrubber: { await deps.secretScrubber(conversationID: $0) })
+        }
     }
 
     public func setResourceManager(_ resourceManager: ResourceManager) async {
@@ -157,7 +185,16 @@ public actor ConversationStartupService: StartupServicing {
         _ mcpManager: MCPManager,
         visibilityGrant: ToolVisibilityGrant = .inheritModeLists
     ) async {
-        self.mcpManager = mcpManager
+        await setMCPServerConnections(MCPServerConnections(manager: mcpManager, logger: deps.logger), visibilityGrant: visibilityGrant)
+    }
+
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        await connections.setDefaultCallTimeout(deps.toolPolicy.toolCallTimeoutSeconds)
+        mcpConnections = connections
         deps.visibilityGrants.register(
             ToolVisibilityGrantRecord(
                 id: ToolVisibilityGrantStore.mcpRegistrationID,
@@ -221,11 +258,16 @@ public actor ConversationStartupService: StartupServicing {
         conversationReplay: ConversationReplayService,
         orchestratorRuntime: OrchestratorRuntimeService
     ) async {
+        if let prepare = gracefulShutdown.withLock({ $0 }) {
+            await prepare()
+        }
         await shutdownOrchestratorAndToolRuntimes(
             agentRuntime: agentRuntime,
             conversationReplay: conversationReplay,
             orchestratorRuntime: orchestratorRuntime
         )
+        await deps.secrets.shutdown()
+        await deps.restartRecovery.lifetimes.close()
     }
 
     public func shutdownOrchestratorAndToolRuntimes(
@@ -248,6 +290,10 @@ public actor ConversationStartupService: StartupServicing {
     private func durablyRepairOrphanedRunsAfterReset() async {
         let infos = await deps.persistenceDomain.listConversationInfo()
         for info in infos {
+            let scan = await deps.persistenceDomain.transcriptRecoveryScan(conversationID: info.id)
+            _ = await deps.inputAdmission.reconcileWithTranscript(conversationID: info.id, scan: scan)
+            // Queued input survived in the catalog; nothing starts on its own after a restart.
+            await deps.inputAdmission.hold(conversationID: info.id, reason: PendingInputHeldReason.restart)
             let lifecycle = await orchestrationCore.currentLifecycleSnapshot(for: info.id)
             let orphanRunIDs = await deps.persistenceDomain.runIDsRequiringDurableOrphanRepair(
                 conversationID: info.id,

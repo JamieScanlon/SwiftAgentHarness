@@ -30,15 +30,20 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     private let validatePreCompactionFlushWrite: (@Sendable (String, String?, String) async throws -> Void)?
     /// Approves writes inside a memory directory (`path`, prior content, new content); throws to decline.
     private let validateMemoryWrite: (@Sendable (String, String?, String) async throws -> Void)?
+    /// Takes credentials out of what is written inside a memory directory.
+    private let memoryScrubber: SecretScrubber
     private let logger: Logger?
     private let bashRunnerFactory: @Sendable (ExecRuntimeContext) -> any BashShellRunning
     private let grepForceInProcess: Bool
     private let sessionStoreRoot: URL?
     private let sessionAgentId: String
     private let conversationID: UUID?
+    /// Where commands go that leave the sandbox; `nil` for this machine.
+    private let escapePath: DeviceEscapePath?
 
     public var name: String { "WorkspaceFilesystem" }
-    public var descriptorHintsByToolName: [String: ToolDescriptorHints] {
+    public var descriptorHintsByToolName: [String: ToolDescriptorHints] { Self.descriptorHints }
+    static let descriptorHints: [String: ToolDescriptorHints] = {
         [
             Self.readFileToolName: ToolDescriptorHints(effectClass: .readOnly, parallelHint: .parallelizable),
             Self.writeFileToolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly),
@@ -49,7 +54,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             Self.processToolName: ToolDescriptorHints(effectClass: .readOnly, parallelHint: .parallelizable),
             Self.processSendKeysToolName: ToolDescriptorHints(effectClass: .mutating, parallelHint: .serialOnly),
         ]
-    }
+    }()
 
     public init(
         workspaceRoot: String,
@@ -78,7 +83,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             validatePreCompactionFlushWrite: validatePreCompactionFlushWrite,
             validateMemoryWrite: validateMemoryWrite,
             logger: logger,
-            bashRunnerFactory: nil,
+            escapePath: nil,
             grepForceInProcess: grepForceInProcess,
             sessionStoreRoot: sessionStoreRoot,
             sessionAgentId: sessionAgentId,
@@ -97,7 +102,9 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         validatePreCompactionFlushWrite: (@Sendable (String, String?, String) async throws -> Void)? = nil,
         validateMemoryWrite: (@Sendable (String, String?, String) async throws -> Void)? = nil,
         logger: Logger? = nil,
-        bashRunnerFactory: (@Sendable (ExecRuntimeContext) -> any BashShellRunning)?,
+        memoryScrubber: SecretScrubber = .patternsOnly,
+        bashRunnerFactory: (@Sendable (ExecRuntimeContext) -> any BashShellRunning)? = nil,
+        escapePath: DeviceEscapePath?,
         grepForceInProcess: Bool = false,
         sessionStoreRoot: URL? = SessionPersistenceConfiguration.sessionStoreRoot,
         sessionAgentId: String = SessionPersistenceConfiguration.sessionAgentId,
@@ -112,17 +119,44 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         self.onMemoryWrite = onMemoryWrite
         self.validatePreCompactionFlushWrite = validatePreCompactionFlushWrite
         self.validateMemoryWrite = validateMemoryWrite
+        self.memoryScrubber = memoryScrubber
         self.logger = logger
         self.grepForceInProcess = grepForceInProcess
         self.sessionStoreRoot = sessionStoreRoot
         self.sessionAgentId = sessionAgentId
         self.conversationID = conversationID
+        self.escapePath = escapePath
         self.bashRunnerFactory = bashRunnerFactory ?? { context in
             LocalSandboxBashExecutor(execRuntime: execRuntime, runtimeContext: context)
         }
     }
 
     public func availableTools() async -> [ToolDefinition] {
+        guard let escapePath else { return Self.toolDefinitions }
+        return Self.toolDefinitions.map { $0.name == Self.bashToolName ? Self.bashDefinition(escapingTo: escapePath, $0) : $0 }
+    }
+
+    static func bashDefinition(escapingTo device: DeviceEscapePath, _ definition: ToolDefinition) -> ToolDefinition {
+        ToolDefinition(
+            name: definition.name,
+            description: definition.description,
+            parameters: definition.parameters.map { parameter in
+                guard parameter.name == "elevated" else { return parameter }
+                return .init(
+                    name: parameter.name,
+                    description: "Run this command on \(device.deviceName) outside any sandbox (requires approval), in "
+                        + "\(device.directory ?? "its home folder"). Defaults to sandboxed, in the workspace.",
+                    type: parameter.type,
+                    required: false
+                )
+            },
+            type: definition.type
+        )
+    }
+
+    static let toolNames = Set(toolDefinitions.map { ToolNamePolicyNormalization.canonical($0.name) })
+
+    static var toolDefinitions: [ToolDefinition] {
         [
             ToolDefinition(
                 name: Self.readFileToolName,
@@ -203,19 +237,25 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     }
 
     public func policyTags(for definition: ToolDefinition) async -> [ToolPolicyTag] {
-        if definition.name == Self.readFileToolName {
-            return [ToolRegistryResultFormattingPolicy.exactContentObservationPolicyTag()]
-        }
-        guard definition.name == Self.bashToolName else { return [] }
-        return [ToolPolicyTag(rawValue: Self.bashSandboxAdapterTag)]
+        Self.policyTags(forToolNamed: definition.name)
     }
 
-    public func parallelSafety(for toolCall: ToolCall) async -> ToolParallelSafety {
+    static func policyTags(forToolNamed name: String) -> [ToolPolicyTag] {
+        var tags = [ToolHost.workspace.policyTag]
+        if name == readFileToolName { tags.append(ToolRegistryResultFormattingPolicy.exactContentObservationPolicyTag()) }
+        if name == bashToolName { tags.append(ToolPolicyTag(rawValue: bashSandboxAdapterTag)) }
+        if name == writeFileToolName || name == editFileToolName { tags.append(RiskClass.write.policyTag) }
+        return tags
+    }
+
+    public func parallelSafety(for toolCall: ToolCall) async -> ToolParallelSafety { Self.parallelSafety(forCall: toolCall) }
+
+    static func parallelSafety(forCall toolCall: ToolCall) -> ToolParallelSafety {
         switch toolCall.name {
         case Self.bashToolName, Self.processToolName:
             return ToolCallCapabilityClassifier.parallelSafety(for: toolCall.name, arguments: toolCall.arguments)
         default:
-            guard let hints = descriptorHintsByToolName[toolCall.name] else { return .unknown }
+            guard let hints = descriptorHints[toolCall.name] else { return .unknown }
             if let parallelSafety = hints.parallelSafety {
                 return parallelSafety
             }
@@ -243,7 +283,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         case Self.grepToolName:
             return await grep(toolCall)
         case Self.bashToolName:
-            return await bash(toolCall)
+            return try await bash(toolCall)
         case Self.processToolName:
             return await process(toolCall)
         case Self.processSendKeysToolName:
@@ -337,8 +377,9 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         let raw = extractString(from: toolCall.arguments, key: "file_path") ?? ""
         do {
             let bridge = try await execRuntime.fsBridge(context: runtimeContext)
-            let content = extractString(from: toolCall.arguments, key: "content") ?? ""
+            let requested = extractString(from: toolCall.arguments, key: "content") ?? ""
             let path = try resolveToolPath(raw: raw, requireExists: false)
+            let content = isMemoryPath(path) ? memoryScrubber.scrub(requested) : requested
             try MemoryContentScanner.validateWriteIfSensitiveTarget(
                 path: path,
                 memoryDirectory: memoryDirectoryURL(),
@@ -359,7 +400,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
                 content: Data(content.utf8)
             )
             await notifyMemoryWrite(path)
-            return ok(toolCall, "Wrote \(path)")
+            return ok(toolCall, "Wrote \(path)" + (content == requested ? "" : Self.maskedInMemoryNote))
         } catch {
             return err(toolCall, pathErrorMessage(error, raw: raw))
         }
@@ -378,7 +419,8 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             guard content.contains(oldString) else {
                 return err(toolCall, "old_string not found")
             }
-            content = content.replacingOccurrences(of: oldString, with: newString)
+            let requested = content.replacingOccurrences(of: oldString, with: newString)
+            content = isMemoryPath(path) ? memoryScrubber.scrub(requested) : requested
             try MemoryContentScanner.validateWriteIfSensitiveTarget(
                 path: path,
                 memoryDirectory: memoryDirectoryURL(),
@@ -399,10 +441,19 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
                 content: Data(content.utf8)
             )
             await notifyMemoryWrite(path)
-            return ok(toolCall, "Edited \(path)")
+            return ok(toolCall, "Edited \(path)" + (content == requested ? "" : Self.maskedInMemoryNote))
         } catch {
             return err(toolCall, pathErrorMessage(error, raw: raw))
         }
+    }
+
+    private static let maskedInMemoryNote = ". Credentials in it were masked: memory files never hold them."
+
+    private func isMemoryPath(_ path: String) -> Bool {
+        guard let memoryDirectory = memoryDirectoryURL() else { return false }
+        return AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
+            path, projectMemoryDirectory: memoryDirectory, userMemoryDirectory: userMemoryDirectoryURL()
+        )
     }
 
     /// Memory-directory writes share `.memory.lock` with dreaming sweeps.
@@ -412,12 +463,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         absolutePath: String,
         content: Data
     ) async throws {
-        if let memoryDirectory = memoryDirectoryURL(),
-           AgentMemoryPathResolver.isPathInsideAnyMemoryDirectory(
-               absolutePath,
-               projectMemoryDirectory: memoryDirectory,
-               userMemoryDirectory: userMemoryDirectoryURL()
-           ) {
+        if let memoryDirectory = memoryDirectoryURL(), isMemoryPath(absolutePath) {
             let lockDirectory: URL
             if let userMemoryDirectory = userMemoryDirectoryURL(),
                AgentMemoryPathResolver.isPathInsideMemoryDirectory(absolutePath, memoryDirectory: userMemoryDirectory) {
@@ -553,13 +599,16 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             skillsDirectory: runtimeContext.skillsDirectory,
             memoryWriteOnly: runtimeContext.memoryWriteOnly,
             senderIdentity: identity,
-            elevated: ElevatedExecContext(mode: mode, senderAllowed: senderAllowed),
+            elevated: ElevatedExecContext(
+                mode: mode, escapePath: escapePath.map { .device($0.deviceID) } ?? .gateway, senderAllowed: senderAllowed
+            ),
             headless: runtimeContext.headless
         )
     }
 
     private func canEscalateSandboxDenial(toolName: String) async -> Bool {
-        guard perCallElevationModes[toolName] != nil else { return false }
+        // A command denied here isn't quietly tried on another machine. The model can ask for that.
+        guard escapePath == nil, perCallElevationModes[toolName] != nil else { return false }
         let identity = await resolveSenderIdentity()
         return ElevatedSenderResolver.isAllowed(identity: identity, allowlist: elevatedAllowlist)
     }
@@ -569,20 +618,23 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
     }
 
     private func bashSuccess(_ toolCall: ToolCall, _ result: ExecSupervisorResult) -> ToolResult {
+        let withheld = result.withheldSecrets > 0
+            ? "\n[\(result.withheldSecrets) stored credential(s) withheld: this sandbox can't route traffic through the egress proxy]"
+            : ""
         if let taskID = result.backgroundTaskID {
-            return ok(toolCall, "background task: \(taskID)")
+            return ok(toolCall, "background task: \(taskID)" + withheld)
         }
-        return ok(toolCall, result.stdout)
+        return ok(toolCall, result.stdout + withheld)
     }
 
-    private func bash(_ toolCall: ToolCall) async -> ToolResult {
+    private func bash(_ toolCall: ToolCall) async throws -> ToolResult {
         let command = extractString(from: toolCall.arguments, key: "command") ?? ""
         let runInBackground = extractBool(from: toolCall.arguments, key: "run_in_background") ?? false
         let usePty = extractBool(from: toolCall.arguments, key: "use_pty") ?? false
         let elevated = extractBool(from: toolCall.arguments, key: "elevated") ?? false
 
         if elevated {
-            return await runBashElevated(
+            return try await runBashElevated(
                 toolCall: toolCall,
                 command: command,
                 runInBackground: runInBackground,
@@ -601,7 +653,7 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
             return bashSuccess(toolCall, result)
         } catch let error as SandboxBackendError where error.isSandboxExecDenial {
             if await canEscalateSandboxDenial(toolName: Self.bashToolName) {
-                return await runBashElevated(
+                return try await runBashElevated(
                     toolCall: toolCall,
                     command: command,
                     runInBackground: runInBackground,
@@ -623,13 +675,16 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         runInBackground: Bool,
         usePty: Bool,
         sandboxDenial: SandboxBackendError? = nil
-    ) async -> ToolResult {
+    ) async throws -> ToolResult {
         let context = await elevatedRuntimeContext(toolName: Self.bashToolName, elevated: true)
         guard context.elevated.isActive else {
             if sandboxDenial != nil {
                 return err(toolCall, Self.escalationUnavailableMessage())
             }
             return err(toolCall, "Elevated execution is not allowed for this sender or tool")
+        }
+        if let escapePath {
+            return try await runBash(command, on: escapePath, inBackground: runInBackground, toolCall: toolCall, context: context)
         }
         let approvalContextLines = sandboxDenial != nil
             ? ["Sandbox denied execution with exit 126."]
@@ -647,6 +702,31 @@ public struct WorkspaceFilesystemToolProvider: ToolProvider, ToolDescriptorHinti
         } catch {
             return err(toolCall, "Elevated execution failed: \(error.localizedDescription)")
         }
+    }
+
+    private func runBash(
+        _ command: String,
+        on device: DeviceEscapePath,
+        inBackground: Bool,
+        toolCall: ToolCall,
+        context: ExecRuntimeContext
+    ) async throws -> ToolResult {
+        if inBackground {
+            return err(toolCall, "Commands on \(device.deviceName) can't run in the background. A long one doesn't hold up anything else.")
+        }
+        if !DeviceEscapePath.isResuming {
+            if let problem = await device.problem() { return err(toolCall, problem) }
+            if ElevatedExecHost.requiresExecApproval(mode: context.elevated.mode) {
+                do {
+                    try await execRuntime.requestExecApproval(
+                        command: command, context: context, approvalContextLines: ["Runs on \(device.deviceName) outside any sandbox."]
+                    )
+                } catch let error as SandboxBackendError {
+                    return err(toolCall, sandboxErrorMessage(error))
+                }
+            }
+        }
+        return try await device.run(command, toolCallID: toolCall.id)
     }
 
     private func process(_ toolCall: ToolCall) async -> ToolResult {

@@ -61,6 +61,10 @@ public enum MessagePresentationTerminalRenderer: Sendable {
                 .joined(separator: " ")
             return [ANSIStyle.finishLine(ANSITruncate.truncate(rendered, toWidth: width))]
 
+        case .secretInput(let input):
+            // The masked overlay is its own component; inline, the block shows only its link or blocker.
+            return ANSIWrap.wrap(TUITextSanitizer.sanitizeMultiline(input.textFallback), width: width)
+
         case .select(let options, let label):
             // Not in `capabilities`, so normally filtered out before reaching here; kept
             // as a text degradation for callers that render blocks directly.

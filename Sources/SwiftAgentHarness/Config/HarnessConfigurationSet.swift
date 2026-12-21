@@ -17,6 +17,8 @@ public struct HarnessConfigurationSet: Sendable {
     public var modelPoolBudget: ModelPoolBudgetConfiguration
     public var modelPoolFailover: ModelPoolFailoverConfiguration
     public var modelPoolProviderPreference: ModelPoolProviderPreferenceConfiguration
+    /// Pass to ``ModelManager`` when creating it.
+    public var modelPrices: ModelPriceConfiguration
     public var subAgentCustomEndpoint: SubAgentCustomEndpointConfiguration
     public var localAgents: LocalAgentConfiguration
 
@@ -56,7 +58,8 @@ public struct HarnessConfigurationSet: Sendable {
         modelPoolFailover: ModelPoolFailoverConfiguration,
         modelPoolProviderPreference: ModelPoolProviderPreferenceConfiguration,
         subAgentCustomEndpoint: SubAgentCustomEndpointConfiguration,
-        localAgents: LocalAgentConfiguration = .builtInDefaults
+        localAgents: LocalAgentConfiguration = .builtInDefaults,
+        modelPrices: ModelPriceConfiguration = .none
     ) {
         self.promptAssembly = promptAssembly
         self.agentHarness = agentHarness
@@ -74,6 +77,7 @@ public struct HarnessConfigurationSet: Sendable {
         self.modelPoolProviderPreference = modelPoolProviderPreference
         self.subAgentCustomEndpoint = subAgentCustomEndpoint
         self.localAgents = localAgents
+        self.modelPrices = modelPrices
     }
 
     /// Runs each section loader against a single parsed document (no ambient re-reads).
@@ -95,7 +99,8 @@ public struct HarnessConfigurationSet: Sendable {
             modelPoolFailover: ModelPoolFailoverConfiguration.load(from: document, logger: logger),
             modelPoolProviderPreference: ModelPoolProviderPreferenceConfiguration.load(from: document, logger: logger),
             subAgentCustomEndpoint: SubAgentCustomEndpointConfiguration.load(from: document, logger: logger),
-            localAgents: LocalAgentConfiguration.load(from: document, logger: logger)
+            localAgents: LocalAgentConfiguration.load(from: document, logger: logger),
+            modelPrices: ModelPriceConfiguration.load(from: document, logger: logger)
         )
     }
 
@@ -251,6 +256,12 @@ extension HarnessConfigurationSet {
         public func withModelPoolProviderPreference(_ value: ModelPoolProviderPreferenceConfiguration) -> Builder {
             var copy = self
             copy.set.modelPoolProviderPreference = value
+            return copy
+        }
+
+        public func withModelPrices(_ value: ModelPriceConfiguration) -> Builder {
+            var copy = self
+            copy.set.modelPrices = value
             return copy
         }
 

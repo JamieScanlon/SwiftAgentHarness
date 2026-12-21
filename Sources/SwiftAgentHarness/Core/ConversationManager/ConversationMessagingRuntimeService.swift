@@ -46,10 +46,10 @@ actor ConversationMessagingRuntimeService {
 
     func update(conversation: ModelConversation) async {
         logger?.info("[ConversationMessagingRuntimeService] Updating conversation \(conversation.id)")
-        await persistenceDomain.replaceConversationInRegistry(conversation)
+        guard let updated = await persistenceDomain.applyRunChanges(from: conversation) else { return }
         await syncSessionProjectionFromRegistry(conversationID: conversation.id, convo: conversation)
         try? await persistenceDomain.persistConversationResourceFields(
-            conversation,
+            updated,
             streamingRunIDOverride: conversation.currentRunID
         )
     }
@@ -58,7 +58,8 @@ actor ConversationMessagingRuntimeService {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID? = nil,
-        transcriptRunID: UUID? = nil
+        transcriptRunID: UUID? = nil,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) async throws -> Message {
         try await persistenceDomain.routingSaveMessage(
             message,
@@ -66,7 +67,8 @@ actor ConversationMessagingRuntimeService {
             resourceManager: await startup.resourceManagerForRuntime(),
             logger: logger,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 
@@ -125,30 +127,33 @@ actor ConversationMessagingRuntimeService {
         let currentConversationID = await selection.currentConversationID()
         logger?.info("[ConversationMessagingRuntimeService] Updating conversation \(conversationID) with \(messages.count) messages (current=\(String(describing: currentConversationID)))")
 
-        var metadataChanged = false
+        let metadataChanged = messages.contains { $0.role == .tool && $0.toolCallId != nil }
+        var debugRecords: [(messageID: UUID, origin: ContextProjectionService.ToolResultMessageOrigin, originalContent: String?)] = []
         var pendingToolRecords = await contextProjection.takePendingToolResultTransforms(conversationID: conversationID)
         var trimmedToolResultMessageIDs: [UUID] = []
         var trimmedToolCallIDs: [String] = []
         for message in messages where message.role == .tool {
             guard let toolCallID = message.toolCallId else { continue }
             let record = pendingToolRecords.removeValue(forKey: toolCallID)
-            if applyToolResultDebugMetadata(
-                conversation: &updatedConversation,
-                messageID: message.id,
-                origin: record?.origin ?? .original,
-                originalContent: record?.originalContent
-            ) {
-                metadataChanged = true
-            }
+            debugRecords.append((message.id, record?.origin ?? .original, record?.originalContent))
             if record?.origin == .synthesizedWithTransform {
                 trimmedToolResultMessageIDs.append(message.id)
                 trimmedToolCallIDs.append(toolCallID)
             }
         }
 
-        updatedConversation.messages.append(contentsOf: messages)
-        await preserveLatestRuntimeState(conversationID: conversationID, conversation: &updatedConversation)
-        await persistenceDomain.replaceConversationInRegistry(updatedConversation)
+        let keepsOriginals = contextProjection.persistOriginalToolResultsDebugModeEnabled
+        guard let appended = await persistenceDomain.mutateConversationInRegistry(conversationID: conversationID, { [messages, debugRecords] latest in
+            for record in debugRecords {
+                Self.applyToolResultDebugMetadata(
+                    conversation: &latest, messageID: record.messageID, origin: record.origin,
+                    originalContent: keepsOriginals ? record.originalContent : nil
+                )
+            }
+            let present = Set(latest.messages.map(\.id))
+            latest.messages.append(contentsOf: messages.filter { !present.contains($0.id) })
+        }) else { return }
+        updatedConversation = appended
         // Journal append only — defer projection publish until after durable tip reload so tip-based
         // refresh cannot publish a snapshot that omits the pending messages.
         do {
@@ -165,20 +170,20 @@ actor ConversationMessagingRuntimeService {
             trimmedToolCallIDs: trimmedToolCallIDs,
             logger: logger
         )
-        updatedConversation.turns = await selection.transformedTurns(
+        let turns = await selection.transformedTurns(
             messages: updatedConversation.messages,
             interactionMode: updatedConversation.interactionMode,
             previousTurns: updatedConversation.turns
         )
-        await preserveLatestRuntimeState(conversationID: conversationID, conversation: &updatedConversation)
-        await persistenceDomain.replaceConversationInRegistry(updatedConversation)
+        let turnMessageIDs = updatedConversation.messages.map(\.id)
+        await persistenceDomain.mutateConversationInRegistry(conversationID: conversationID) { latest in
+            // Turns worked out from an older transcript would leave out what was appended since.
+            if latest.messages.map(\.id) == turnMessageIDs { latest.turns = turns }
+        }
 
         for message in messages {
             do {
-                let messageWithThumbs = try await saveMessageToCache(message, for: conversationID)
-                if let idx = updatedConversation.messages.firstIndex(where: { $0.id == message.id }) {
-                    updatedConversation.messages[idx] = messageWithThumbs
-                }
+                _ = try await saveMessageToCache(message, for: conversationID)
             } catch {
                 logger?.error("[ConversationMessagingRuntimeService] Error saving message to cache: \(error)")
             }
@@ -187,14 +192,9 @@ actor ConversationMessagingRuntimeService {
         if let tipped = await persistenceDomain.modelConversation(id: conversationID) {
             updatedConversation = tipped
         }
-        await preserveLatestRuntimeState(conversationID: conversationID, conversation: &updatedConversation)
-        await persistenceDomain.replaceConversationInRegistry(updatedConversation, transcript: .authoritativeTip)
         await refreshProjectedConversationMessages(conversationID: conversationID)
         if metadataChanged {
-            try? await persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: updatedConversation.metadata
-            )
+            await persistenceDomain.persistCurrentConversationMetadata(conversationID: conversationID)
         }
         try? await syncConversationTurnsInCache(
             conversationID: conversationID,
@@ -452,6 +452,14 @@ actor ConversationMessagingRuntimeService {
         ToolResultMiddlewarePipeline(
             registrations: [
                 ToolResultMiddlewareRegistration(
+                    id: "structured-output-validation",
+                    stage: .runtimeDelivery,
+                    order: 10
+                ) { toolCall, result in
+                    let entry = await self.toolEntryLookup.entry(named: toolCall.name)
+                    return ToolResultChannels.validating(result, toolName: toolCall.name, outputSchema: entry?.outputSchema)
+                },
+                ToolResultMiddlewareRegistration(
                     id: "subdirectory-hint-tracker",
                     stage: .runtimeDelivery,
                     order: 50
@@ -479,6 +487,18 @@ actor ConversationMessagingRuntimeService {
                 ) { toolCall, result in
                     await self.applyExternalContentMiddleware(toolCall: toolCall, result: result)
                 },
+                ToolResultMiddlewareRegistration(
+                    id: "secret-redaction",
+                    stage: .runtimeDelivery,
+                    order: 1000
+                ) { _, result in
+                    let registry = self.deps.secrets.redactor
+                    if registry.isEmpty, !SecretResultRedaction.mayCarryPlaceholder(result) { return result }
+                    let conversationID = await self.runtimeScopedConversationID()
+                    let owner = await conversationID.asyncFlatMap { await self.deps.persistenceDomain.modelConversation(id: $0) }
+                        .map { SecretOwnerScope(accountID: $0.ownerAccountID) } ?? .local
+                    return SecretResultRedaction.scrub(result, owner: owner, registry: registry)
+                },
             ]
         )
     }
@@ -488,7 +508,7 @@ actor ConversationMessagingRuntimeService {
     private func applyInjectionProbeMiddleware(toolCall: ToolCall, result: ToolResult) async -> ToolResult {
         guard let probe = deps.decisionConsumers.injectionProbe else { return result }
         let entry = await toolEntryLookup.entry(named: toolCall.name)
-        let external = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry)
+        let external = ToolExternalContentPolicy.resolve(toolName: toolCall.name, entry: entry, result: result)
         guard external.shouldWrap else { return result }
         let conversationID = await runtimeScopedConversationID()
         let patches = await DecisionRolePatchLoader.patches(
@@ -571,7 +591,11 @@ actor ConversationMessagingRuntimeService {
         }
         var current = result
         for middleware in ordered {
-            current = await middleware.transform(toolCall, current)
+            current = await ToolResultChannels.applyingContentHook(
+                { await middleware.transform(toolCall, $0) },
+                to: current,
+                toolName: toolCall.name
+            )
         }
         if current.content.count != result.content.count {
             logger?.info(
@@ -863,12 +887,12 @@ actor ConversationMessagingRuntimeService {
         )
     }
 
-    private func applyToolResultDebugMetadata(
+    private static func applyToolResultDebugMetadata(
         conversation: inout ModelConversation,
         messageID: UUID,
         origin: ContextProjectionService.ToolResultMessageOrigin,
         originalContent: String?
-    ) -> Bool {
+    ) {
         var rootObject: [String: JSON] = {
             guard let metadata = conversation.metadata else { return [:] }
             if case .object(let object) = metadata {
@@ -894,8 +918,7 @@ actor ConversationMessagingRuntimeService {
         originByMessageID[messageID.uuidString] = .string(origin.rawValue)
         debugObject["toolResultMessageOriginByMessageID"] = .object(originByMessageID)
 
-        if contextProjection.persistOriginalToolResultsDebugModeEnabled,
-           origin == .synthesizedWithTransform,
+        if origin == .synthesizedWithTransform,
            let originalContent {
             var originalByMessageID: [String: JSON] = {
                 guard let existing = debugObject["originalToolResultByMessageID"],
@@ -910,15 +933,5 @@ actor ConversationMessagingRuntimeService {
 
         rootObject[debugRootKey] = .object(debugObject)
         conversation.metadata = .object(rootObject)
-        return true
-    }
-
-    private func preserveLatestRuntimeState(conversationID: UUID, conversation: inout ModelConversation) async {
-        guard let latest = await persistenceDomain.modelConversation(id: conversationID) else { return }
-        conversation.state = latest.state
-        conversation.agenticPhase = latest.agenticPhase
-        conversation.llmRequestPhase = latest.llmRequestPhase
-        conversation.currentRunID = latest.currentRunID
-        conversation.controlPlaneRevision = latest.controlPlaneRevision
     }
 }

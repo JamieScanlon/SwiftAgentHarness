@@ -10,9 +10,14 @@ import SwiftData
 
 public actor ConversationPersistenceDomain {
     let stack: ConversationPersistenceStack
+    nonisolated let deviceWorkspaces = LateBound<DeviceWorkspaces>()
+    /// The folder that holds the catalog, for state that has to outlive a restart together with it. `nil` when the
+    /// catalog is in memory.
+    nonisolated let stateDirectory: URL?
 
     init(stack: ConversationPersistenceStack) {
         self.stack = stack
+        self.stateDirectory = (stack.harnessSessionPersistence as? LocalHarnessSessionPersistence)?.harnessStoreRoot
     }
 
     public static func makeProduction(
@@ -60,6 +65,19 @@ public actor ConversationPersistenceDomain {
             scope: scope,
             persistMemoryAndFlushCheckpoints: persistMemoryAndFlushCheckpoints
         )
+    }
+
+    /// Appends a prompt series' pins and updates to the history as rendered.
+    func storeSeriesMessages(_ messages: [Message], conversationID: UUID, runID: UUID?, logger: Logger?) {
+        for message in messages {
+            do {
+                _ = try stack.saveMessage(
+                    message, for: conversationID, resourceManager: nil, logger: logger, transcriptRunID: runID
+                )
+            } catch {
+                logger?.warning("[PromptSeries] could not store \(PromptSeriesPinMessage.isPin(message) ? "pin" : "update"): \(error)")
+            }
+        }
     }
 
     func persistSystemPromptAssemblyCheckpointIfNeeded(
@@ -153,7 +171,8 @@ public actor ConversationPersistenceDomain {
         resourceManager: ResourceManager?,
         logger: Logger?,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) throws -> Message {
         try stack.routingSaveMessage(
             message,
@@ -161,7 +180,8 @@ public actor ConversationPersistenceDomain {
             resourceManager: resourceManager,
             logger: logger,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 
@@ -175,6 +195,38 @@ public actor ConversationPersistenceDomain {
             messages: messages,
             expectedLastMessageId: expectedLastMessageId
         )
+    }
+
+    func appendDeferredToolsLoadedEvent(conversationID: UUID, payload: DeferredToolsLoadedEventPayload) throws {
+        try TranscriptConversationJournalWriter.appendRawJournalEntry(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID,
+            kind: .deferredToolsLoaded,
+            innerPayloadJSON: ConversationEventCodec.encode(payload),
+            createdAt: Date(),
+            expectedRawSequence: nil
+        )
+    }
+
+    func appendCodeStoreCommittedEvent(conversationID: UUID, payload: CodeModeStoreCommittedEventPayload) throws {
+        try TranscriptConversationJournalWriter.appendRawJournalEntry(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID,
+            kind: .codeStoreCommitted,
+            innerPayloadJSON: ConversationEventCodec.encode(payload),
+            createdAt: Date(),
+            expectedRawSequence: nil
+        )
+    }
+
+    func codeStoreCommits(conversationID: UUID) -> [CodeModeStoreCommittedEventPayload] {
+        TranscriptConversationJournalWriter.loadEventsWithFrontier(
+            harness: stack.conversationManager.harnessSessionPersistence,
+            conversationID: conversationID
+        ).0.compactMap { event in
+            guard event.kind == ConversationEventKind.codeStoreCommitted.rawValue else { return nil }
+            return ConversationEventCodec.decode(CodeModeStoreCommittedEventPayload.self, from: event.payloadJSON)
+        }
     }
 
     func routingAppendInteractionModeChangedEvent(
@@ -311,6 +363,41 @@ public actor ConversationPersistenceDomain {
 
     func listConversationSummaries(query: ConversationListQuery) -> PagedConversationsResponse {
         stack.conversationManager.listConversationSummaries(query: query)
+    }
+
+    /// The catalog-backed home of every conversation's pending-input queue.
+    func pendingInputQueueStore() -> CatalogPendingInputQueueStore {
+        CatalogPendingInputQueueStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
+    private var codeModeJournals: CatalogCodeModeJournalStore {
+        CatalogCodeModeJournalStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
+    func codeModeJournal(conversationID: UUID, outerCallID: String) -> CodeModeJournal? {
+        codeModeJournals.journal(conversationID: conversationID, outerCallID: outerCallID)
+    }
+
+    func saveCodeModeJournal(_ journal: CodeModeJournal, conversationID: UUID) throws {
+        try codeModeJournals.save(journal, conversationID: conversationID)
+    }
+
+    func removeCodeModeJournal(conversationID: UUID, outerCallID: String) {
+        codeModeJournals.remove(conversationID: conversationID, outerCallID: outerCallID)
+    }
+
+    func processLifetimeStore() -> CatalogProcessLifetimeStore {
+        CatalogProcessLifetimeStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
+    func backgroundTaskStore() -> CatalogBackgroundTaskStore {
+        CatalogBackgroundTaskStore(persistence: stack.conversationManager.harnessSessionPersistence)
+    }
+
+    /// What restart recovery needs from a conversation's transcript.
+    func transcriptRecoveryScan(conversationID: UUID) -> TranscriptRecoveryScan {
+        let entries = (try? readTranscriptEntries(conversationID: conversationID, request: .full)) ?? []
+        return TranscriptRecoveryScan(entries: entries)
     }
 
     func searchConversations(request: ConversationSearchRequest) -> ConversationSearchResponse {

@@ -437,6 +437,157 @@ public actor ComputerUseSession {
     /// The specialist's single commit: its result, validated against the return schema, and the downloads to keep,
     /// as paths relative to the session's download folder. A first call with problems is rejected so the
     /// specialist can call again; the last allowed one commits whatever is valid.
+    public enum CredentialFillOutcome: Sendable, Equatable {
+        case filled(CredentialFillResult)
+        case refused(String)
+    }
+
+    /// Fills a stored credential into the current page: the origin comes from the target, the binding must match it
+    /// exactly, cards are confirmed by a person, and the value is registered as a secret before it is written.
+    func fillCredential(name: String, includeIdentifier: Bool, source: CredentialFillSource, at date: Date = Date()) async -> CredentialFillOutcome {
+        guard terminalReason == nil else { return .refused("The session has ended.") }
+        guard !isTakeoverActive else { return .refused("The user has control of the target.") }
+        guard let filling = target as? any CredentialFillingTarget else {
+            return .refused("\(manifest.label) can't report a page origin, so it doesn't fill credentials. Use computer_handoff so the user signs in.")
+        }
+        let meta: SecretMeta
+        do {
+            guard let found = try await source.meta(name) else { return .refused("No stored secret named \(name) is available to this run.") }
+            meta = found
+        } catch {
+            return .refused("The secret store couldn't be read.")
+        }
+        guard let kind = CredentialFillKind(form: meta.form) else {
+            return .refused("\(name) is a token, which goes to programs through configuration or the egress proxy, not into a page.")
+        }
+        let origin: FillOrigin
+        do {
+            guard let reported = try await filling.fillOrigin(lease) else {
+                return .refused("\(manifest.label) can't report this page's origin. Use computer_handoff so the user signs in.")
+            }
+            origin = reported
+        } catch {
+            return .refused("The page's origin couldn't be read.")
+        }
+        let masking = await filling.fillMasking
+        switch CredentialFillPolicy.decide(kind: kind, name: name, origin: origin, bindings: meta.bindings, userPresent: lease.userPresent, masking: masking) {
+        case .refuse(let reason):
+            return .refused(reason)
+        case .ask:
+            guard await confirmCardFill(name: name, origin: origin) else { return .refused("The user didn't confirm filling \(name) on \(origin).") }
+        case .allow:
+            break
+        }
+
+        let fields: [FillableField]
+        do { fields = try await filling.fillableFields(lease) } catch { return .refused("The page's fields couldn't be read.") }
+        let plan: [(field: FillableField, key: String)]
+        var identifierFilled = false
+        switch kind {
+        case .login:
+            guard let password = CredentialFillPlanner.passwordField(in: fields) else {
+                return .refused("There is no current-password field on this page that hides its value, so the password isn't filled.")
+            }
+            var steps: [(FillableField, String)] = []
+            if includeIdentifier, meta.loginIdentifier != nil, let identifier = CredentialFillPlanner.identifierField(in: fields) {
+                steps.append((identifier, "identifier"))
+                identifierFilled = true
+            }
+            steps.append((password, "secret"))
+            plan = steps.map { (field: $0.0, key: $0.1) }
+        case .totp:
+            guard let field = CredentialFillPlanner.oneTimeCodeField(in: fields) else { return .refused("There is no one-time-code field on this page.") }
+            plan = [(field, "totp")]
+        case .card:
+            let tagged = CredentialFillPlanner.tagged(CredentialFillPlanner.cardPurposes, in: fields)
+            guard tagged["cc-number"] != nil else { return .refused("There is no card-number field (autocomplete cc-number) on this page.") }
+            plan = tagged.map { (field: $0.value, key: $0.key) }.sorted { $0.key < $1.key }
+        case .address:
+            let tagged = CredentialFillPlanner.tagged(CredentialFillPlanner.addressPurposes, in: fields)
+            guard !tagged.isEmpty else { return .refused("There are no address fields with autocomplete tokens on this page.") }
+            plan = tagged.map { (field: $0.value, key: $0.key) }.sorted { $0.key < $1.key }
+        }
+
+        let value: SecretBytes
+        do { value = try await source.resolve(name) } catch { return .refused("The secret store couldn't supply \(name).") }
+        var writes: [FillWrite] = []
+        var values: [String: String] = [:]
+        let structured = kind == .card || kind == .address
+        var plain = false
+        switch kind {
+        case .login:
+            values["secret"] = value.utf8String ?? ""
+            values["identifier"] = meta.loginIdentifier ?? ""
+        case .totp:
+            guard let code = value.utf8String.flatMap({ TOTPGenerator.code(seed: $0, at: date) }) else { return .refused("\(name)'s seed isn't valid base32.") }
+            values["totp"] = code
+        case .card, .address:
+            guard let object = try? JSONSerialization.jsonObject(with: value.data) as? [String: Any] else {
+                return .refused("\(name) isn't stored as fields keyed by autocomplete token.")
+            }
+            for (key, raw) in object { if let text = raw as? String { values[key] = text } else if let number = raw as? NSNumber { values[key] = number.stringValue } }
+        }
+        for step in plan {
+            guard let text = values[step.key], !text.isEmpty else { continue }
+            // Login identifiers aren't secret; every other value is kept out of helper models and captures.
+            if step.key != "identifier" && step.key != "totp" {
+                secrets.formUnion(SecretRedactionRegistry.forms(of: text))
+                if structured { await source.register(SecretBytes(text), name) }
+            }
+            if structured, !step.field.isSecure { plain = true }
+            writes.append(FillWrite(
+                fieldID: step.field.id,
+                value: SecretBytes(text),
+                mask: structured,
+                purpose: structured ? step.key : kind == .totp ? "one-time-code" : nil,
+                mayType: step.key == "identifier"
+            ))
+        }
+        guard !writes.isEmpty else { return .refused("\(name) has no values for the fields on this page.") }
+
+        let outcome: FillWriteOutcome
+        do { outcome = try await filling.fill(lease, writes: writes, expectedOrigin: origin) } catch { return .refused("The fill didn't complete: the target failed.") }
+        switch outcome {
+        case .kept:
+            return .filled(CredentialFillResult(
+                filled: writes.count,
+                identifierFilled: identifierFilled && writes.count > 1,
+                origin: origin.description,
+                visibleValues: plain && masking == .none,
+                captureSuspended: plain && masking == .suspendsCapture
+            ))
+        case .reverted: return .refused("The page didn't keep the values, so nothing counts as filled.")
+        case .originChanged: return .refused("The page left \(origin) before the fill finished; nothing was filled.")
+        case .focusMoved:
+            return .refused("The page moved focus to another field while the value was being typed, so nothing counts as filled.")
+        case .fieldMissing: return .refused("The fields changed before the fill; observe again and retry.")
+        }
+    }
+
+    private func confirmCardFill(name: String, origin: FillOrigin) async -> Bool {
+        guard lease.userPresent, approvals != nil else { return false }
+        let title = "Fill card \(name) on \(origin)?"
+        var context = ["Page origin: \(origin)", "Card: \(name)", "Filling is not submitting; paying stays a separate step."]
+        if let delegatePath = configuration.delegatePath { context.append("Asked by: \(delegatePath)") }
+        let request = ExecApprovalRequest(
+            id: "computer-use-fill-\(UUID().uuidString.prefix(12))",
+            command: "fill_credential \(name) on \(origin)",
+            title: title,
+            description: context.joined(separator: "\n"),
+            allowsDurableBypass: false,
+            presentation: ApprovalPresentation.standard(
+                title: title,
+                context: context,
+                buttons: [
+                    ApprovalButton(id: ApprovalDecision.allowOnce.rawValue, label: "Fill this card", style: .primary),
+                    ApprovalButton(id: ApprovalDecision.deny.rawValue, label: "Deny", style: .danger),
+                ]
+            )
+        )
+        guard case .approved? = await requestApproval(request) else { return false }
+        return terminalReason == nil && !isTakeoverActive
+    }
+
     public func finish(result: String, keepFiles: [String]) async -> FinishOutcome {
         guard !hasFinished else { return FinishOutcome(accepted: false, problems: ["computer_finish was already accepted"]) }
         finishAttempts += 1

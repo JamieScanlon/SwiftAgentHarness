@@ -858,19 +858,7 @@ actor LMStudioLLM: LLMProtocol, AdapterAuthProbing {
     }
     
     nonisolated private func parseJSONArguments(_ jsonString: String) -> JSON {
-        guard !jsonString.isEmpty else {
-            return .object([:])
-        }
-        
-        guard let data = jsonString.data(using: .utf8) else {
-            return .object([:])
-        }
-        
-        guard let json = try? JSONDecoder().decode(JSON.self, from: data) else {
-            return .object([:])
-        }
-        
-        return json
+        .toolArguments(jsonString)
     }
 
     nonisolated private func logRequestPayloadIfDebug(_ payload: [String: Any]) {

@@ -18,8 +18,12 @@ extension AgentRuntimeTurnConfiguration {
             originSenderIsOwner: managerConfiguration.originSenderIsOwner,
             turnThinkingOverride: managerConfiguration.turnThinkingOverride,
             turnModelSlug: managerConfiguration.turnModelSlug,
+            turnMaxIterations: managerConfiguration.turnMaxIterations,
+            turnToolAllowlist: managerConfiguration.turnToolAllowlist,
             runLaneOrigin: managerConfiguration.runLaneOrigin
         )
+        resumedParkToolCallIDs = managerConfiguration.resumedParkToolCallIDs
+        priorDecisions = managerConfiguration.priorDecisions
     }
 }
 
@@ -41,7 +45,11 @@ extension HarnessRuntimeSession.Configuration {
             originSenderIsOwner: runtimeConfiguration.originSenderIsOwner,
             turnThinkingOverride: runtimeConfiguration.turnThinkingOverride,
             turnModelSlug: runtimeConfiguration.turnModelSlug,
-            runLaneOrigin: runtimeConfiguration.runLaneOrigin
+            runLaneOrigin: runtimeConfiguration.runLaneOrigin,
+            turnMaxIterations: runtimeConfiguration.turnMaxIterations,
+            turnToolAllowlist: runtimeConfiguration.turnToolAllowlist
         )
+        resumedParkToolCallIDs = runtimeConfiguration.resumedParkToolCallIDs
+        priorDecisions = runtimeConfiguration.priorDecisions
     }
 }

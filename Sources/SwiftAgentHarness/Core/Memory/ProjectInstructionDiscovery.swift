@@ -22,8 +22,9 @@ enum ProjectInstructionDiscovery {
     static let instructionFramingHeader =
         "*Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.*"
 
+    /// - Parameter cwd: Where to start looking for project files, or `nil` when the workspace isn't on this machine.
     static func discoverFiles(
-        cwd: String,
+        cwd: String?,
         canonicalGitRoot: String?,
         managedPath: String?,
         userConfigDir: URL,
@@ -39,11 +40,9 @@ enum ProjectInstructionDiscovery {
                 files.append(ProjectInstructionFile(path: userPath, layer: .user, isLocal: false))
             }
         }
-        files.append(contentsOf: walkProjectLayers(
-            cwd: cwd,
-            canonicalGitRoot: canonicalGitRoot,
-            fileManager: fileManager
-        ))
+        if let cwd {
+            files.append(contentsOf: projectFiles(cwd: cwd, canonicalGitRoot: canonicalGitRoot, fileManager: fileManager))
+        }
         return files.sorted { lhs, rhs in
             if lhs.layer != rhs.layer { return lhs.layer < rhs.layer }
             return lhs.path < rhs.path
@@ -68,6 +67,18 @@ enum ProjectInstructionDiscovery {
             current = parent
         }
         return nil
+    }
+
+    /// The same choice among files a device sent.
+    static func nearestPrimaryInstructionFile(in files: [DeviceInstructionFile]) -> DeviceInstructionFile? {
+        let order = ["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md"]
+        func place(_ file: DeviceInstructionFile) -> (depth: Int, rank: Int)? {
+            guard let name = order.last(where: { file.path.hasSuffix("/" + $0) }), let rank = order.firstIndex(of: name) else { return nil }
+            return (-file.path.dropLast(name.count).filter { $0 == "/" }.count, rank)
+        }
+        return files.filter { $0.scope == .project }
+            .compactMap { file in place(file).map { (file, $0) } }
+            .min { $0.1 < $1.1 }?.0
     }
 
     private static func primaryInstructionFileInDirectory(
@@ -101,10 +112,11 @@ enum ProjectInstructionDiscovery {
         return found.sorted()
     }
 
-    private static func walkProjectLayers(
+    /// The project's own files, found by walking up from `cwd`.
+    static func projectFiles(
         cwd: String,
-        canonicalGitRoot: String?,
-        fileManager: FileManager
+        canonicalGitRoot: String? = nil,
+        fileManager: FileManager = .default
     ) -> [ProjectInstructionFile] {
         var files: [ProjectInstructionFile] = []
         var current = (cwd as NSString).standardizingPath

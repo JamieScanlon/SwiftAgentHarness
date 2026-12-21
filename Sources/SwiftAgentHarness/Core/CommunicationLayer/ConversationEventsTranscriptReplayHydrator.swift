@@ -212,7 +212,7 @@ enum ConversationEventsTranscriptReplayHydrator {
                 value: payload,
                 messageSeq: entry.sequence,
                 checkpointSeq: nil,
-                trustTag: CommEnvelopeTrustTag.fromMessageInputTrustRaw(message.inputTrustRaw)
+                trustTag: CommEnvelopeTrustTag(stored: message.inputTrustRaw)
             )
             guard let out = try? enc.encode(envelope) else { return nil }
             return String(data: out, encoding: .utf8)

@@ -35,9 +35,18 @@ actor TurnLoopConversationState {
 
 actor TurnLoopTranscriptRecorder {
     private var toolMessages: [Message] = []
+    private var metadataByMessageID: [UUID: TranscriptEntryMetadata] = [:]
 
     func recordTool(_ message: Message) {
         toolMessages.append(message)
+    }
+
+    func recordMetadata(_ metadata: TranscriptEntryMetadata?, messageID: UUID) {
+        metadataByMessageID[messageID] = metadata
+    }
+
+    func metadata(for messageID: UUID) -> TranscriptEntryMetadata? {
+        metadataByMessageID[messageID]
     }
 
     func appendedToolMessages() -> [Message] {
@@ -228,7 +237,12 @@ enum TurnLoopTestPorts {
         hangDispatchSeconds: TimeInterval? = nil,
         reconnectMCPClient: (@Sendable (_ serverName: String) async -> Bool)? = nil,
         settlementSink: ModelCompletionSettlementSink? = nil,
-        batchHaltedFn: (@Sendable (String) async -> Bool)? = nil
+        batchHaltedFn: (@Sendable (String) async -> Bool)? = nil,
+        steering: (any RuntimeSteeringPort)? = nil,
+        streamCallCounter: TurnLoopStreamCallCounter? = nil,
+        dispatchByCall: (@Sendable (ToolCallRequest) async -> ToolDispatchOutcome)? = nil,
+        configureTools: ((inout SessionRuntimeToolPort) -> Void)? = nil,
+        secretScrubber: @escaping @Sendable (ModelConversation) -> SecretScrubber = { _ in .patternsOnly }
     ) -> AgentLoopPorts {
         let emptySnapshot = RuntimeToolTurnPolicySnapshot(
             availabilitySnapshots: effectiveToolEntries.map {
@@ -285,9 +299,19 @@ enum TurnLoopTestPorts {
                     return await stopRequestedFn(conversationID)
                 }
                 return false
+            },
+            appendWithMetadataFn: { message, _, _, metadata in
+                if let recorder {
+                    if message.role == .tool {
+                        await recorder.recordTool(message)
+                    }
+                    await recorder.recordMetadata(metadata, messageID: message.id)
+                }
+                await state.append(message)
             }
         )
         let resolvedStream: @Sendable () async -> AsyncThrowingStream<ModelStreamEvent, Error> = {
+            await streamCallCounter?.increment()
             if assistantToolCalls.isEmpty {
                 return await streamFactory()
             }
@@ -311,10 +335,13 @@ enum TurnLoopTestPorts {
                 return await resolvedStream()
             }
         )
-        let toolPort = SessionRuntimeToolPort(
+        var toolPort = SessionRuntimeToolPort(
             consumeApprovalTimeoutsFn: { _, _, _, _, _ in },
             effectiveToolsFn: { _, _, _, _ in emptySnapshot },
-            dispatchFn: { _, _, _, _, _, _, _, _, _, _ in
+            dispatchFn: { call, _, _, _, _, _, _, _, _, _ in
+                if let dispatchByCall {
+                    return await dispatchByCall(call)
+                }
                 if let hangDispatchSeconds {
                     // Sleep past the harness timeout; cancellation ends the wait cooperatively.
                     try? await Task.sleep(for: .seconds(hangDispatchSeconds))
@@ -342,6 +369,7 @@ enum TurnLoopTestPorts {
             isHaltingFn: { _, _ in false },
             batchHaltedFn: batchHaltedFn
         )
+        configureTools?(&toolPort)
         let contextPort = SessionRuntimeContextPort(
             bootstrapFn: { _, _ in },
             assembleFn: { _, _, _, compaction, _ in
@@ -363,8 +391,18 @@ enum TurnLoopTestPorts {
             modeRegistry: modeRegistry ?? ModeRegistryTestSupport.makePort(seedingBuiltIns: true),
             logger: nil,
             reconnectMCPClient: reconnectMCPClient,
-            settlementSink: settlementSink
+            settlementSink: settlementSink,
+            steering: steering,
+            secretScrubber: secretScrubber
         )
+    }
+}
+
+actor TurnLoopStreamCallCounter {
+    private(set) var count = 0
+
+    func increment() {
+        count += 1
     }
 }
 

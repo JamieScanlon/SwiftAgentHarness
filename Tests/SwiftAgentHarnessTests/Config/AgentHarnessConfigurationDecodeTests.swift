@@ -53,6 +53,16 @@ struct AgentHarnessConfigurationDecodeTests {
         #expect(config.orchestratorPoolMaxEntries == 8)
     }
 
+    @Test("deferredToolDirectoryTokens is unset unless given, and a given size is clamped", arguments: [
+        (nil, nil), (0, nil), (2_500, 2_500), (90_000, 50_000),
+    ] as [(Int?, Int?)])
+    func harnessJSONDecodesDirectoryTokens(given: Int?, expected: Int?) {
+        let config = AgentHarnessConfiguration.configuration(
+            fromAgentHarnessJSON: given.map { ["deferredToolDirectoryTokens": $0] } ?? [:]
+        )
+        #expect(config.deferredToolDirectoryTokens == expected)
+    }
+
     @Test("repeatToolCallStreakThreshold override is preserved")
     func harnessJSONPreservesRepeatStreak() {
         let config = AgentHarnessConfiguration.configuration(

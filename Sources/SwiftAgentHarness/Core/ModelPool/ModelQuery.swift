@@ -81,7 +81,7 @@ public struct ModelQuery: Sendable, Hashable {
         }
         if let cap = maximumCostPer1MCombinedUSD {
             guard let combined = entry.cost?.combinedPer1MUSD else {
-                return costCapUnknownFallback == .allowWhenUnknown
+                return costCapUnknownFallback.usd(projected: nil).map { $0 <= cap } ?? false
             }
             if combined > cap {
                 return false

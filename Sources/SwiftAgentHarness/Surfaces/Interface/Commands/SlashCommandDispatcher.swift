@@ -163,10 +163,11 @@ public struct SlashCommandRegistry: Sendable {
             ),
             SlashCommand(
                 base: SlashCommandBase(
-                    name: "active-memory",
-                    description: "Show or toggle pre-reply active memory (session or --global).",
+                    name: "recall",
+                    aliases: ["active-memory"],
+                    description: "Show or toggle pre-reply memory recall (session or --global).",
                     argumentHint: "status|on|off [--global]",
-                    hiddenKeywords: "recall pre-reply memory toggle",
+                    hiddenKeywords: "active memory pre-reply toggle",
                     bypassTier: .queued
                 ),
                 kind: .local

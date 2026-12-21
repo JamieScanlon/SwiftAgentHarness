@@ -419,7 +419,6 @@ struct MultiBindingFailoverLLMTests {
     @Test("heterogeneous failover replays anthropic thinking without signature on openAI target")
     func heterogeneousFailoverTransformsForeignThinking() async throws {
         ProviderTestManifestSupport.prepareRegistry()
-        HarnessMessageEnvelopeStore.resetForTesting()
         let assistantID = UUID()
         let assistant = Message(
             id: assistantID,
@@ -473,6 +472,13 @@ struct BindingFailoverClassifierTests {
     func bindingScopedCanAdvance() {
         #expect(BindingFailoverClassifier.classify(LLMError.modelNotFound("missing")) == .tryNextBinding)
         #expect(BindingFailoverClassifier.classify(LLMError.unsupportedCapability(.imageGeneration)) == .tryNextBinding)
+    }
+
+    @Test("A binding out of credit gives way to the next; a spent harness budget doesn't give way to another model")
+    func quotaDependsOnTheLayer() {
+        #expect(BindingFailoverClassifier.classify(LLMError.quotaExceeded, providerID: "not-registered") == .tryNextBinding)
+        #expect(BindingFailoverClassifier.classify(LLMError.quotaExceeded) == .terminal)
+        #expect(SubstitutionFallbackClassifier.shouldTryNextModel(LLMError.quotaExceeded) == false)
     }
 
     @Test("cancellation and auth are terminal")

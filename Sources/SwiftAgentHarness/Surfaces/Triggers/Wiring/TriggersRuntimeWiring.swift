@@ -27,6 +27,64 @@ struct HarnessTriggerRuntimeAdapter: TriggerRuntimeDispatching {
         originSenderID: String?,
         originSenderIsOwner: Bool?
     ) async throws {
+        try await dispatchTriggerMessage(
+            conversationID: conversationID,
+            text: text,
+            systemReminder: systemReminder,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            requestID: nil
+        )
+    }
+
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?
+    ) async throws {
+        try await dispatchTriggerMessage(
+            conversationID: conversationID,
+            text: text,
+            systemReminder: systemReminder,
+            inputTrustRaw: inputTrustRaw,
+            resolvedInputTrustClass: resolvedInputTrustClass,
+            enableTools: enableTools,
+            enableAgents: enableAgents,
+            originSurface: originSurface,
+            originSenderID: originSenderID,
+            originSenderIsOwner: originSenderIsOwner,
+            requestID: requestID,
+            automation: nil
+        )
+    }
+
+    func dispatchTriggerMessage(
+        conversationID: UUID,
+        text: String,
+        systemReminder: String?,
+        inputTrustRaw: String?,
+        resolvedInputTrustClass: TrustPolicyClass?,
+        enableTools: Bool,
+        enableAgents: Bool,
+        originSurface: String?,
+        originSenderID: String?,
+        originSenderIsOwner: Bool?,
+        requestID: String?,
+        automation: AutomationReference?
+    ) async throws {
         try await HarnessEmbeddedMutation.dispatchTriggerMessage(
             conversationID: conversationID,
             text: text,
@@ -38,6 +96,8 @@ struct HarnessTriggerRuntimeAdapter: TriggerRuntimeDispatching {
             originSurface: originSurface,
             originSenderID: originSenderID,
             originSenderIsOwner: originSenderIsOwner,
+            requestID: requestID,
+            automation: automation,
             session: session,
             fallbackRuntime: runtime
         )
@@ -89,6 +149,9 @@ public struct TriggersRuntimeBundle: Sendable {
     let outputRouter: TriggerSymmetricOutputRouter
     public let delegatedCompletionHandoff: TriggerDelegatedCompletionHandoff
     let runRegistry: TriggerDelegatedRunRegistry
+    /// Scheduled tasks and webhook routes as automation definitions; install it on the runtime session with
+    /// ``HarnessRuntimeSession/installAutomationDefinitionLookup(_:)`` so standing grants work.
+    public let automationDefinitions: TriggerAutomationDefinitionLookup
 }
 
 public enum TriggersRuntimeWiring {
@@ -146,6 +209,8 @@ public enum TriggersRuntimeWiring {
         public var schedulerIdentity: String = "sah-trigger-scheduler"
         /// Operator-owned spend ceilings. No agent-facing parameter reaches this.
         public var budgets: TriggerBudgetConfiguration = TriggerBudgetConfiguration()
+        /// Where events from the owner's devices arrive. Without it they are answered as unavailable.
+        public var devices: DeviceConnections? = nil
         /// Settled USD for a finished trigger-host conversation, from the host's authoritative
         /// per-run usage rollups. Without it the ledger never accrues and ceilings never bind — the
         /// harness says so loudly at boot rather than presenting an unmetered ceiling as enforcement.
@@ -468,6 +533,10 @@ public enum TriggersRuntimeWiring {
             logger: logger,
             enabled: configuration.fileEventQueueEnabled
         )
+        if let devices = configuration.devices {
+            let events = DeviceEventIngressAdapter(dispatch: dispatch, logger: logger)
+            devices.onEvent.install { event, identity in await events.ingest(event, from: identity) }
+        }
         let replay = TriggerReplayService(dispatch: dispatch, eventsDirectory: resolvedEventsDirectory)
         let outputRouter = TriggerSymmetricOutputRouter(
             channelRegistry: channelRegistry,
@@ -502,7 +571,12 @@ public enum TriggersRuntimeWiring {
             channelSessionLifecycleCoordinator: channelSessionLifecycleCoordinator,
             outputRouter: outputRouter,
             delegatedCompletionHandoff: delegatedCompletionHandoff,
-            runRegistry: runRegistry
+            runRegistry: runRegistry,
+            automationDefinitions: TriggerAutomationDefinitionLookup(
+                taskStore: taskStore,
+                sessionTaskStore: sessionTaskStore,
+                routeStore: routeStore
+            )
         )
     }
 }

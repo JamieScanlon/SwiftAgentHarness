@@ -4,6 +4,8 @@ public enum SandboxWorkspaceModel: String, Sendable, Codable, Equatable {
     case hostCanonical = "host-canonical"
     case remoteCanonical = "remote-canonical"
     case mirror
+    /// The files live on one of the user's enrolled devices, which can be offline.
+    case deviceCanonical = "device-canonical"
 }
 
 public struct SandboxBackendManifest: Sendable, Equatable, Codable {
@@ -39,15 +41,22 @@ public enum SandboxBackendManifests {
         id: "local",
         label: "Local host",
         workspaceModel: .hostCanonical,
-        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: false, persistentRuntime: false),
+        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: false, persistentRuntime: false, egress: localEgress),
         adapterID: "tool-env.local.sandbox"
     )
+
+    /// The macOS seatbelt denies all network except the proxy's loopback port, so the proxy is the only way out.
+    #if os(macOS)
+    static let localEgress: SandboxEgressCapability = .proxied
+    #else
+    static let localEgress: SandboxEgressCapability = .none
+    #endif
 
     public static let docker = SandboxBackendManifest(
         id: "docker",
         label: "Docker",
         workspaceModel: .hostCanonical,
-        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: true, persistentRuntime: true),
+        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: true, persistentRuntime: true, egress: .direct),
         adapterID: "tool-env.docker.default"
     )
 
@@ -55,7 +64,7 @@ public enum SandboxBackendManifests {
         id: "ssh",
         label: "SSH",
         workspaceModel: .remoteCanonical,
-        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: false, persistentRuntime: true),
+        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: false, persistentRuntime: true, egress: .direct),
         adapterID: "tool-env.ssh.default",
         hostTools: ["rsync"],
         remoteTools: ["rsync"]
@@ -65,7 +74,7 @@ public enum SandboxBackendManifests {
         id: "docker-browser",
         label: "Docker Browser",
         workspaceModel: .hostCanonical,
-        capabilities: SandboxBackendCapabilities(browser: true, bindMounts: false, persistentRuntime: true),
+        capabilities: SandboxBackendCapabilities(browser: true, bindMounts: false, persistentRuntime: true, egress: .direct),
         adapterID: "tool-env.docker.browser"
     )
 
@@ -73,7 +82,7 @@ public enum SandboxBackendManifests {
         id: "openshell",
         label: "OpenShell",
         workspaceModel: .mirror,
-        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: true, persistentRuntime: true),
+        capabilities: SandboxBackendCapabilities(browser: false, bindMounts: true, persistentRuntime: true, egress: .direct),
         adapterID: "tool-env.openshell.default",
         hostTools: ["openshell"]
     )

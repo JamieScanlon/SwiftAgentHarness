@@ -87,7 +87,7 @@ Memory does **not** write to the conversation store; it reads transcripts via re
 | `ActiveMemoryRecallOutput.swift` | NONE-contract parse (`noteOrNil`) for pre-reply lanes |
 | `ActiveMemoryQueryMode.swift` | Situational `queryMode` / `promptStyle` enums |
 | `ActiveMemorySituationalQueryBuilder.swift` | Builds capped recent/full situational query payloads from transcript |
-| `ActiveMemoryControlStore.swift` | Global soft on/off (`/active-memory … --global`) |
+| `ActiveMemoryControlStore.swift` | Global soft on/off (`/recall … --global`) |
 | `ActiveMemorySessionFlags.swift` | Session metadata keys for enable / verbose / trace |
 | `ActiveMemoryTurnDiagnostics.swift` | Per-turn status line + debug summary payload |
 | `ActiveMemoryRecallCache.swift` | Per-conversation standing/situational cache (TTL + max-entry LRU) |

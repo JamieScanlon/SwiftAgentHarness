@@ -105,7 +105,7 @@ struct SlashCommandDispatchServiceControlInputBoundaryTests {
 
         var conversation = try #require(await manager.modelConversation(id: conversationID))
         conversation.ownerAccountID = UUID()
-        await manager.conversationMessagingRuntimeService.update(conversation: conversation)
+        await manager.testing_replaceConversation(conversation)
 
         let auth = await APISessionContext.$authenticatedOwnerAccountID.withValue(nil) {
             await manager.slashCommandDispatchService.makeControlInputAuthorization(

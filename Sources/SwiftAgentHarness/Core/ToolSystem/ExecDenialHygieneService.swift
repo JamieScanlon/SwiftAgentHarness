@@ -65,12 +65,10 @@ actor ExecDenialHygieneService: ExecApprovalDenialHygieneHandling {
 
             guard !clearedMessageIDs.isEmpty else { return }
 
-            if var conversation = await persistenceDomain.modelConversation(id: conversationID) {
-                for index in conversation.messages.indices {
-                    guard clearedMessageIDs.contains(conversation.messages[index].id) else { continue }
+            await persistenceDomain.mutateConversationInRegistry(conversationID: conversationID) { [clearedMessageIDs, placeholder] conversation in
+                for index in conversation.messages.indices where clearedMessageIDs.contains(conversation.messages[index].id) {
                     conversation.messages[index].content = placeholder
                 }
-                await persistenceDomain.replaceConversationInRegistry(conversation)
             }
 
             try await persistenceDomain.recordExecDenialHygieneSideEffects(

@@ -226,6 +226,13 @@ public struct ModeProfileRuntimeSlice: Sendable, Equatable {
     public var resumesOnDelegateCompletion: Bool?
     /// Declarative turn-termination policy.
     public var termination: ModeProfileTerminationSlice?
+    /// Whether input that arrives mid-run may steer this mode's runs. Read by the Conversation Manager at
+    /// admission, never by the runtime loop.
+    ///
+    /// - `nil`: no explicit mode override; steering is allowed.
+    /// - `true`: steering is allowed.
+    /// - `false`: mid-run input never steers; it waits as a followup (or gets the steer fallback).
+    public var acceptsSteering: Bool?
 
     /// Creates a runtime policy slice.
     ///
@@ -234,16 +241,19 @@ public struct ModeProfileRuntimeSlice: Sendable, Equatable {
     ///   - stopOnApprovalRequest: Whether approval-required tools should terminate the turn, or `nil` for default behavior.
     ///   - resumesOnDelegateCompletion: Whether an idle conversation wakes for a delegate completion, or `nil` for default behavior.
     ///   - termination: Declarative turn-termination policy, or `nil` to use runtime defaults.
+    ///   - acceptsSteering: Whether mid-run input may steer this mode's runs, or `nil` for the default (`true`).
     public init(
         maxIterations: Int? = nil,
         stopOnApprovalRequest: Bool? = nil,
         resumesOnDelegateCompletion: Bool? = nil,
-        termination: ModeProfileTerminationSlice? = nil
+        termination: ModeProfileTerminationSlice? = nil,
+        acceptsSteering: Bool? = nil
     ) {
         self.maxIterations = maxIterations.map { max(1, $0) }
         self.stopOnApprovalRequest = stopOnApprovalRequest
         self.resumesOnDelegateCompletion = resumesOnDelegateCompletion
         self.termination = termination
+        self.acceptsSteering = acceptsSteering
     }
 
     public static let neutral = ModeProfileRuntimeSlice()

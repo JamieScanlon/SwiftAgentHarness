@@ -78,7 +78,7 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     /// Projected transcript for ``conversationID``.
     func apiListMessagesThrowing(conversationID: UUID) async throws -> [Message]
     func apiGenerateFullSystemPrompt(conversationID: UUID?, withUserSystemPrompt userSystemPrompt: String?) async throws -> String
-    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, cwd: String?) async throws -> UUID
+    func apiCreateConversation(with selectedModel: Model, userSystemPrompt: String, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode, modeProfileID: String?, workspace: WorkspaceRef?) async throws -> UUID
     func apiUpdateConversationMetadata(conversationID: UUID, topic: String?, description: String?, metadata: JSON?, interactionMode: InteractionMode?, modeProfileID: String?) async throws
     func apiUpdateConversationModelAndUserPrompt(conversationID: UUID, model: Model?, userSystemPrompt: String?) async throws
     func apiListAvailableTools() async throws -> [AvailableToolInfo]
@@ -94,6 +94,14 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiCancelActiveSubAgentInvocation(parentConversationID: UUID, lifecycleID: String) async throws
     /// Controls for the computer-use specialists working for a conversation; nil when the host has no computer use.
     func apiComputerUseControl() async -> ComputerUseControlService?
+    /// The secrets backend, for answering masked credential prompts; nil when the host has none.
+    func apiSecrets() async -> SecretsService?
+    /// The owner's enrolled devices; nil when this boundary has no session store.
+    func apiDevices() async -> DevicesAPIService?
+    /// The projects conversations work in; nil when this boundary has no session store.
+    func apiProjects() async -> ProjectsService?
+    /// Who besides a conversation's owner the operator lets answer approvals.
+    func apiApprovalApprovers() async -> [ApprovalApprover]
     /// A blob this conversation references: an attachment, a message image, or an image on a pending approval card.
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob?
     func apiPushCompletionAnnouncement(
@@ -110,8 +118,32 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: ApprovalDeciderIdentity?,
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws
+    /// The standing-grant ledger, optionally for one automation. Under strict tenancy, only the caller's grants.
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant]
+    /// Operations automations were recently denied because nobody could be asked.
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation]
+    /// A person's *allow always* on a denied operation; mints its standing grant.
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant
+    /// Revokes a standing grant; `nil` when there is no such grant the caller may see.
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant?
+    /// Lets a person overrule one reviewer denial: the operation may run once. `false` when there was no denial.
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool
     func apiListAvailableSkills() async throws -> [AvailableSkillInfo]
     func apiListAvailableSkills(conversationID: UUID) async throws -> [AvailableSkillInfo]
     /// Global mode profile catalog rows for picker surfaces (`GET /api/modes`).
@@ -161,6 +193,8 @@ protocol APILayerConversationManaging: AnyObject, Sendable {
     func apiGetConversationServerMetadata(conversationID: UUID) async -> ConversationServerMetadata?
     /// When non-nil, ``conversations/registry`` payloads exclude other tenants (see ``ConversationsRegistrySnapshotBuilder``).
     func apiRegistryOwnerAccountID() async -> UUID?
+    /// Takes an owner's secrets out of what subscribers are sent.
+    func apiSecretScrubber(ownerAccountID: UUID?) async -> SecretScrubber
 
     /// Store transcript head for `conversation/{id}/events` snapshot metadata (nil when unavailable).
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int?
@@ -198,7 +232,7 @@ extension APILayerConversationManaging {
             metadata: metadata,
             interactionMode: interactionMode,
             modeProfileID: nil,
-            cwd: nil
+            workspace: nil
         )
     }
 
@@ -274,9 +308,117 @@ public protocol APILayerChatRuntimeManaging: AnyObject, Sendable {
     func apiListConversationRuns(conversationID: UUID, filter: ConversationRunListFilter) async -> ConversationRunListResponse
     /// Lookup one run by id within transcript-derived run history.
     func apiGetConversationRun(conversationID: UUID, runID: UUID, includeProjectionDetail: Bool) async -> ConversationRunInfo?
+    /// `appendInput`: starts a run, queues the input as a steer or followup, or rejects it, per input admission.
+    func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome
+    /// The conversation's pending queue in delivery order.
+    func apiListPendingInputs(conversationID: UUID) async -> [PendingInput]
+    /// Withdraws a queued or held input before delivery.
+    func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput
+    /// Cancels the in-flight run and applies the cancel disposition to the queue. Returns the canceller's returned input ids.
+    func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID]
+    /// Delivers a signal to a parked call of the run.
+    func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult
+    /// The questions MCP servers ask that wait for a person in this conversation.
+    func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard]
+    /// Asks the run to park at its next steering boundary. Throws ``RunControlError``.
+    func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse
+    /// Resumes a paused run. Throws ``RunControlError``.
+    func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState
+    /// Seconds after which to ask about the conversation's runs again, while its records can't be read (the process is
+    /// starting); `nil` when they can.
+    func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int?
+    /// The in-flight run's deferred recovery and parks, for the conversation's state.
+    func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot
 }
 
 extension APILayerChatRuntimeManaging {
+    /// Default for runtimes without parked runs: there is never a call waiting on a key.
+    public func apiSignalRun(conversationID: UUID, runID: UUID, key: String, value: JSON, sender: SignalSender, requestId: String?) async -> SignalDeliveryResult {
+        _ = (conversationID, runID, key, value, sender, requestId)
+        return .notFound
+    }
+
+    /// Default for runtimes without parked runs: nothing waits for an answer.
+    public func apiPendingElicitations(conversationID: UUID) async -> [ElicitationCard] {
+        _ = conversationID
+        return []
+    }
+
+    /// Default for runtimes without restart recovery: what they hold can always be read.
+    public func apiRunRecordsRetryAfterSeconds(conversationID: UUID) async -> Int? {
+        _ = conversationID
+        return nil
+    }
+
+    /// Default for runtimes without parked runs or restart recovery.
+    public func apiRunControlSnapshot(conversationID: UUID) async -> RunControlSnapshot {
+        _ = conversationID
+        return .empty
+    }
+
+    /// Default for runtimes without parked runs: nothing is in flight to pause.
+    public func apiPauseRun(conversationID: UUID, runID: UUID, until: Date?, requester: InputSubmitter, requestId: String?) async throws -> RunControlResponse {
+        _ = (conversationID, runID, until, requester, requestId)
+        throw RunControlError.runNotInFlight
+    }
+
+    public func apiResumeRun(conversationID: UUID, runID: UUID, requester: InputSubmitter, requestId: String?) async throws -> RunControlState {
+        _ = (conversationID, runID, requester, requestId)
+        throw RunControlError.runNotInFlight
+    }
+
+    /// Default for runtimes without input admission: every input starts a run or is refused with `RunInProgress`.
+    public func apiAppendInput(_ command: AppendInputCommand) async throws -> AppendInputOutcome {
+        guard command.kind == .message else {
+            throw APILayerConversationAPIError.unsupported
+        }
+        let configuration = command.configuration
+        let stream = try await apiSendMessageAndStreamResponse(
+            conversationID: command.conversationID,
+            command.text,
+            images: command.images,
+            enableTools: configuration.enableTools,
+            enableAgents: configuration.enableAgents,
+            expectedPreviousTailHarnessMessageID: configuration.expectedPreviousTailHarnessMessageID,
+            inputTrustRaw: configuration.inputTrustRaw,
+            resolvedInputTrustClass: configuration.resolvedInputTrustClass,
+            systemReminder: configuration.ephemeralSystemReminder,
+            originSurface: configuration.originSurface,
+            originSenderID: configuration.originSenderID,
+            originSenderIsOwner: configuration.originSenderIsOwner
+        )
+        let body = AppendInputResponseBody(
+            .started(inputID: UUID(), runID: stream.runID ?? UUID(), messageID: stream.messageID ?? UUID())
+        )
+        return AppendInputOutcome(response: body, stream: stream)
+    }
+
+    public func apiListPendingInputs(conversationID: UUID) async -> [PendingInput] {
+        _ = conversationID
+        return []
+    }
+
+    public func apiWithdrawPendingInput(conversationID: UUID, inputID: UUID, requester: InputSubmitter) async throws -> PendingInput {
+        _ = (conversationID, requester)
+        throw InputAdmissionError.inputNotFound(inputID: inputID)
+    }
+
+    public func apiCancelRun(
+        conversationID: UUID,
+        runID: UUID,
+        canceller: InputSubmitter?,
+        pending: CancelPendingInputs
+    ) async throws -> [UUID] {
+        _ = (canceller, pending)
+        try await apiCancelRun(conversationID: conversationID, runID: runID)
+        return []
+    }
+
     /// Default: omit transcript-derived rollups (same as ``includeProjectionDetail: false``).
     func apiGetConversationRun(conversationID: UUID, runID: UUID) async -> ConversationRunInfo? {
         await apiGetConversationRun(conversationID: conversationID, runID: runID, includeProjectionDetail: false)
@@ -291,6 +433,42 @@ enum APILayerChatPreviewError: Error {
 }
 
 extension APILayerConversationManaging {
+    func apiListStandingGrants(automationID: String?, ownerAccountID: UUID?) async throws -> [StandingGrant] {
+        _ = (automationID, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiListDeniedAutomationOperations(automationID: String?, ownerAccountID: UUID?) async throws -> [DeniedAutomationOperation] {
+        _ = (automationID, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiAllowDeniedAutomationOperation(
+        id: String,
+        decidedBy: ApprovalDeciderIdentity,
+        expiresAt: Date?,
+        ownerAccountID: UUID?
+    ) async throws -> StandingGrant {
+        _ = (id, decidedBy, expiresAt, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiRevokeStandingGrant(id: String, by actor: ApprovalDeciderIdentity?, ownerAccountID: UUID?) async throws -> StandingGrant? {
+        _ = (id, actor, ownerAccountID)
+        throw APILayerConversationAPIError.unsupported
+    }
+
+    func apiOverruleReviewerDenial(
+        conversationID: UUID,
+        toolName: String,
+        arguments: JSON,
+        route: ToolApprovalRoute,
+        decidedBy: ApprovalDeciderIdentity?
+    ) async throws -> Bool {
+        _ = (conversationID, toolName, arguments, route, decidedBy)
+        throw APILayerConversationAPIError.unsupported
+    }
+
     func apiDeleteConversation(conversationID: UUID) async throws {
         try await apiDeleteConversation(conversationID: conversationID, hard: true)
     }
@@ -376,6 +554,8 @@ extension APILayerConversationManaging {
 
     func apiRegistryOwnerAccountID() async -> UUID? { nil }
 
+    func apiSecretScrubber(ownerAccountID _: UUID?) async -> SecretScrubber { .patternsOnly }
+
     func apiLatestTranscriptSequence(conversationID: UUID) async -> Int? {
         _ = conversationID
         return nil
@@ -457,9 +637,9 @@ extension APILayerConversationManaging {
         metadata: JSON?,
         interactionMode: InteractionMode,
         modeProfileID: String?,
-        cwd: String?
+        workspace: WorkspaceRef?
     ) async throws -> UUID {
-        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, cwd)
+        _ = (selectedModel, userSystemPrompt, topic, description, metadata, interactionMode, modeProfileID, workspace)
         throw APILayerConversationAPIError.unsupported
     }
 
@@ -508,6 +688,22 @@ extension APILayerConversationManaging {
         nil
     }
 
+    func apiSecrets() async -> SecretsService? {
+        nil
+    }
+
+    func apiDevices() async -> DevicesAPIService? {
+        nil
+    }
+
+    func apiProjects() async -> ProjectsService? {
+        nil
+    }
+
+    func apiApprovalApprovers() async -> [ApprovalApprover] {
+        []
+    }
+
     func apiConversationBlob(conversationID: UUID, blobID: String) async -> ConversationBlob? {
         await apiComputerUseControl()?.runBlob(conversationID: conversationID, blobID: blobID)
     }
@@ -530,9 +726,12 @@ extension APILayerConversationManaging {
         source: String,
         reason: String?,
         durable: Bool,
-        arguments: JSON?
+        arguments: JSON?,
+        decidedBy: ApprovalDeciderIdentity?,
+        expiresAt: Date?,
+        approvalID: String?
     ) async throws {
-        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments)
+        let _ = (conversationID, runID, toolName, route, status, source, reason, durable, arguments, decidedBy, expiresAt, approvalID)
         throw APILayerConversationAPIError.unsupported
     }
 }
@@ -641,7 +840,7 @@ public actor APILayer {
         serverTraceSubscribePolicy: ServerTraceSubscribePolicy = .open
     ) {
         self.port = port
-        self.logger = logger
+        self.logger = logger.redactingSecrets()
         self.serverTraceSubscribePolicy = serverTraceSubscribePolicy
     }
     
@@ -712,6 +911,15 @@ public actor APILayer {
         await startupService.setMCPManager(mcpManager, visibilityGrant: visibilityGrant)
     }
 
+    /// Offers the tools of `connections` to every conversation, as `mcp__<server>__<tool>`.
+    public func setMCPServerConnections(
+        _ connections: MCPServerConnections,
+        visibilityGrant: ToolVisibilityGrant = .inheritModeLists
+    ) async {
+        guard let startupService else { return }
+        await startupService.setMCPServerConnections(connections, visibilityGrant: visibilityGrant)
+    }
+
     public func setACPManager(_ acpManager: ACPManager, delegateBoxes: [String: SubAgentACPClientDelegateBox]) async {
         guard let startupService else { return }
         await startupService.setACPManager(acpManager, delegateBoxes: delegateBoxes)
@@ -729,6 +937,17 @@ public actor APILayer {
         self.tenancyPolicySettings = settings
     }
 
+    /// Where the server listens, and what it asks of callers on this machine. See ``ServerConfig``.
+    public func setListener(
+        bindHost: String = "0.0.0.0",
+        localCallerAccess: LocalCallerAccess = .signInRequired,
+        firstDeviceEnrollment: FirstDeviceEnrollment = .console
+    ) {
+        self.bindHost = bindHost
+        self.localCallerAccess = localCallerAccess
+        self.firstDeviceEnrollment = firstDeviceEnrollment
+    }
+
     /// Configures HS256 JWT validation for ``Authorization: Bearer`` authenticated tenancy.
     public func setAPIAccessTokenAuthenticationSettings(_ settings: APIAccessTokenAuthenticationSettings?) {
         if let settings {
@@ -741,6 +960,9 @@ public actor APILayer {
     /// Wires tenancy, trace subscribe policy, and access-token auth from ``ServerConfig``.
     public func applyServerConfig(_ config: ServerConfig) {
         tenancyPolicySettings = config.tenancyPolicySettings()
+        bindHost = config.bindHost
+        localCallerAccess = config.localCallerAccess
+        firstDeviceEnrollment = config.firstDeviceEnrollment
         serverTraceSubscribePolicy = config.resolvedServerTraceSubscribePolicy()
         apiAccessTokenValidator = config.makeAPIAccessTokenValidator()
         engineArtifactMaxUploadBytes = config.engineArtifactMaxUploadBytes
@@ -991,6 +1213,9 @@ public actor APILayer {
 
     public func start() async throws {
         try validateStartupPreconditions()
+        guard localCallerAccess == .signInRequired || APIListenAddress.isLoopback(bindHost) else {
+            throw APIError.localAccessOnNetworkListener(bindHost: bindHost)
+        }
         guard let chatGateway = chatGateway, let modelManager = modelManager else {
             throw APIError.componentsNotInitialized
         }
@@ -1001,11 +1226,51 @@ public actor APILayer {
         self.app = app
 
         app.http.server.configuration.port = port
-        app.http.server.configuration.hostname = "0.0.0.0"
+        app.http.server.configuration.hostname = bindHost
 
         try configureServingApplication(app: app, chatGateway: chatGateway, modelManager: modelManager)
 
         try await app.startup()
+        await offerFirstDeviceEnrollment(devices: await chatGateway.conversation.apiDevices()?.service)
+    }
+
+    private func makeLocalCallerGate() throws -> LocalCallerGate {
+        switch localCallerAccess {
+        case .signInRequired:
+            return .refusingAll(logger: logger)
+        case .unauthenticated:
+            logger.warning("[APILayer] any program on this machine can use this Gateway without credentials")
+            return .admittingAll(logger: logger)
+        case .tokenFile(let url):
+            let token = LocalCallerGate.mintToken()
+            try OwnerOnlyFile.write(token + "\n", to: url)
+            ownedFiles.insert(url)
+            return .requiring(token: token, logger: logger)
+        }
+    }
+
+    /// Shows the code for the first device where only someone at this machine can see it, as long as there is none.
+    private func offerFirstDeviceEnrollment(devices: DeviceService?) async {
+        guard firstDeviceEnrollment != .off, let devices, (try? await devices.isEnrollmentOpen()) == true else { return }
+        do {
+            let code = try await devices.startEnrollment()
+            let text = """
+            No device is enrolled on this Gateway yet. To enroll the first one from this machine, enter this code: \(code.code)
+            It works once, until \(code.expiresAt.formatted(.iso8601)). Restart the Gateway for a new one.
+
+            """
+            switch firstDeviceEnrollment {
+            case .off: break
+            case .console: try FileHandle.standardError.write(contentsOf: Data(text.utf8))
+            case .file(let url):
+                try OwnerOnlyFile.write(text, to: url)
+                ownedFiles.insert(url)
+                devices.observeChanges { _ in OwnerOnlyFile.remove(url) }
+                logger.info("[APILayer] no device is enrolled yet; the code for the first one is in \(url.path)")
+            }
+        } catch {
+            logger.error("[APILayer] could not offer enrollment for the first device: \(error)")
+        }
     }
 
     /// Registers REST + WebSocket routes on a Vapor application without binding a listen socket.
@@ -1047,8 +1312,9 @@ public actor APILayer {
             }
         }
         Task { [weak self] in await self?.startWatchingPendingApprovals() }
-        configureRESTRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager)
-        configureWebSocketRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager)
+        let localCallers = try makeLocalCallerGate()
+        configureRESTRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager, localCallers: localCallers)
+        configureWebSocketRoutes(app: app, chatGateway: chatGateway, modelManager: modelManager, localCallers: localCallers)
     }
 
     /// Bound listen port after ``start()``; when initialized with `0`, returns the OS-assigned ephemeral port.
@@ -1074,6 +1340,8 @@ public actor APILayer {
             _ = try? await running.onStop.get()
         }
         app = nil
+        ownedFiles.forEach(OwnerOnlyFile.remove)
+        ownedFiles = []
         logger.info("API server shutdown complete")
     }
     
@@ -1104,6 +1372,11 @@ public actor APILayer {
     private var contextCompactionPreviewSettings: ContextCompactionPreviewAPISettings = .disabled
     private var httpPreconditionPolicySettings: HTTPPreconditionPolicySettings = .disabled
     private var tenancyPolicySettings: TenancyPolicySettings = .disabled
+    private var bindHost = "0.0.0.0"
+    private var localCallerAccess: LocalCallerAccess = .signInRequired
+    private var firstDeviceEnrollment: FirstDeviceEnrollment = .console
+    /// Files with a secret in them, removed when the server stops.
+    private var ownedFiles: Set<URL> = []
     private var engineArtifactMaxUploadBytes: Int = 16_777_216
 
     /// When set, enables `kind: subscribe` / `unsubscribe` for `model/{id}/state` on `/ws`.
@@ -1164,7 +1437,9 @@ public actor APILayer {
      *   - app: The Vapor application.
      *   - chatGateway: Conversation + runtime services (typically split wrappers over one ``HarnessRuntimeSession``).
      */
-    private func configureRESTRoutes(app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging) {
+    private func configureRESTRoutes(
+        app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging, localCallers: LocalCallerGate
+    ) {
         
         app.get { req async in
             "It works!"
@@ -1177,7 +1452,9 @@ public actor APILayer {
         // API route group (per-client selection scope via ``ClientSessionMiddleware``).
         let api = app.grouped("api").grouped(ClientSessionMiddleware(
             logger: logger,
-            accessTokenValidator: apiAccessTokenValidator
+            accessTokenValidator: apiAccessTokenValidator,
+            localCallers: localCallers,
+            devices: { await chatGateway.conversation.apiDevices()?.service }
         ))
         let dependencies = APILayerRouteDependencies(
             gateway: chatGateway,
@@ -1224,7 +1501,9 @@ public actor APILayer {
      *   - chatGateway: Conversation + runtime services for WS handlers.
      *   - modelManager:The model manager.
      */
-    private func configureWebSocketRoutes(app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging) {
+    private func configureWebSocketRoutes(
+        app: Application, chatGateway: APILayerChatGatewayServices, modelManager: APILayerModelManaging, localCallers: LocalCallerGate
+    ) {
         // Snapshot for @Sendable WebSocket handlers (config is finalized before `start()` registers routes).
         let wireLogger = logger
         let wireModelStateHub = modelStateTopicHub
@@ -1249,16 +1528,29 @@ public actor APILayer {
         let wireBudgetReporting: any BudgetReporting = budgetReporting
         let wirePendingApprovals = makePendingApprovalsProvider()
         let wireTenancyPolicy = tenancyPolicySettings
+        let wireLocalCallers = localCallers
         
         // WebSocket route for chat
-        app.webSocket("ws", maxFrameSize: WebSocketMaxFrameSize(integerLiteral: Int(UInt32.max))) { req, ws in
-            
+        app.get("ws") { req async -> Response in
+            let wireDevices = await wireConversation.apiDevices()
+            let wsDevice: DeviceSessionIdentity?
+            switch await APIDeviceAuthentication.webSocketCaller(
+                req,
+                localCallers: wireLocalCallers,
+                validator: wireAccessTokenValidator,
+                devices: { wireDevices?.service }
+            ) {
+            case .success(let device): wsDevice = device
+            case .failure(let refused): return refused.response
+            }
+            return req.webSocket(maxFrameSize: WebSocketMaxFrameSize(integerLiteral: Int(UInt32.max))) { req, ws in
+
             let logger = wireLogger
             let wsRequestID: String = req.headers.first(name: "request-id")
                 ?? req.headers.first(name: "x-request-id")
                 ?? req.logger[metadataKey: "request-id"]?.description
                 ?? "unknown"
-            let wsAuthenticatedOwner: UUID? = APISessionAuthenticatedOwnerResolver.resolve(
+            let wsAuthenticatedOwner: UUID? = wsDevice?.accountID ?? APISessionAuthenticatedOwnerResolver.resolve(
                 from: req.headers,
                 validator: wireAccessTokenValidator
             )
@@ -1386,6 +1678,21 @@ public actor APILayer {
                     topicRegistration.conversationsRegistryTopicHubToken = token
                 }
             }
+            let (deviceFrames, deviceFrameSink) = AsyncStream.makeStream(of: DeviceClientFrame.self)
+            if let wsDevice, let connections = wireDevices?.connections {
+                // A phone that loses its network doesn't say so; an unanswered ping closes its connection.
+                ws.pingInterval = .seconds(30)
+                let transport = DeviceTransport(
+                    send: { [weak ws] json in
+                        guard let ws else { throw CancellationError() }
+                        try await ws.send(json)
+                    },
+                    close: { [weak ws] reason in
+                        try? await ws?.close(code: .init(codeNumber: Int(reason.webSocketCode)))
+                    }
+                )
+                Task { await connections.serve(wsDevice, over: transport, frames: deviceFrames) }
+            }
             // Stable scope for this socket's ledger row (mirrors REST X-SAH-Client-Session / cookie semantics).
             let connectionNamespace = UUID()
             
@@ -1403,6 +1710,18 @@ public actor APILayer {
                     Task {
                         await sendControlPayload(APILayer.harnessErrorPayload(message: "Invalid JSON message"))
                     }
+                    return
+                }
+                if (obj["kind"] as? String)?.hasPrefix(DeviceClientFrame.kindPrefix) == true {
+                    guard wsDevice != nil, let frame = DeviceClientFrame.decode(data) else {
+                        Task {
+                            await sendControlPayload(APILayer.harnessErrorPayload(
+                                message: wsDevice == nil ? "Only an enrolled device can send this" : "Invalid device message"
+                            ))
+                        }
+                        return
+                    }
+                    deviceFrameSink.yield(frame)
                     return
                 }
                 if let schemaErr = WebSocketCommClientControlValidator.validationError(jsonObject: obj) {
@@ -1424,6 +1743,7 @@ public actor APILayer {
                 )
                 Task {
                     await APISessionContext.$connectionNamespace.withValue(connectionNamespace) {
+                        await APISessionContext.$device.withValue(wsDevice) {
                         await APISessionContext.$authenticatedOwnerAccountID.withValue(wsAuthenticatedOwner) {
                         if let err = await WebSocketTopicSubscriptionRouter.applyCommClientControlMessage(
                             modelHub: wireModelStateHub,
@@ -1433,6 +1753,7 @@ public actor APILayer {
                             subAgentLifecycleHub: wireSubAgentLifecycleHub,
                             capabilityRegistryHub: wireCapabilityRegistryHub,
                             conversationsRegistryHub: wireConversationsRegistryHub,
+                            deviceConnections: wireDevices?.connections,
                             coordinator: wireModelInvocationCoordinator,
                             conversationSession: wireConversation,
                             chatRuntime: wireRuntime,
@@ -1470,6 +1791,7 @@ public actor APILayer {
                             )
                         }
                         }
+                        }
                     }
                 }
             }
@@ -1483,7 +1805,9 @@ public actor APILayer {
             let conversationsRegistryHubForClose = wireConversationsRegistryHub
             let subAgentLifecycleHubForClose = wireSubAgentLifecycleHub
             ws.onClose.whenComplete { _ in
+                deviceFrameSink.finish()
                 Task {
+                    await wireDevices?.connections.removeSubscriber(topicRegistration.deviceSubscriberID)
                     if let token = topicRegistration.modelTopicHubToken, let hub = topicHubForClose {
                         await hub.unregisterConnection(token)
                     }
@@ -1505,8 +1829,10 @@ public actor APILayer {
                     if let token = topicRegistration.conversationsRegistryTopicHubToken, let hub = conversationsRegistryHubForClose {
                         await hub.unregisterConnection(token)
                     }
-                    await wireRuntime.apiCancelMessageStream()
+                    // A device's connection comes and goes while its runs carry on.
+                    if wsDevice == nil { await wireRuntime.apiCancelMessageStream() }
                 }
+            }
             }
         }
     }
@@ -1516,11 +1842,13 @@ public actor APILayer {
         app: Application,
         conversation: APILayerConversationManaging,
         runtime: APILayerChatRuntimeManaging,
-        modelProvider: APILayerModelManaging
+        modelProvider: APILayerModelManaging,
+        localCallers: LocalCallerGate? = nil
     ) {
         let gateway = APILayerChatGatewayServices(conversation: conversation, runtime: runtime)
-        configureRESTRoutes(app: app, chatGateway: gateway, modelManager: modelProvider)
-        configureWebSocketRoutes(app: app, chatGateway: gateway, modelManager: modelProvider)
+        let localCallers = localCallers ?? .admittingAll(logger: logger)
+        configureRESTRoutes(app: app, chatGateway: gateway, modelManager: modelProvider, localCallers: localCallers)
+        configureWebSocketRoutes(app: app, chatGateway: gateway, modelManager: modelProvider, localCallers: localCallers)
     }
 }
 
@@ -1550,6 +1878,7 @@ actor WebSocketOutboundSchemaViolationTracker {
 
 /// Holds per-`/ws` connection tokens for multiplexed topic hubs (model pool + conversation events + conversation state + capability registries).
 final class WebSocketTopicWireRegistration: Sendable {
+    let deviceSubscriberID = UUID()
     private let modelBox = Mutex<ModelStateTopicHub.ConnectionToken?>(nil)
     private let conversationBox = Mutex<ConversationEventsTopicHub.ConnectionToken?>(nil)
     private let conversationStateBox = Mutex<ConversationStateTopicHub.ConnectionToken?>(nil)
@@ -1664,6 +1993,9 @@ public enum APIError: Error, Equatable {
 
     /// Thrown when the configured HS256 access-token secret is shorter than `minimumBytes` UTF-8 bytes
     case accessTokenSecretTooShort(minimumBytes: Int)
+
+    /// Thrown when callers on this machine may come in without signing in, but other machines could reach the listener
+    case localAccessOnNetworkListener(bindHost: String)
     
     /// Thrown when there's an error during server configuration
     case serverConfigurationError(String)
@@ -1674,6 +2006,8 @@ public enum APIError: Error, Equatable {
              (.authenticationNotConfigured, .authenticationNotConfigured):
             return true
         case (.accessTokenSecretTooShort(let a), .accessTokenSecretTooShort(let b)):
+            return a == b
+        case (.localAccessOnNetworkListener(let a), .localAccessOnNetworkListener(let b)):
             return a == b
         case (.serverConfigurationError(let a), .serverConfigurationError(let b)):
             return a == b

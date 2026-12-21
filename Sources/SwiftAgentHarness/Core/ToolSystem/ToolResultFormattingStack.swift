@@ -87,12 +87,23 @@ enum ToolResultFormattingStack {
             )
         }
         if !skipMetadataTrim {
+            // Programs read structured output at runtime; it has its own cap, enforced when it is validated.
+            var exempt: [String: JSON] = [:]
+            if stage == .runtime, case .object(var fields) = metadata {
+                for key in ToolResultChannels.separatelyCappedKeys {
+                    exempt[key] = fields.removeValue(forKey: key)
+                }
+                metadata = .object(fields)
+            }
             metadata = trimMetadataToByteLimit(
                 metadata,
                 maxBytes: stagePolicy.maxMetadataBytes,
                 placeholder: stagePolicy.metadataPlaceholder,
                 stage: stage
             )
+            if !exempt.isEmpty, case .object(let fields) = metadata {
+                metadata = .object(fields.merging(exempt) { _, kept in kept })
+            }
         }
         let metadataChanged = !jsonEqual(lhs: metadata, rhs: working.metadata)
         let images = working.images

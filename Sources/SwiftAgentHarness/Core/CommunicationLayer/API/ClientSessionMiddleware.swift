@@ -14,10 +14,19 @@ private let clientSessionHeaderName = "X-SAH-Client-Session"
 struct ClientSessionMiddleware: AsyncMiddleware {
     private let logger: Logger
     private let accessTokenValidator: (any APIAccessTokenValidating)?
+    private let localCallers: LocalCallerGate
+    private let devices: @Sendable () async -> DeviceService?
 
-    init(logger: Logger, accessTokenValidator: (any APIAccessTokenValidating)? = nil) {
+    init(
+        logger: Logger,
+        accessTokenValidator: (any APIAccessTokenValidating)? = nil,
+        localCallers: LocalCallerGate,
+        devices: @escaping @Sendable () async -> DeviceService? = { nil }
+    ) {
         self.logger = logger
         self.accessTokenValidator = accessTokenValidator
+        self.localCallers = localCallers
+        self.devices = devices
     }
 
     func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
@@ -36,14 +45,30 @@ struct ClientSessionMiddleware: AsyncMiddleware {
             namespace = UUID()
         }
 
-        let ownerUUID = APISessionAuthenticatedOwnerResolver.resolve(
+        let device: DeviceSessionIdentity?
+        do {
+            device = try await APIDeviceAuthentication.identity(from: request.headers, devices: devices)
+        } catch let error as DeviceError {
+            return APILayerDevicesModule.response(for: error)
+        }
+        let ownerUUID = device?.accountID ?? APISessionAuthenticatedOwnerResolver.resolve(
             from: request.headers,
             validator: accessTokenValidator
         )
+        if device == nil, ownerUUID == nil, !request.isInProcess,
+           !APIDeviceAuthentication.isOpenToAnyone(method: request.method, path: request.url.path) {
+            switch localCallers.standing(headers: request.headers, path: request.url.path) {
+            case .gatewayHost: request.isGatewayHost = true
+            case .unauthenticated: break
+            case nil: return APIDeviceAuthentication.missingCredential()
+            }
+        }
 
         let response = try await APISessionContext.$connectionNamespace.withValue(namespace) {
             try await APISessionContext.$authenticatedOwnerAccountID.withValue(ownerUUID) {
-                try await next.respond(to: request)
+                try await APISessionContext.$device.withValue(device) {
+                    try await next.respond(to: request)
+                }
             }
         }
 

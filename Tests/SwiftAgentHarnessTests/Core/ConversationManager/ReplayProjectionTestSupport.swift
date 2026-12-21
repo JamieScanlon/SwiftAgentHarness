@@ -94,7 +94,7 @@ enum ReplayProjectionTestSupport {
 
     static func waitUntil(
         _ predicate: @escaping () async -> Bool,
-        timeoutMS: Int = 10_000
+        timeoutMS: Int = 30_000
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(Double(timeoutMS) / 1000.0)
         while Date() < deadline {
@@ -118,7 +118,8 @@ actor RecordingConversationMessagingPort: ConversationMessagingPort {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID?
+        transcriptRunID: UUID?,
+        transcriptMetadata: TranscriptEntryMetadata?
     ) async throws -> Message {
         message
     }

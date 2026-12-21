@@ -1,5 +1,9 @@
 # PromptConfig.json Reference
 
+**Date Created:** 2026-07-15
+**Date Updated:** 2026-12-20
+**Classification:** Permanent
+
 `PromptConfig.json` is the host-supplied configuration document for SwiftAgentHarness. **The entire file is optional**, and so is every key in it: the library ships a compiled-in locked-down baseline (`HarnessConfigurationSet.lockedDownBaseline`), and any key you omit falls back to the default listed below. Unknown top-level keys are not an error — they are collected and logged as a warning at parse time.
 
 ## How the harness receives configuration
@@ -42,7 +46,7 @@ All thirteen recognized top-level keys, each optional:
 | Key | Configures |
 |---|---|
 | [`options`](#options) | System-prompt assembly toggles |
-| [`settings`](#settings) | Skills folder, thinking defaults, Model Pool preference/budget/failover |
+| [`settings`](#settings) | Skills folder, thinking defaults, model prices, Model Pool preference/budget/failover |
 | [`agentHarness`](#agentharness) | Agent-build loop behavior |
 | [`toolPolicy`](#toolpolicy) | Tool approval / escalation / elevation / dispatch / execution-environment policy |
 | [`subAgentHostingPolicy`](#subagenthostingpolicy) | Delegate-tool hosting and routing |
@@ -71,13 +75,49 @@ System-prompt assembly toggles (`PromptAssemblyConfiguration`).
 
 ## `settings`
 
-Mixed bag: skills path, thinking defaults, and the three Model Pool sub-objects.
+Mixed bag: skills path, thinking defaults, model prices, and the three Model Pool sub-objects.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `skillsFolderPath` | String | `nil` | Root folder for agent skills. Empty/whitespace → treated as unset. |
 | `defaultThinkingConfig` | String or object | `"disabled"` | Session-default thinking. `"disabled"`, `"adaptive"`, or `{ "level": "off\|minimal\|low\|medium\|high\|xhigh", "budgetTokens": Int? }`. |
-| `thinkingBudgets` | object | `{}` | Map of thinking level → token budget, e.g. `{ "high": 16000 }`. Negative values clamp to 0. Unknown level keys are ignored. |
+| `thinkingBudgets` | object | `{}` | Map of thinking level → token budget, e.g. `{ "high": 16000 }`. Negative values clamp to 0. Unknown level keys are ignored. Claude 4.6 and later take the level as an effort and ignore the budget. |
+
+### `settings.modelPrices`
+
+What models cost, in US dollars per million tokens. The library ships prices for the models in its catalogs; use this to correct one that has changed, or to price a model the catalog doesn't know, without waiting for a library update.
+
+Prices are listed by provider id, then by the model id that provider uses:
+
+```json
+"settings": {
+  "modelPrices": {
+    "anthropic": {
+      "claude-opus-4-6": { "inputPer1MUSD": 5, "outputPer1MUSD": 25, "cachedInputPer1MUSD": 0.5, "cacheWritePer1MUSD": 6.25 }
+    },
+    "openrouter": {
+      "anthropic/claude-sonnet-4-6": { "inputPer1MUSD": 3, "outputPer1MUSD": 15 }
+    }
+  }
+}
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `inputPer1MUSD` | Double | catalog | Input tokens. |
+| `outputPer1MUSD` | Double | catalog | Output tokens, thinking included. |
+| `cachedInputPer1MUSD` | Double | catalog | Input read from the provider's prompt cache. |
+| `cacheWritePer1MUSD` | Double | catalog | Input written to the provider's prompt cache. |
+
+A price left out keeps its catalog value, so set the cache prices too when a model's price changes. A price that isn't a number of zero or more, or has an unknown name, is skipped with a warning.
+
+Your app creates the `ModelManager`, so pass the prices to it. Without this they have no effect:
+
+```swift
+let modelManager = ModelManager(modelPrices: configuration.modelPrices, ...)
+```
+
+Prices are read when the app starts. Existing conversations use the new prices from their next turn; costs already recorded don't change.
 
 ### `settings.modelPoolProviderPreference`
 
@@ -96,9 +136,10 @@ Cost ceilings for hosted-model calls. Omitting the object gives the safe default
 | `maxUSDPerConversation` | Double | `10.0` | Per-conversation ceiling. |
 | `maxUSDGlobal` | Double | `100.0` | Process-lifetime ceiling. |
 | `maxUSDPerAccount` | Double | `nil` | Per-account ceiling. When unset and tenancy requires authenticated owners, falls back to `maxUSDPerConversation`. |
-| `denyWhenUnknownProjectedCost` | Bool | `true` | Deny calls whose projected cost cannot be computed. |
+| `denyWhenUnknownProjectedCost` | Bool | `true` | What every cap does with a call whose cost can't be projected because a price is missing: deny it, or (when `false`) allow it. A role's own per-call cap follows the same rule. |
+| `assumedUSDWhenUnknownProjectedCost` | Double | `nil` | Count such a call as costing this much instead, both against the caps and as spend when its real cost stays unknown. Must be above zero. Replaces `denyWhenUnknownProjectedCost` when set. |
 
-Environment overrides (applied after config): `SAH_MODEL_POOL_BUDGET_DISABLED`, `SAH_MODEL_POOL_MAX_USD_PER_CALL`, `SAH_MODEL_POOL_MAX_USD_PER_CONVERSATION`, `SAH_MODEL_POOL_MAX_USD_GLOBAL`, `SAH_MODEL_POOL_MAX_USD_PER_ACCOUNT`, `SAH_MODEL_POOL_DENY_WHEN_UNKNOWN_PROJECTED_COST`.
+Environment overrides (applied after config): `SAH_MODEL_POOL_BUDGET_DISABLED`, `SAH_MODEL_POOL_MAX_USD_PER_CALL`, `SAH_MODEL_POOL_MAX_USD_PER_CONVERSATION`, `SAH_MODEL_POOL_MAX_USD_GLOBAL`, `SAH_MODEL_POOL_MAX_USD_PER_ACCOUNT`, `SAH_MODEL_POOL_DENY_WHEN_UNKNOWN_PROJECTED_COST`, `SAH_MODEL_POOL_ASSUMED_USD_WHEN_UNKNOWN_PROJECTED_COST`.
 
 ### `settings.modelPoolFailover`
 
@@ -134,6 +175,7 @@ Agent-build loop behavior (`AgentHarnessConfiguration`). Integer keys are clampe
 | `legacyStreamedTextSurfaces` | [String] | `[]` | — | Deprecated; kept for backward compatibility, no effect. |
 | `untrustedLinkSanitizer` | Bool | `true` | — | While the model's context holds wrapped external content, rewrite assistant text so remote images don't load and data-carrying links show as inert code. Applies to streamed and saved text. |
 | `untrustedLinkTrustedHosts` | [String] | `[]` | — | Hosts (and their subdomains) exempt from `untrustedLinkSanitizer`. |
+| `deferredToolDirectoryTokens` | Int | `nil` (2% of the context window, 1,000–4,000) | 1–50,000 | Most tokens the system prompt's listing of tools the model can load may take. A listing that doesn't fit falls back to names, then to one line per source with a count. |
 
 ## `toolPolicy`
 
@@ -142,11 +184,12 @@ Tool-system policy. **Omitting `toolPolicy` entirely means no restriction** (all
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `sensitive` | [String] | `[]` | Tools flagged sensitive (diagnostic classification). |
-| `requireApproval` (alias `approvalRequired`) | [String] | `[]` | Tools requiring explicit approval before dispatch. |
+| `requireApproval` (alias `approvalRequired`) | [String] | `[]` | Tools requiring explicit approval before dispatch. Handing work to a remote agent (A2A, ACP or a custom endpoint) or to an agent on a device always asks, listed or not, until the person allows that agent always. |
 | `escalationRequired` | [String] | `[]` | Tools blocked unless the invocation is elevated. |
 | `elevated` | [String] **or** object | `[]` | Shorthand array = statically elevated tools. Object form below. |
 | `elevated.tools` | [String] | `[]` | Statically elevated tools. |
 | `elevated.perCall` | [String] | `[]` | Elevated per-call (not statically gated; each call is judged). |
+| `elevated.path` | String | `"gateway"` | Where an approved per-call elevated command runs: `gateway`, or `device:<id>` for an enrolled device that offers to run commands. |
 | `elevated.allowFrom` | object | `{ "cli": ["*"] }` | Map of surface → allowed requester IDs for elevation. An empty map falls back to the CLI default at evaluation time. |
 | `elevatedExecutionPolicy` | String | `"privilegedDispatch"` | Only recognized value today. |
 | `descriptorValidationMode` | String | `"warning"` | `"warning"` or `"strict"` tool-descriptor validation. |
@@ -159,6 +202,17 @@ Tool-system policy. **Omitting `toolPolicy` entirely means no restriction** (all
 | `timeoutBehavior` | String | `"autoDeny"` | `"autoDeny"` or `"autoApprove"` when a finite timeout elapses. |
 | `severityDefault` | String | `"medium"` | Default severity label on approval requests. |
 | `elevatedSeverityDefault` | String | `"high"` | Severity label for elevated approvals. |
+
+### `approvals.approvers`
+
+Who besides the owner may answer approvals. This is a root key, next to `toolPolicy`. Each entry is an object; one without a principal or a known ceiling is ignored and logged.
+
+| Key | Type | Description |
+|---|---|---|
+| `principal` | String | Who, as inputs name them: `account:<uuid, lower case>`, `api-key:<id>` or `sender:<id>`. |
+| `ceiling` | String | The riskiest call they may decide: `"read"`, `"write"`, `"execute"` or `"elevated"`. |
+
+The same people may overrule the approval reviewer's denial and replace a waiting call by steering the run. Their *allow always* allows the one call; only the owner's writes a rule. Command approvals count as `elevated`.
 
 ### `toolPolicy.executionEnvironment`
 
@@ -183,7 +237,7 @@ Environment-kind values: `"local"`, `"docker"`, `"ssh"`, `"mcp"`, `"a2a"`, `"unk
 | `toolCallTimeoutSeconds` | Double | `300` | Wall-clock bound per tool dispatch (MCP and local). `<= 0` → `300`. Tools tagged `bounds-own-run-time`, such as local-agent delegates, use their own budget instead. |
 | `toolCallWatchdogIntervalSeconds` | Double | `20` | In-flight tool watchdog heartbeat interval. `<= 0` → `20`. |
 | `onToolTimeout` | String | `"continue"` | `"continue"` appends an error tool result and keeps the loop; `"failRun"` ends the turn after the failed tool lifecycle event. |
-| `mcpReconnectOnToolTimeout` | Bool | `false` | When true, attempt a single MCP client reconnect via Kit `MCPManager.reconnectClient(named:)` after a tool timeout (does not retry the hung call). |
+| `mcpReconnectOnToolTimeout` | Bool | `false` | When true, attempt a single MCP client reconnect via Kit `MCPManager.reconnectClient(named:)` right after a tool timeout (does not retry the hung call). When false, the server is connected again by the next call to one of its tools. |
 
 ## `subAgentHostingPolicy`
 
@@ -636,13 +690,15 @@ unresolvable-model / empty-instructions / no-reply / timeout failure modes.
 
 ## Interaction with host-registered tools (MCP)
 
+MCP tools are named `mcp__<server>__<tool>`, with at most 64 characters. A name that would be longer, or holds characters a tool name can't, is cleaned up and ends in a short hash. Allow lists, deny lists and permission rules match these names.
+
 Mode `tools.allow` lists are closed-world: a profile that enumerates tools will not see newly registered ones unless the author opens the family. Preferred, config-authored openness:
 
 - **Glob entries** in `allow`/`allow+`, e.g. `"mcp__github__*"` or `"group:mcp"`.
 
 Registration-time visibility grants are an optional convenience for the **same** outcome (widening mode-allow membership), not a parallel permission channel:
 
-- `setMCPManager(_:visibilityGrant:)` and `installAdditionalToolProviders(_:visibilityGrant:)` both default to `.inheritModeLists` — mode allow lists govern; closed worlds stay closed.
+- `setMCPServerConnections(_:visibilityGrant:)`, `setMCPManager(_:visibilityGrant:)` and `installAdditionalToolProviders(_:visibilityGrant:)` all default to `.inheritModeLists` — mode allow lists govern; closed worlds stay closed.
 - Dual opt-in — profile `allowsHostGrants: true` **plus** host `.grant(modes: .allOptedIn)` (or `.explicit([...])`) — means **the host may co-author that mode's allow list**: matching tool names are unioned into `tools.allow` before availability/gating run. It does **not** mean “grants are another intersecting scope” that can rescue a tool after mode-allow fails. After co-authorship, the usual cross-scope intersection still applies (`deny`, routing, …). `.allOptedIn` means every profile that opted into host grants — not every user-facing profile (default `allowsHostGrants` is `false`). Machine profiles never receive grants.
 
 ```json

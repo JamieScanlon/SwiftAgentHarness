@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import SwiftAgentKit
+import Synchronization
 
 actor ContextProjectionService {
     struct ProjectionHardeningMetrics: Sendable {
@@ -53,6 +54,9 @@ actor ContextProjectionService {
     private var lastSystemPromptAssemblyByConversationID: [UUID: ContextEngineSystemPromptAssemblyArtifact] = [:]
     private var lastProjectedMemorySelectionKeysByConversationID: [UUID: [String]] = [:]
     private var lastContextTransformSnapshotByConversationID: [UUID: ContextTransformSnapshot] = [:]
+    /// The pin or update each conversation's last assembled request opens with, stored when that request is sent.
+    private var stagedSeriesMessages: [UUID: [Message]] = [:]
+    private var loggedToolDrift: [UUID: Set<String>] = [:]
     private var pendingToolResultTransformRecordsByConversationID: [UUID: [String: PendingToolResultTransformRecord]] = [:]
     nonisolated let persistOriginalToolResultsDebugModeEnabled: Bool = true
 
@@ -91,7 +95,7 @@ actor ContextProjectionService {
         pendingCacheBreakEventsByConversationID[conversationID] = events
     }
 
-    private func consumePendingCacheBreakEvents(conversationID: UUID) -> Set<CacheBreakEventReason> {
+    func consumePendingCacheBreakEvents(conversationID: UUID) -> Set<CacheBreakEventReason> {
         let events = pendingCacheBreakEventsByConversationID[conversationID] ?? []
         pendingCacheBreakEventsByConversationID[conversationID] = nil
         return events
@@ -101,13 +105,27 @@ actor ContextProjectionService {
         lastSystemPromptAssemblyByConversationID[conversationID]
     }
 
+    /// The last cache touch's request start, warms included, else the pool's last response.
     func lastLLMDate(for conversationID: UUID) async -> Date? {
-        await agentRuntime.lastModelRequestAt(for: conversationID)
+        if let touch = await deps.persistenceDomain.modelConversation(id: conversationID)?.lastCacheTouch {
+            return touch.startedAt
+        }
+        return await agentRuntime.lastModelRequestAt(for: conversationID)
     }
 
-    private func lastModelRequestAtMap(for conversationID: UUID) async -> [UUID: Date] {
-        guard let at = await agentRuntime.lastModelRequestAt(for: conversationID) else { return [:] }
-        return [conversationID: at]
+    /// The conversation with its freshest cache touch, and the anchor expiry inference measures from: the touch's
+    /// request start when there is one (it includes warms and survives restarts), else the pool's last response.
+    private func cacheTouchContext(
+        for conversation: ModelConversation
+    ) async -> (conversation: ModelConversation, lastRequestAt: [UUID: Date]) {
+        var refreshed = conversation
+        let stored = await deps.persistenceDomain.modelConversation(id: conversation.id)?.lastCacheTouch
+        refreshed.lastCacheTouch = CacheTouch.latest(conversation.lastCacheTouch, stored)
+        if let touch = refreshed.lastCacheTouch {
+            return (refreshed, [conversation.id: touch.startedAt])
+        }
+        guard let at = await agentRuntime.lastModelRequestAt(for: conversation.id) else { return (refreshed, [:]) }
+        return (refreshed, [conversation.id: at])
     }
 
     func seedSystemPromptAssembly(
@@ -263,6 +281,7 @@ actor ContextProjectionService {
         projectionContext: ContextEngineProjectionContext,
         gatingOverride: ContextCompactionGatingOptions? = nil
     ) async -> [Message] {
+        stagedSeriesMessages[conversation.id] = nil
         guard projectionContext.enableContextTransform else {
             return await deps.persistenceDomain.hydrateBlobImages(
                 in: messages,
@@ -311,14 +330,15 @@ actor ContextProjectionService {
             persistCompactionCheckpoint: true,
             onLockHeld: messages
         ) { lockHeldByCaller in
-            let lastModelRequestAtByConversationID = await self.lastModelRequestAtMap(for: conversation.id)
+            let touchContext = await self.cacheTouchContext(for: conversation)
+            let lastModelRequestAtByConversationID = touchContext.lastRequestAt
             let pipelineOutput = await ContextAssemblyPipeline.ingestAndOrchestratorAssemble(
                 contextEngine: deps.contextEngine,
                 persistenceDomain: deps.persistenceDomain,
                 runtimeFacade: deps.contextAssemblyRuntime,
                 conversationID: conversation.id,
                 messages: messages,
-                conversation: conversation,
+                conversation: touchContext.conversation,
                 phase: phase,
                 gatingOverride: gatingOverride,
                 allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
@@ -340,6 +360,7 @@ actor ContextProjectionService {
             )
             let result = pipelineOutput.result
             let assembleRequest = pipelineOutput.assembleRequest
+            stagedSeriesMessages[conversation.id] = result.promptSeriesMessages
             if result.transformFailed {
                 consecutiveCompactionFailuresByConversationID[conversation.id, default: 0] += 1
                 deps.logger?.warning(
@@ -419,6 +440,87 @@ actor ContextProjectionService {
         }
     }
 
+    /// Stores what the last assembly staged for the conversation's series, now that its request is being sent, and
+    /// returns the tools to advertise. An assembly whose request never goes out stores nothing.
+    func commitSeries(
+        conversationID: UUID,
+        runID: UUID?,
+        tools current: ProviderToolSchemaBatchResult,
+        pinsTools: Bool
+    ) async -> ProviderToolSchemaBatchResult {
+        var toStore = stagedSeriesMessages.removeValue(forKey: conversationID) ?? []
+        var advertised = current
+        if pinsTools, deps.configurationSet.promptAssembly.pinnedPromptSeries {
+            if let index = toStore.firstIndex(where: PromptSeriesPinMessage.isPin),
+               var pin = PromptSeriesPinMessage.parse(toStore[index]) {
+                pin.tools = PinnedToolList(starting: current).pinned
+                loggedToolDrift[conversationID] = nil
+                if let message = PromptSeriesPinMessage.message(pin, id: toStore[index].id, at: toStore[index].timestamp) {
+                    toStore[index] = message
+                }
+            } else if let conversation = await deps.persistenceDomain.modelConversation(id: conversationID),
+                      let pin = PromptSeries.latestPin(in: conversation.messages)?.pin,
+                      pin.modelKey == PromptSeries.modelKey(for: conversation.model) {
+                let list = pin.tools.map { PinnedToolList(continuing: $0, current: current) } ?? PinnedToolList(starting: current)
+                advertised = list.batch
+                logToolChanges(list, conversationID: conversationID)
+                if pin.tools == nil || !list.added.isEmpty,
+                   let amended = PromptSeries.amendedPin(tools: list.pinned, history: conversation.messages + toStore) {
+                    toStore.append(amended)
+                }
+            }
+        }
+        await deps.persistenceDomain.storeSeriesMessages(toStore, conversationID: conversationID, runID: runID, logger: deps.logger)
+        return advertised
+    }
+
+    private func logToolChanges(_ list: PinnedToolList, conversationID: UUID) {
+        if !list.added.isEmpty {
+            deps.logger?.info("[ToolSeries] appended \(list.added.joined(separator: ", ")) to the pinned tool list conversation=\(conversationID)")
+        }
+        for name in list.drifted where loggedToolDrift[conversationID, default: []].insert(name).inserted {
+            deps.logger?.info("[ToolSeries] \(name) changed mid-series; keeping its pinned definition until the next rebuild point conversation=\(conversationID)")
+        }
+    }
+
+    /// The slice a compaction of the conversation would summarize right now, without compacting. It runs the same
+    /// assembly a request does and stops where the summarizer would be called.
+    func plannedCompaction(conversationID: UUID) async -> PlannedCompaction? {
+        guard let conversation = await deps.persistenceDomain.modelConversation(id: conversationID) else { return nil }
+        let projectionContext = await makeProjectionContext(conversation: conversation, configuration: nil)
+        guard projectionContext.enableContextTransform else { return nil }
+        let touchContext = await cacheTouchContext(for: conversation)
+        let planned = Mutex<ContextTransformInput?>(nil)
+        _ = await ContextAssemblyPipeline.ingestAndOrchestratorAssemblePreview(
+            contextEngine: deps.contextEngine,
+            persistenceDomain: deps.persistenceDomain,
+            runtimeFacade: deps.contextAssemblyRuntime,
+            conversationID: conversation.id,
+            messages: conversation.messages,
+            conversation: touchContext.conversation,
+            phase: .initial,
+            gatingOverride: .forcedReactiveRetry,
+            allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
+            projectionPolicy: projectionContext.projectionPolicy,
+            lastContextLimitTokens: projectionContext.lastContextLimitTokens,
+            lastPromptTokens: projectionContext.lastPromptTokens,
+            lastModelRequestAtByConversationID: touchContext.lastRequestAt,
+            lastContextCompactionLLMDateByConversationID: lastContextCompactionLLMDateByConversationID,
+            workspacePolicy: deps.workspacePolicy,
+            performTransform: { input in
+                planned.withLock { $0 = input }
+                throw CancellationError()
+            }
+        )
+        return planned.withLock { $0 }.flatMap {
+            PlannedCompaction(
+                input: $0,
+                config: deps.conversationTransformConfiguration.contextCompaction,
+                modelKey: PromptSeries.modelKey(for: conversation.model)
+            )
+        }
+    }
+
     func projectModelContextPreview(
         conversationID: UUID,
         phase: ContextTransformInvocationPhase = .initial,
@@ -441,14 +543,15 @@ actor ContextProjectionService {
                 transformFailed: false
             )
         }
-        let lastModelRequestAtByConversationID = await lastModelRequestAtMap(for: conversation.id)
+        let touchContext = await cacheTouchContext(for: conversation)
+        let lastModelRequestAtByConversationID = touchContext.lastRequestAt
         let pipelineOutput = await ContextAssemblyPipeline.ingestAndOrchestratorAssemblePreview(
             contextEngine: deps.contextEngine,
             persistenceDomain: deps.persistenceDomain,
             runtimeFacade: deps.contextAssemblyRuntime,
             conversationID: conversation.id,
             messages: messages,
-            conversation: conversation,
+            conversation: touchContext.conversation,
             phase: phase,
             gatingOverride: gatingOverride,
             allowProactiveCompactionTriggers: projectionContext.resolvedMode.allowsProactiveCompactionTriggers,
@@ -639,14 +742,15 @@ actor ContextProjectionService {
                 thresholdTokens: thresholdTokens
             )
         ) { lockHeldByCaller in
-            let lastModelRequestAtByConversationID = await self.lastModelRequestAtMap(for: conversation.id)
+            let touchContext = await self.cacheTouchContext(for: conversation)
+            let lastModelRequestAtByConversationID = touchContext.lastRequestAt
             let pipelineOutput = await ContextAssemblyPipeline.ingestAndManualCompact(
                 contextEngine: deps.contextEngine,
                 persistenceDomain: deps.persistenceDomain,
                 runtimeFacade: deps.contextAssemblyRuntime,
                 conversationID: conversation.id,
                 messages: messages,
-                conversation: conversation,
+                conversation: touchContext.conversation,
                 compactionCustomInstructionsOverride: override,
                 compactionLockAlreadyHeldByCaller: lockHeldByCaller,
                 projectionPolicy: projectionContext.projectionPolicy,
@@ -917,19 +1021,12 @@ actor ContextProjectionService {
         let workspace = workspaceSectionContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let tier1 = tier1MemorySectionContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !workspace.isEmpty || !tier1.isEmpty else { return }
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        updated.metadata = ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
-            workspaceInstructionSection: workspace,
-            tier1Content: tier1,
-            snapshotGeneration: memorySnapshotGeneration,
-            into: updated.metadata
-        )
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
+        _ = try? await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID) {
+            ConversationMetadataFrozenMemoryTier1.mergingFrozenMemoryTier1(
+                workspaceInstructionSection: workspace,
+                tier1Content: tier1,
+                snapshotGeneration: memorySnapshotGeneration,
+                into: $0
             )
         }
     }
@@ -938,17 +1035,12 @@ actor ContextProjectionService {
         conversationID: UUID,
         reason: CacheBreakEventReason
     ) async {
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        guard ConversationMetadataFrozenMemoryTier1.frozenSlice(from: updated.metadata) != nil else { return }
-        updated.metadata = ConversationMetadataFrozenMemoryTier1.clearingFrozenMemoryTier1(from: updated.metadata)
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
-            )
-        }
+        let cleared = try? await deps.persistenceDomain.mutateConversationMetadata(
+            conversationID: conversationID,
+            if: { ConversationMetadataFrozenMemoryTier1.frozenSlice(from: $0) != nil },
+            { ConversationMetadataFrozenMemoryTier1.clearingFrozenMemoryTier1(from: $0) }
+        )
+        guard cleared == true else { return }
         deps.logger?.info(
             "[ContextProjectionService] cache-breaking event \(reason.rawValue) cleared frozen memory tier1 for \(conversationID)"
         )
@@ -963,18 +1055,8 @@ actor ContextProjectionService {
               ConversationMetadataFrozenSkillsIndex.frozenSkillsIndexXML(from: conversation.metadata) == nil else {
             return
         }
-        guard var updated = await deps.persistenceDomain.modelConversation(id: conversationID) else { return }
-        updated.metadata = ConversationMetadataFrozenSkillsIndex.mergingFrozenSkillsIndex(
-            xml: frozenSkillsIndexXML,
-            into: updated.metadata
-        )
-        updated.updatedAt = Date()
-        await deps.persistenceDomain.replaceConversationInRegistry(updated)
-        if let metadata = updated.metadata {
-            try? await deps.persistenceDomain.persistConversationMetadataToCache(
-                conversationID: conversationID,
-                metadata: metadata
-            )
+        _ = try? await deps.persistenceDomain.mutateConversationMetadata(conversationID: conversationID) {
+            ConversationMetadataFrozenSkillsIndex.mergingFrozenSkillsIndex(xml: frozenSkillsIndexXML, into: $0)
         }
     }
 }

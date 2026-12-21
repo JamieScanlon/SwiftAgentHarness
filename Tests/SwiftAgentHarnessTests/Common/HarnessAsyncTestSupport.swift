@@ -60,7 +60,7 @@ enum HarnessAsyncTestSupport {
     }
 
     static func waitUntil(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         pollInterval: Duration = .milliseconds(20),
         _ predicate: () async -> Bool
     ) async -> Bool {

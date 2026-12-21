@@ -17,6 +17,8 @@ public struct AuthProfileStore: Sendable {
     public var authProfilesFileData: Data?
     public var oauthRefresher: (any ProviderOAuthTokenRefreshing)?
     public var seedProfiles: [AuthProfile]
+    /// Values for credentials the file or seeds name by reference, filled at activation.
+    public var secretSnapshot: AuthSecretSnapshot?
 
     public init(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -24,8 +26,10 @@ public struct AuthProfileStore: Sendable {
         authProfilesFileURL: URL? = nil,
         authProfilesFileData: Data? = nil,
         oauthRefresher: (any ProviderOAuthTokenRefreshing)? = nil,
-        seedProfiles: [AuthProfile] = []
+        seedProfiles: [AuthProfile] = [],
+        secretSnapshot: AuthSecretSnapshot? = nil
     ) {
+        self.secretSnapshot = secretSnapshot
         self.environment = environment
         self.authProfilesFileURL = authProfilesFileURL
         self.authProfilesFileData = authProfilesFileData
@@ -52,7 +56,7 @@ public struct AuthProfileStore: Sendable {
         }
         let label = normalizedLabel(authProfileLabel) ?? defaultAuthProfileLabel ?? "default"
         var candidates: [AuthProfile] = []
-        candidates.append(contentsOf: seedProfiles.filter { $0.providerID == providerID })
+        candidates.append(contentsOf: seedProfiles.filter { $0.providerID == providerID }.map(resolvingReference))
         candidates.append(contentsOf: resolveConfigCredentials(providerID: providerID, label: label))
         candidates.append(contentsOf: resolveEnvCredentials(providerID: providerID, label: label))
         let merged = mergeCredentialPool(candidates)
@@ -146,7 +150,8 @@ public struct AuthProfileStore: Sendable {
                 source: .config
             )
         }
-        let accessToken = scalarAccessToken(from: entry)
+        let reference = credentialReference(in: entry)
+        let accessToken = reference.map { secretSnapshot?.value(for: $0) } ?? scalarAccessToken(from: entry)
         let refreshToken = scalarRefreshToken(from: entry)
         let expiresAt = parseExpiresAt(entry)
         guard accessToken != nil || refreshToken != nil else { return nil }
@@ -159,6 +164,7 @@ public struct AuthProfileStore: Sendable {
             providerID: providerID,
             authType: authType,
             apiKey: accessToken,
+            apiKeyRef: reference,
             refreshToken: refreshToken,
             expiresAt: expiresAt,
             priority: priority,
@@ -427,6 +433,43 @@ public struct AuthProfileStore: Sendable {
             return Date(timeIntervalSince1970: parsed)
         }
         return nil
+    }
+
+    private static let credentialKeys = ["apiKey", "api_key", "key", "accessToken", "access_token"]
+
+    private func credentialReference(in entry: [String: Any]) -> SecretRef? {
+        Self.credentialKeys.lazy.compactMap { SecretRef(authProfileValue: entry[$0]) }.first
+    }
+
+    /// A seed that names its key by reference gets the activated value, or none.
+    private func resolvingReference(_ profile: AuthProfile) -> AuthProfile {
+        guard let ref = profile.apiKeyRef else { return profile }
+        var resolved = profile
+        resolved.apiKey = secretSnapshot?.value(for: ref)
+        return resolved
+    }
+
+    /// Every credential reference the auth-profiles file and the seeds name, for activation to resolve.
+    public func secretReferences() -> [SecretRef] {
+        var refs = seedProfiles.compactMap(\.apiKeyRef)
+        let data = authProfilesFileData ?? authProfilesFileURL.flatMap { try? Data(contentsOf: $0) }
+        if let data, let root = try? JSONSerialization.jsonObject(with: data) {
+            refs.append(contentsOf: Self.references(in: root))
+        }
+        var seen = Set<SecretRef>()
+        return refs.filter { seen.insert($0).inserted }
+    }
+
+    private static func references(in node: Any) -> [SecretRef] {
+        if let object = node as? [String: Any] {
+            var refs = credentialKeys.compactMap { SecretRef(authProfileValue: object[$0]) }
+            for (key, value) in object where !credentialKeys.contains(key) {
+                refs.append(contentsOf: references(in: value))
+            }
+            return refs
+        }
+        if let array = node as? [Any] { return array.flatMap(references(in:)) }
+        return []
     }
 
     private func scalarAPIKey(from entry: [String: Any]) -> String? {

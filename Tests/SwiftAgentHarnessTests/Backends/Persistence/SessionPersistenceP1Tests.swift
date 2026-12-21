@@ -38,7 +38,7 @@ struct SessionPersistenceP1Tests {
             SessionConversationListFilter(
                 agentId: SessionPersistenceLayout.defaultAgentId,
                 source: nil,
-                cwd: nil,
+                workspace: nil,
                 lifecycleState: nil,
                 since: nil
             ),

@@ -29,7 +29,15 @@
         "turn.completed",
         "turn.cancelled",
         "turn.bounded",
-        "subagent.orphaned"
+        "subagent.orphaned",
+        "input.queued",
+        "input.received",
+        "input.withdrawn",
+        "input.converted",
+        "input.held",
+        "run.recovered",
+        "run.parked",
+        "run.woken"
       ]
     },
     "conversationID": {
@@ -210,6 +218,182 @@
     },
     "source": {
       "type": "string"
+    },
+    "inputID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Pending-input id on `input.*` events, and the steer that caused a skipped `tool.callCompleted`."
+    },
+    "delivery": {
+      "type": "string",
+      "enum": ["steer", "followup"],
+      "description": "Applied mode on `input.queued` and `input.converted`."
+    },
+    "targetRunID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The live run a queued steer will be delivered into."
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "0-based place in delivery order on `input.queued`."
+    },
+    "admission": {
+      "type": "string",
+      "enum": ["start", "steer", "followup"],
+      "description": "How the input entered the transcript, on `input.received`."
+    },
+    "reason": {
+      "type": "string",
+      "description": "`input.withdrawn`: `client`, `run_cancelled`, or `conversation_closed`. `input.held`: why the queue is held (`run_errored`, `restart`, `conversation_suspended`, or a gate's reason). A skipped `tool.callCompleted`: `steer`."
+    },
+    "inputContent": {
+      "type": "object",
+      "description": "Content returned to the submitter on `input.withdrawn`.",
+      "required": ["text", "attachments"],
+      "properties": {
+        "text": { "type": "string" },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["blobId", "name"],
+            "properties": {
+              "blobId": { "type": "string" },
+              "name": { "type": "string" },
+              "mimeType": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["skipped", "superseded", "cancelled", "interrupted"],
+      "description": "On a `tool.callCompleted` whose result the harness wrote in place of the tool: `skipped` (a pending steer skipped the call), `superseded` (its wait was abandoned for a newer message), `cancelled` (never started, or parked and told to stop), `interrupted` (started, effects unknown). Absent otherwise."
+    },
+    "recoveryAction": {
+      "type": "string",
+      "enum": ["continued", "refused", "manual", "trigger-policy", "scope-changed", "restart-limit"],
+      "description": "`run.recovered`: what restart recovery did with the interrupted run. `reason` says why."
+    },
+    "continuedRunID": {
+      "type": "string",
+      "format": "uuid",
+      "description": "`run.recovered` with `recoveryAction: continued`: the run that continues the interrupted one."
+    },
+    "park": {
+      "type": "object",
+      "description": "`run.parked`: what the run waits on. `run.woken` carries the wake `reason` (`signal`, `until`, `children`, `deadline`, `superseded`, `cancelled`) instead.",
+      "required": ["kind", "toolCallIds", "signals", "deadline"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["tool", "approval", "pause", "children", "device"] },
+        "toolCallIds": { "type": "array", "items": { "type": "string" }, "description": "The parked calls; empty for a pause." },
+        "signals": { "type": "array", "items": { "type": "string" }, "description": "Signal keys that wake it." },
+        "until": { "type": "integer", "description": "When a timer wakes it, if one does. Unix milliseconds." },
+        "deadline": { "type": "integer", "description": "When the wait ends if nothing wakes it. Unix milliseconds." },
+        "nested": {
+          "type": "array",
+          "description": "For a program (`code`): its nested calls that wait, one entry each. `toolCallIds` then names the program's call, and the first of these to wake wakes it.",
+          "items": {
+            "type": "object",
+            "required": ["toolCallId", "tool", "kind", "signals", "deadline"],
+            "properties": {
+              "toolCallId": { "type": "string" },
+              "tool": { "type": "string" },
+              "kind": { "type": "string", "enum": ["tool", "approval"] },
+              "signals": { "type": "array", "items": { "type": "string" } },
+              "until": { "type": "integer" },
+              "deadline": { "type": "integer" }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvalID": {
+      "type": "string",
+      "description": "`tool.approval*`: the id an answer names, the same on every device."
+    },
+    "approvalPlacement": {
+      "type": "object",
+      "description": "`tool.approval*`: where the call runs and how much it can change.",
+      "required": ["risk"],
+      "properties": {
+        "risk": { "type": "string", "enum": ["read", "write", "execute", "elevated"] },
+        "deviceId": { "type": "string", "description": "The device it runs on. Absent for the Gateway." },
+        "deviceName": { "type": "string" },
+        "agent": {
+          "type": "object",
+          "description": "The agent that gets the work, when the call delegates.",
+          "required": [
+            "name",
+            "transport"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "transport": {
+              "type": "string",
+              "enum": [
+                "a2a",
+                "acp-stdio",
+                "custom-endpoint",
+                "device",
+                "in-process",
+                "unknown"
+              ]
+            },
+            "endpoint": {
+              "type": "string",
+              "description": "Where the work is sent, without credentials or a query. Only for an agent reached over the network."
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "approvalDecidedBy": {
+      "type": "object",
+      "description": "`tool.approvalResolved`: who answered, and on which device.",
+      "required": ["principal"],
+      "properties": {
+        "principal": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["account", "api-key", "host"] },
+            "id": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "unverifiedLabel": { "type": "string" },
+        "device": {
+          "type": "object",
+          "required": ["deviceId"],
+          "properties": {
+            "deviceId": { "type": "string" },
+            "verification": {
+              "type": "object",
+              "description": "Proof that the person verified themselves there.",
+              "required": ["signature", "nonce", "signedAt"],
+              "properties": { "signature": { "type": "string" }, "nonce": { "type": "string" }, "signedAt": { "type": "number" } },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "deviceId": {
+      "type": "string",
+      "description": "The machine this happened on: an enrolled device's id, or `gateway`. Absent for a tool of a device that no longer offers it."
     },
     "updatedAt": {
       "type": "string",

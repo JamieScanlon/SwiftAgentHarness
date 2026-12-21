@@ -17,7 +17,7 @@ struct ConversationBlobAccessTests {
             durability: .durable,
             originalName: "shot.png",
             mimeType: "image/png",
-            trust: AttachmentInputTrust.directUserEntry.rawValue,
+            trust: TrustLevel.userDirect.rawValue,
             ttlSeconds: nil,
             lane: .inbound
         ).id

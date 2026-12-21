@@ -21,6 +21,7 @@ enum SessionTranscriptPayloadAllowlist {
         "finishReason",
         "responseFormat",
         "contentBlocks",
+        "metadata",
     ]
 
     /// Allowed top-level keys for ``RunLifecycleTranscriptMarkerPayload`` (`custom` transcript rows).
@@ -33,6 +34,17 @@ enum SessionTranscriptPayloadAllowlist {
         "terminalReasonCategory",
         "terminalReasonBounded",
         "terminalReasonDetail",
+        "id",
+        "continuesRunId",
+        "requestedBy",
+        "cause",
+        "actingAs",
+        "lastSeenAt",
+        "recoveredAt",
+        "recovery",
+        "toolCallIds",
+        "wake",
+        "parkedAt",
     ]
 
     static func assertRunLifecycleMarkerPayloadAllowed(_ payloadJSON: String) throws {

@@ -214,6 +214,30 @@ protocol HarnessSessionPersistence: CatalogPersistence, TranscriptPersistence {
     /// catalog ``state_meta`` (`key` / `value` TEXT); installation-wide flags (harness README catalog).
     func getStateMetaValue(key: String) throws -> String?
     func setStateMetaValue(key: String, value: String) throws
+    func removeStateMetaValue(key: String) throws
+
+    /// Every known place a project is checked out, across devices.
+    func projectLocations() throws -> [ProjectLocationRecord]
+    /// Records a location, replacing what was known about the same device and root.
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws
+
+    /// The owner's enrolled devices, revoked ones included.
+    func devices() throws -> [DeviceRecord]
+    /// Records a device, replacing what was known under the same id.
+    func saveDevice(_ device: DeviceRecord) throws
+    /// Every device sign-in, revoked ones included.
+    func deviceSessions() throws -> [DeviceSessionRecord]
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws
+    /// What each device last offered to host.
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord]
+    /// The instruction files last read from one workspace on a device.
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord?
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws
+    /// Calls sent to devices that a device may still have to report on.
+    func deviceCallRecords() throws -> [DeviceCallRecord]
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws
+    func deleteDeviceCallRecord(_ callId: String) throws
 
     /// README `agent_dir`.
     func sessionAgentDirectory(agentId: String) throws -> URL
@@ -627,6 +651,64 @@ extension HarnessSessionPersistence {
         _ = key
         _ = value
         throw SessionPersistenceError.unsupportedOperation("setStateMetaValue")
+    }
+
+    func removeStateMetaValue(key: String) throws {
+        _ = key
+        throw SessionPersistenceError.unsupportedOperation("removeStateMetaValue")
+    }
+
+    func projectLocations() throws -> [ProjectLocationRecord] {
+        throw SessionPersistenceError.unsupportedOperation("projectLocations")
+    }
+
+    func recordProjectLocation(_ location: ProjectLocationRecord) throws {
+        _ = location
+        throw SessionPersistenceError.unsupportedOperation("recordProjectLocation")
+    }
+
+    func devices() throws -> [DeviceRecord] {
+        throw SessionPersistenceError.unsupportedOperation("devices")
+    }
+
+    func saveDevice(_ device: DeviceRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDevice")
+    }
+
+    func deviceSessions() throws -> [DeviceSessionRecord] {
+        throw SessionPersistenceError.unsupportedOperation("deviceSessions")
+    }
+
+    func saveDeviceSession(_ session: DeviceSessionRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceSession")
+    }
+
+    func deviceInstructions(key: String) throws -> DeviceInstructionRecord? {
+        throw SessionPersistenceError.unsupportedOperation("deviceInstructions")
+    }
+
+    func saveDeviceInstructions(_ record: DeviceInstructionRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceInstructions")
+    }
+
+    func deviceCapabilities() throws -> [DeviceCapabilitiesRecord] {
+        throw SessionPersistenceError.unsupportedOperation("deviceCapabilities")
+    }
+
+    func saveDeviceCapabilities(_ capabilities: DeviceCapabilitiesRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceCapabilities")
+    }
+
+    func deviceCallRecords() throws -> [DeviceCallRecord] {
+        throw SessionPersistenceError.unsupportedOperation("deviceCallRecords")
+    }
+
+    func saveDeviceCallRecord(_ record: DeviceCallRecord) throws {
+        throw SessionPersistenceError.unsupportedOperation("saveDeviceCallRecord")
+    }
+
+    func deleteDeviceCallRecord(_ callId: String) throws {
+        throw SessionPersistenceError.unsupportedOperation("deleteDeviceCallRecord")
     }
 
     func sessionAgentDirectory(agentId: String) throws -> URL {

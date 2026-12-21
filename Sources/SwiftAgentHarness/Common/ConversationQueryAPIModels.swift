@@ -699,7 +699,9 @@ public struct ConversationPatch: Codable, Sendable {
     public var expectedRevision: UInt64
     /// Conversation-level routing tool policy (harness `routing.toolWhitelist`). Intersects with mode profile tools.
     public var routingToolPolicy: ConversationExplicitToolPolicy?
-    /// Explicit workspace root for tool/memory path resolution (``ModelConversation/harnessPersistenceCwd``).
+    /// Where the conversation's files live. The project id is worked out by the server, so one sent here is ignored.
+    public var workspace: WorkspaceRequest?
+    /// The earlier way to name a workspace: a path on the Gateway's own disk. Ignored when `workspace` is present.
     public var cwd: String?
 
     public init(
@@ -714,6 +716,7 @@ public struct ConversationPatch: Codable, Sendable {
         modelRef: String? = nil,
         userSystemPrompt: String? = nil,
         routingToolPolicy: ConversationExplicitToolPolicy? = nil,
+        workspace: WorkspaceRequest? = nil,
         cwd: String? = nil
     ) {
         self.topic = topic
@@ -727,7 +730,29 @@ public struct ConversationPatch: Codable, Sendable {
         self.userSystemPrompt = userSystemPrompt
         self.expectedRevision = expectedRevision
         self.routingToolPolicy = routingToolPolicy
+        self.workspace = workspace
         self.cwd = cwd
+    }
+
+    /// The workspace asked for, whichever field named it.
+    var requestedWorkspace: WorkspaceRequest? {
+        workspace ?? cwd.map { WorkspaceRequest(root: $0) }
+    }
+}
+
+/// A workspace as a client names it.
+public struct WorkspaceRequest: Codable, Sendable, Equatable {
+    /// The device that holds the files. The Gateway's own machine when omitted.
+    public var deviceId: String?
+    public var root: String
+
+    public init(deviceId: String? = nil, root: String) {
+        self.deviceId = deviceId
+        self.root = root
+    }
+
+    func normalizedForRequest() throws -> WorkspaceRef {
+        try WorkspaceRef(deviceId: deviceId ?? WorkspaceRef.gatewayDeviceID, root: root).validated()
     }
 }
 

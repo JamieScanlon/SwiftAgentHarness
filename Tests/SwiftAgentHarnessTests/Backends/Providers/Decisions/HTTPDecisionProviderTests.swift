@@ -308,6 +308,7 @@ struct DecisionRetryTests {
     func classification() {
         #expect(DecisionErrorClassifier.classify(status: 401, body: "") == .authError)
         #expect(DecisionErrorClassifier.classify(status: 403, body: "") == .authError)
+        #expect(DecisionErrorClassifier.classify(status: 402, body: "") == .credentialExhausted)
         #expect(DecisionErrorClassifier.classify(status: 400, body: "max_tokens_exceeded") == .contextOverflow)
         #expect(DecisionErrorClassifier.classify(status: 400, body: "bad field") == .permanent)
         #expect(DecisionErrorClassifier.classify(status: 413, body: "") == .permanent)
@@ -322,6 +323,7 @@ struct DecisionRetryTests {
         #expect(DecisionErrorClassifier.classify(URLError(.cancelled)) == .permanent)
         #expect(DecisionErrorClassifier.classify(DecisionProviderError.timeBudgetExhausted) == .transient)
         #expect(DecisionErrorClassifier.classify(DecisionProviderError.missingCredential("p")) == .authError)
+        #expect(DecisionErrorClassifier.classify(DecisionProviderError.keysCoolingDown(.rateLimited)) == .rateLimited)
         #expect(DecisionErrorClassifier.classify(AuthProfileStoreError.credentialNotFound("p", profileLabel: nil)) == .authError)
         #expect(DecisionErrorClassifier.classify(CancellationError()) == .permanent)
     }

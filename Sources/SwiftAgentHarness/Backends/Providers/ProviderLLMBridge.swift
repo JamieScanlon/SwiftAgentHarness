@@ -25,6 +25,7 @@ public enum ProviderLLMBridge {
             model: context.binding.endpointModelId,
             capabilities: context.model.capabilities,
             requestFeatures: context.model.requestFeatures,
+            maxOutputTokens: context.model.maxOutputTokens,
             systemPrompt: context.systemPrompt,
             logger: context.logger,
             supportsEagerToolInputStreaming: context.supportsEagerToolInputStreaming

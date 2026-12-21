@@ -19,6 +19,12 @@ extension ToolResult {
         return replacingParts([.text(content)] + images.map { .image($0) }, metadata: metadata)
     }
 
+    func replacingMetadata(_ metadata: JSON) -> ToolResult {
+        parts.isEmpty
+            ? ToolResult(success: success, content: content, metadata: metadata, toolCallId: toolCallId, error: error)
+            : replacingParts(parts, metadata: metadata)
+    }
+
     func replacingParts(_ parts: [ToolResultContentPart], metadata: JSON? = nil) -> ToolResult {
         ToolResult(success: success, parts: parts, metadata: metadata ?? self.metadata, toolCallId: toolCallId, error: error)
     }

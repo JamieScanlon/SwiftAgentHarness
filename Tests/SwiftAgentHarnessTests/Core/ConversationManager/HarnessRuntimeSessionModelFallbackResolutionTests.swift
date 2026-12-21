@@ -106,4 +106,31 @@ struct HarnessRuntimeSessionModelFallbackResolutionTests {
         #expect(resolved.modelID == selectedEntry.id)
         #expect(resolved.usedModeFallback == false)
     }
+
+    @Test("a conversation's turns use the registry's current price, not the one saved with it")
+    func dispatchUsesCurrentPrice() async throws {
+        let saved = ModelCostBudget(inputPer1MUSD: 15, outputPer1MUSD: 75)
+        let current = ModelCostBudget(inputPer1MUSD: 5, outputPer1MUSD: 25)
+        var entry = makeEntry(slug: "repriced-model")
+        entry.cost = current
+        var savedModel = entry.toModel()
+        savedModel.cost = saved
+        let registryEntry = entry
+        let manager = HarnessRuntimeSession(
+            container: try makeContainer(),
+            registryEntryProvider: { id in id == registryEntry.id ? registryEntry : nil },
+            rankedRegistryEntriesProvider: { _ in [] },
+            modeRegistry: ModeRegistryTestSupport.makePort()
+        )
+        try await manager.createConversation(
+            with: savedModel,
+            userSystemPrompt: "sys",
+            interactionMode: .chat,
+            modeProfileID: InteractionMode.chat.rawValue
+        )
+
+        let resolved = try #require(await manager.testing_resolveDispatchPrimaryModelForCurrentConversation())
+        #expect(resolved.modelID == entry.id)
+        #expect(resolved.cost == current)
+    }
 }

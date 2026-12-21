@@ -33,6 +33,9 @@ public protocol TUIAppHost: AnyObject, Sendable {
     /// Answers, hands back, or declines a computer-use question or handoff the surface showed.
     func resolveComputerUseRequest(requestID: String, resolution: ComputerUseRequestResolution) async
 
+    /// Sends the person's answer to an MCP server's question.
+    func answerElicitation(_ card: ElicitationCard, answer: ElicitationAnswer) async
+
     /// The computer-use kill switch for this conversation.
     func stopComputerUse() async
 
@@ -53,6 +56,7 @@ public extension TUIAppHost {
     func resolveApproval(approvalID: String, actionID: String) async {}
     func slashCommandRegistry() async -> SlashCommandRegistry? { nil }
     func resolveComputerUseRequest(requestID: String, resolution: ComputerUseRequestResolution) async {}
+    func answerElicitation(_ card: ElicitationCard, answer: ElicitationAnswer) async {}
     func stopComputerUse() async {}
     func setComputerUseTakeover(_ on: Bool) async {}
     func computerUseLiveView(lifecycleID: String, role: DisplayLiveViewRole) async -> DisplayLiveView? { nil }
@@ -70,6 +74,7 @@ public final class ClosureTUIAppHost: TUIAppHost {
     private let onResolveApproval: @Sendable (String, String) async -> Void
     private let onRegistry: @Sendable () async -> SlashCommandRegistry?
     private let onResolveComputerUseRequest: @Sendable (String, ComputerUseRequestResolution) async -> Void
+    private let onAnswerElicitation: @Sendable (ElicitationCard, ElicitationAnswer) async -> Void
     private let onStopComputerUse: @Sendable () async -> Void
     private let onSetComputerUseTakeover: @Sendable (Bool) async -> Void
     private let onComputerUseLiveView: @Sendable (String, DisplayLiveViewRole) async -> DisplayLiveView?
@@ -85,8 +90,10 @@ public final class ClosureTUIAppHost: TUIAppHost {
         stopComputerUse: @escaping @Sendable () async -> Void = {},
         setComputerUseTakeover: @escaping @Sendable (Bool) async -> Void = { _ in },
         computerUseLiveView: @escaping @Sendable (String, DisplayLiveViewRole) async -> DisplayLiveView? = { _, _ in nil },
-        endComputerUseObservers: @escaping @Sendable (String) async -> Bool = { _ in false }
+        endComputerUseObservers: @escaping @Sendable (String) async -> Bool = { _ in false },
+        answerElicitation: @escaping @Sendable (ElicitationCard, ElicitationAnswer) async -> Void = { _, _ in }
     ) {
+        self.onAnswerElicitation = answerElicitation
         self.onSubmit = submit
         self.onCancel = cancelTurn
         self.onQuit = quit
@@ -116,6 +123,10 @@ public final class ClosureTUIAppHost: TUIAppHost {
 
     public func resolveComputerUseRequest(requestID: String, resolution: ComputerUseRequestResolution) async {
         await onResolveComputerUseRequest(requestID, resolution)
+    }
+
+    public func answerElicitation(_ card: ElicitationCard, answer: ElicitationAnswer) async {
+        await onAnswerElicitation(card, answer)
     }
 
     public func stopComputerUse() async { await onStopComputerUse() }
@@ -203,6 +214,16 @@ public final class RuntimeTUIHost: TUIAppHost {
 
     public func resolveComputerUseRequest(requestID: String, resolution: ComputerUseRequestResolution) async {
         _ = await computerUse?.resolve(requestID: requestID, conversationID: conversationID, resolution: resolution)
+    }
+
+    public func answerElicitation(_ card: ElicitationCard, answer: ElicitationAnswer) async {
+        guard let conversationID = card.conversationID, let runID = card.runID else { return }
+        let person = InputSubmitter(
+            principal: InputSubmitter.localPrincipal, inputTrustRaw: nil, senderIsOwner: true, origin: .interactive
+        )
+        _ = await session.signalRun(
+            conversationID: conversationID, runID: runID, key: card.id, value: answer.json, sender: .submitter(person)
+        )
     }
 
     public func stopComputerUse() async {

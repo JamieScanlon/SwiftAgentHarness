@@ -29,13 +29,14 @@ public struct LocalSandboxBackendHandle: SandboxBackendHandle {
         guard !trimmed.isEmpty else { throw SandboxBackendError.emptyCommand }
         guard LocalExecArgv.isSandboxAvailable else { throw SandboxBackendError.sandboxUnavailable }
         let cwd = params.workdir ?? workdir
-        let childEnv = try childEnvironment(overlay: params.env, cwd: cwd)
+        let childEnv = try childEnvironment(overlay: params.env.merging(params.egress?.env ?? [:]) { _, egress in egress }, cwd: cwd)
         let argv = LocalExecArgv.sandboxed(
             command: trimmed,
             workspaceRoot: workdir,
             memoryDirectory: memoryDirectory,
             tmpDirectory: tmpDirectory,
-            env: childEnv
+            env: childEnv,
+            egress: params.egress
         )
         return SandboxBackendExecSpec(
             argv: argv,

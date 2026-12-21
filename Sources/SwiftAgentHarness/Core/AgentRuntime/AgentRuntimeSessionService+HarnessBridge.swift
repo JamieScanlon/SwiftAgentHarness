@@ -66,13 +66,15 @@ extension AgentRuntimeSessionService {
         _ message: Message,
         for conversationID: UUID,
         expectedPreviousTailHarnessMessageID: UUID?,
-        transcriptRunID: UUID
+        transcriptRunID: UUID,
+        transcriptMetadata: TranscriptEntryMetadata? = nil
     ) async throws -> Message {
         try await messaging.saveMessageToCache(
             message,
             for: conversationID,
             expectedPreviousTailHarnessMessageID: expectedPreviousTailHarnessMessageID,
-            transcriptRunID: transcriptRunID
+            transcriptRunID: transcriptRunID,
+            transcriptMetadata: transcriptMetadata
         )
     }
 

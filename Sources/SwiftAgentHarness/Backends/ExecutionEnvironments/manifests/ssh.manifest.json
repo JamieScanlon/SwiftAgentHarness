@@ -11,7 +11,8 @@
       "capabilities": {
         "browser": false,
         "bindMounts": false,
-        "persistentRuntime": true
+        "persistentRuntime": true,
+        "egress": "direct"
       }
     }
   ]

@@ -34,6 +34,13 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
     public var legacyStreamedTextSurfaces: Set<String>
     /// Rewrites remote images and data-carrying links in assistant text while the model's context holds external content.
     public var untrustedLinkPolicy: UntrustedLinkPolicy
+    /// When the model is offered the `code` tool instead of the full tool catalog.
+    public var codeMode: CodeModeConfiguration = CodeModeConfiguration()
+    /// The most tokens the system prompt's listing of loadable tools may take. `nil` sizes it from the model's context
+    /// window: 2%, at least 1,000 and at most 4,000.
+    public var deferredToolDirectoryTokens: Int?
+    /// Replaces the bundled code-mode engine, for tests.
+    var codeModeEngine: CodeModeEngineSource?
 
     public static let `default` = AgentHarnessConfiguration(
         strictAgentHarnessPrompts: true,
@@ -67,7 +74,8 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
         orchestratorPoolIdleTTLSeconds: Int = 300,
         orchestratorPoolMaxEntries: Int = 4,
         legacyStreamedTextSurfaces: Set<String> = [],
-        untrustedLinkPolicy: UntrustedLinkPolicy = .default
+        untrustedLinkPolicy: UntrustedLinkPolicy = .default,
+        deferredToolDirectoryTokens: Int? = nil
     ) {
         self.strictAgentHarnessPrompts = strictAgentHarnessPrompts
         self.maxTurnLoopContinuationRounds = maxTurnLoopContinuationRounds
@@ -84,6 +92,7 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
         self.orchestratorPoolMaxEntries = orchestratorPoolMaxEntries
         self.legacyStreamedTextSurfaces = legacyStreamedTextSurfaces
         self.untrustedLinkPolicy = untrustedLinkPolicy
+        self.deferredToolDirectoryTokens = deferredToolDirectoryTokens
     }
 
     /// Hard stop for consecutive “chatty” (non-tool, long-text) assistant messages.
@@ -147,7 +156,8 @@ public struct AgentHarnessConfiguration: Sendable, Equatable {
             untrustedLinkPolicy: UntrustedLinkPolicy(
                 enabled: bool("untrustedLinkSanitizer", default: true),
                 trustedHosts: stringSet("untrustedLinkTrustedHosts")
-            )
+            ),
+            deferredToolDirectoryTokens: optionalPositiveInt("deferredToolDirectoryTokens", max: 50_000)
         )
     }
 }

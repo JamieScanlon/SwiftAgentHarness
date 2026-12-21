@@ -141,9 +141,12 @@ enum ManagedBrowserDOM {
     };
     const valueOf = el => {
       const tag = el.tagName;
+      const fill = window.__sahFill;
+      if (fill && fill.holds(el)) return '(' + el.value.length + ' characters)';
       if (tag === 'INPUT') {
         const t = (el.type || 'text').toLowerCase();
-        if (t === 'password') return el.value ? '(' + el.value.length + ' characters)' : '';
+        const masked = t === 'password' || el.style.getPropertyValue('-webkit-text-security') === 'disc';
+        if (masked) return el.value ? '(' + el.value.length + ' characters)' : '';
         if (['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file'].includes(t)) return null;
         return el.value;
       }

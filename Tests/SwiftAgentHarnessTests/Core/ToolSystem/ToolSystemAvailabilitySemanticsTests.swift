@@ -28,7 +28,8 @@ struct ToolSystemAvailabilitySemanticsTests {
         #expect(ToolAvailabilityBlockReason.hostingRoutingPolicyDenied.rawValue == "hostingRoutingPolicyDenied")
         #expect(ToolAvailabilityBlockReason.routingToolWhitelist.rawValue == "routingToolWhitelist")
         #expect(ToolAvailabilityBlockReason.deferredUntilLoaded.rawValue == "deferredUntilLoaded")
-        #expect(ToolAvailabilityBlockReason.allCases.count == 11)
+        #expect(ToolAvailabilityBlockReason.modelNotACaller.rawValue == "modelNotACaller")
+        #expect(ToolAvailabilityBlockReason.allCases.count == 13)
     }
 
     @Test("registry entries classify local mcp a2a and unknown sources deterministically")
@@ -604,7 +605,7 @@ struct ToolSystemAvailabilitySemanticsTests {
         #expect(decision.blockReason == .executionEnvironmentPolicyDenied)
     }
 
-    @Test("delegate tools require approval on user route")
+    @Test("A remote agent is asked about; one in this process follows the conversation's own policy")
     func gatewayDelegateApprovalRoute() {
         let model = makeToolsModel()
         let conversation = ModelConversation(
@@ -634,7 +635,8 @@ struct ToolSystemAvailabilitySemanticsTests {
             trustPolicy: .disabled,
             subAgentToolClassifier: classifier
         )
-        #expect(localDecision.approvalRoute == .parent)
+        #expect(localDecision.allowed && localDecision.approvalRoute == nil)
+        #expect(localDecision.delegationPermissionPolicy == .askParent)
 
         let remoteDecision = gateway.evaluateAvailability(
             entry: a2aDelegate,

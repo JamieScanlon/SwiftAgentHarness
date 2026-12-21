@@ -52,7 +52,7 @@ struct TriggerDelegatedDispatchService: Sendable {
             runInBackground: profile.runInBackground,
             userSystemPrompt: profile.userSystemPrompt ?? TriggerDelegatePrompts.defaultSystemPrompt(),
             topic: "trigger-delegate",
-            interactionMode: "trigger-delegate"
+            interactionMode: TriggerDelegatePrompts.modeProfileID
         )
         if let agentID = profile.agentID {
             spawnRequest.agentRef = agentID
@@ -87,6 +87,8 @@ struct TriggerDelegatedDispatchService: Sendable {
 }
 
 enum TriggerDelegatePrompts {
+    static let modeProfileID = "trigger-delegate"
+
     static func defaultSystemPrompt() -> String {
         """
         You are a delegated trigger worker. Complete the assigned task using only your allowed tools.

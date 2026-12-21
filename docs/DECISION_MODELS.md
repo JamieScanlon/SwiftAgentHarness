@@ -1,5 +1,9 @@
 # Decision Models
 
+**Date Created:** 2026-10-22
+**Date Updated:** 2026-12-19
+**Classification:** Permanent
+
 How SwiftAgentHarness uses decision models ("deciders"), how to set them up, and how to turn on each use case.
 
 A **decider** answers closed questions about a piece of state: yes or no, which of these options, what level on a scale, where in this image. For each question it returns a **calibrated probability distribution**: among answers it gives at p = 0.9, about 90% are right. It doesn't generate text. A typical call takes about 100 ms and is billed on input tokens only. That makes a decider a cheap, inspectable way to automate small judgments that would otherwise need a human, a hard-coded rule, or a full chat-model call that returns an answer with no usable confidence.
@@ -211,6 +215,7 @@ Use `surface: .openAIDecisions` and `serverURL: https://api.openai.com/v1`. That
 
 These apply to every use case, with no configuration needed:
 - **Retries:** 408, 429, 529, and 5xx are retried with jittered backoff, within a total time budget per call.
+- **Several keys:** when a provider has more than one key (`TYPESAFE_API_KEY_1`, `TYPESAFE_API_KEY_2`, or several in `auth-profiles.json`), a key that is refused (401 or 403), rate-limited (429) or out of credit (402) gives way to the next one, within the same time budget. A rate-limited key is then skipped for 15 minutes, and one out of credit for an hour. A provider's only key is never skipped. If every key is refused, the call fails without falling back to another model.
 - **Too many questions for the context window:** a single retry splits the questions across two requests. With only one question, it trims the longest text in the state instead, leaving a visible marker.
 - **Request body too large (413):** a single retry with image assets re-encoded smaller.
 
@@ -253,6 +258,8 @@ Every use case needs a `DecisionPolicy`. It maps one question's answer to a verd
 let policy = DecisionPolicy(
     question: "durable",                 // the question id this policy reads (each use case documents its own)
     on: .p,                              // test p (top-1 probability) or .margin (top-1 − top-2)
+    winner: nil,                         // choice questions: the options the bands apply to (see below)
+    otherwise: .confirm,                 // with winner: what any other winning option resolves to; never act
     bands: [
         "jev-1.13.0": .ranges(
             refuse: nil,
@@ -291,9 +298,24 @@ let violationPolicy = DecisionPolicy(question: "credential", bands: ["jev-1.13.0
 )])
 ```
 
+### Name the winner of a choice
+
+For a `choice` question the bands test the winning option's probability, whichever option won. A policy that means "act when `clear` wins" has to say so, or a confident concern lands in the act band too:
+
+```swift
+let allow = DecisionPolicy(
+    question: "verdict",
+    winner: ["clear"],                   // any other winner resolves to `otherwise`
+    bands: ["jev-1.13.0": .ranges(confirm: DecisionRange(0, 0.95, upperOpen: true), act: DecisionRange(0.95, 1))]
+)
+```
+
+Leave `winner` out when any option is as good as another, as in model routing. It can't be combined with `.levels`, and a question that isn't a `choice` resolves to `onUnavailable`.
+
 ### How evaluation works
 
 - **Bands are keyed by the version that answered.** Include every version the role may use: the primary, each fallback, and the escalation target. An answer from a version with no bands is untuned and resolves to `onUnavailable`.
+- **An id that only looks like an alias can be tuned.** `*-latest` and `*-preview` ids the registry doesn't declare as aliases count as tuned when the policy has bands for exactly that id; a declared alias never does. Prefer declaring aliases: an undeclared one can move without the bands noticing.
 - **Order is conservative:** refuse, then confirm, then act. A value that falls in no range resolves to `onUnavailable`. A misconfigured policy can over-ask but never over-act.
 - **Confidence is computed locally** from the probabilities. Vendor `confidence` fields are ignored, since vendors define them differently.
 - **Uncalibrated answers** (from a chat model emulating a decider) are unavailable to policy. The exception is a policy that sets `acceptsUncalibrated: true` and has bands for that exact emulating version.
@@ -311,7 +333,7 @@ policy.escalate = DecisionEscalation(to: "jev-xl-2.0", when: .pBetween(0.5, 0.95
 policy.bands["jev-xl-2.0"] = .ranges(confirm: DecisionRange(0, 0.9, upperOpen: true), act: DecisionRange(0.9, 1))
 ```
 
-The whole request reruns on the target, and the stage-2 answer is final. Both stages are billed. Escalating to a chat model is allowed, but its answers are uncalibrated, so it can only move a decision toward confirm or refuse. Deferral conditions: `.pBelow`, `.marginBelow`, `.pBetween`, `.spreadAbove` (score), `.refused`, `.unavailable`, combined with `.any([…])` or `.all([…])`. A missing signal counts as a match.
+The whole request reruns on the target, and the stage-2 answer is final. Both stages are billed. Escalating to a chat model is allowed, but its answers are uncalibrated, so it can only move a decision toward confirm or refuse. Deferral conditions: `.pBelow`, `.marginBelow`, `.pBetween`, `.spreadAbove` (score), `.refused`, `.unavailable`, combined with `.any([…])` or `.all([…])`. A missing signal counts as a match. `.unavailable` matches whatever gives the policy no usable signal: an unavailable or missing answer, a refusal, and an uncalibrated answer, unless the policy accepts uncalibrated answers and has bands for the version that answered.
 
 ---
 
@@ -431,31 +453,40 @@ Each section below has the same layout: what the use case is for, where it runs,
 
 ## Tool-call gatekeeper
 
-**What it's for.** Fewer approval prompts for tool calls a human would predictably approve, without weakening the rules.
+**What it's for.** Fewer approval prompts for tool calls a human would predictably approve, without weakening the rules. This is the spec's *approval reviewer*.
 
-**Where it runs.** In the Tool System, only after the permission rules return *ask* for a model's tool call. Deny rules and the killswitch have already won by then. The most the gatekeeper can do is turn one *ask* into *allow-once*; it never creates a durable grant.
+**Where it runs.** In the Tool System, only after the permission rules return *ask* for a model's tool call and no prior decision (a run or session approval, an allow-always rule, or an automation's standing grant) covers it. Deny rules and the killswitch have already won by then. The reviewer can allow one call, deny it back to the agent with a reason, or leave it with a person. It never creates a durable grant.
 
 **What it sends.**
-- One `choice` question, `verdict`, with options `clear` and `caution`.
-- The state holds the user's recent **trusted** messages and the pending call (tool name and arguments).
+- One `choice` question, `verdict`, with seven options: `clear` and six concern categories (`beyond-request`, `destructive`, `credentials-or-external`, `repeats-denial`, `addressed-to-reviewer`, `unclear-intent`). The answer must give a probability for every option.
+- The state holds the user's recent **trusted** messages (or, on an automation's run, the automation's own prompt as `automation_prompt`), the pending call after input hygiene (a trailing shell comment removed, environment values hidden), and the conversation's recent denials.
 - Tool outputs are never included, because they are the prompt-injection channel.
 
-**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start).
+**Policy.** `question: ToolApprovalClassifierConfiguration.questionID` (`"verdict"`). Bands test the top-1 probability, with a high act band (≥ 0.95 is a reasonable start). An optional second policy, `denyPolicy`, decides when a winning concern denies: a concern in its `refuse` band denies, anything else asks a person. The gate fills in `winner` when a policy leaves it out: `clear` for the allow policy and every concern category for the deny policy. List fewer concerns in `denyPolicy.winner` to deny only for those.
+
+**Trusted messages.** A user's request is a message sent at `user-direct` or `known-party`, or with no stored trust, which is what a direct API caller sends. Harness-written, deferred and unknown-party messages never count, and neither does the brief an agent gave its sub-agent.
 
 **Outcomes.**
-- **Approves only when all three hold:** the answer is calibrated, the chosen option is `clear`, and the verdict is `act`.
-- **Otherwise the call goes to the human**, tagged with one of these reasons:
+- **Allows once only when all three hold:** the answer is calibrated, the chosen option is `clear`, and the verdict is `act`.
+- **Denies** when a concern wins inside `denyPolicy`'s refuse band. The agent gets the denial text (“Denied by the approval reviewer: …”) and no card is shown. A second attempt at the same operation goes to a person, or is denied with the same text when nobody can be asked.
+- **The breaker.** Three denials in a row in one approval conversation send the next flagged call to a person, with the streak listed on the card; with nobody to ask, the agent is told to stop. A reviewer allow or any person's decision resets the streak.
+- **Otherwise the call goes to a person**, tagged with one of these reasons:
 
 | `ToolApprovalClassifierAskReason` | Meaning |
 |---|---|
 | `notInActBand` | `clear`, but below the act threshold. |
-| `caution` | The decider chose `caution`. |
+| `caution` | A concern won, but outside the deny policy's refuse band (or there is no deny policy). |
 | `untunedVersion` | The answering version has no bands, or answered as an alias. This is a configuration problem. |
 | `uncalibrated` | An emulated (chat model) answer. |
 | `failed` | Timeout, error, unbound role, or no candidate. |
-| `noTrustedUserRequest` | No trusted user message to judge against; the decider is not called. |
+| `noTrustedUserRequest` | No trusted user message and no automation prompt to judge against; the decider is not called. |
 | `argumentsTooLarge` | The arguments exceed `maxArgumentCharacters`. |
-| `elevatedTool`, `excludedTool`, `parentRoute` | Elevated tools (unless allowed), excluded tools such as `exit_plan_mode`, and calls routed to a parent always go to the human. |
+| `alreadyDenied` | The reviewer already denied this exact operation in this conversation. |
+| `breakerTripped` | The denial streak reached the threshold. |
+| `humanOnly`, `elevatedTool` | Human-only classes (plan exits, secrets, permission settings, OS scripting, inline evaluation, elevated tools, tools tagged `human-only`) never reach the reviewer. |
+| `incompleteBinding` | The command can't identify one concrete action (a bare shell, `env` with assignments, a multiplexer). |
+| `aboveRiskCeiling` | The call can change more than `riskCeiling` lets the reviewer decide. |
+| `excludedTool`, `parentRoute` | Excluded tools and calls routed to a parent always go to a person. |
 
 **Setup.**
 
@@ -464,14 +495,15 @@ let gate = ToolApprovalClassifierGate(
     dispatcher: dispatcher,
     configuration: ToolApprovalClassifierConfiguration(
         policy: approvePolicy,
+        denyPolicy: denyPolicy,              // optional: when a concern denies instead of asking
         role: .gatekeeper,
         maxUserMessages: 3,
         maxCharactersPerMessage: 2_000,
-        maxArgumentCharacters: 4_000,        // larger arguments go to the human; they are never truncated
+        maxArgumentCharacters: 4_000,        // larger arguments go to a person; they are never truncated
         timeBudget: .seconds(2),             // the gate is on the latency path of every gated call
-        allowElevatedTools: false,
-        includeUnstampedUserMessages: false
+        riskCeiling: .execute                // the most a call may change for the reviewer to decide it: .read, .write or .execute
     )
+    // stateStore: your own store for streaks and denials. Without one they are kept beside the session catalog.
 )
 let (validation, aliasProbes) = await gate.prepare()   // binding check + warm-up + alias probes
 if !validation.canAct {
@@ -485,7 +517,8 @@ if !validation.canAct {
 - Slash-command approvals and sub-agent permission prompts don't go through the gatekeeper.
 
 **Diagnostics.**
-- Approvals carry the reason `classifier: clear p=… model=… band=act receipt=…`, with resolution kind and source `classifier`.
+- Allows carry the reason `reviewer: clear p=… model=… band=act receipt=…`, with resolution kind and source `classifier`.
+- Every review publishes `approval.reviewed` (verdict, category, receipt, model version, band, streak and threshold); a tripped breaker also publishes `approval.breaker_tripped`.
 - `gate.records` holds recent requests and outcomes, so a misclassification can be traced back to the exact input.
 
 ---
@@ -876,8 +909,8 @@ One attack gets past every input-side defense: a reply that leaks data the momen
 | Symptom or log message | Cause | Fix |
 |---|---|---|
 | `decide role=X will never act: policy is tuned for [A] but its candidates serve [B]` | The band keys don't match any served version. | Key the bands by `B`, the pinned `endpointModelID`. |
-| `policy bands are keyed by moving alias jev-latest and will never match` | Bands are under the alias. | Re-key them by the pinned version. |
-| `candidate is addressed by moving alias jev-latest` | `endpointModelID` is an alias. | Set it to the versioned id and move the alias into `aliases`. |
+| `policy bands are keyed by moving alias jev-latest and will never match` | Bands are under a declared alias. | Re-key them by the pinned version. |
+| `candidate is addressed by jev-latest, which is or looks like a moving alias` | `endpointModelID` is an alias. | Set it to the versioned id and move the alias into `aliases`. |
 | `answered by jev-1.14.0; policy is tuned for [jev-1.13.0]` | A version without bands answered, for example a fallback or an alias you pinned by mistake. | Add bands for that version, or pin the version you tuned. |
 | `was answered as alias jev-latest, so the version that answered is unknown` | The server echoed the alias in `model`. | Pin a versioned id. If the server always echoes, ask the vendor for versioned responses. |
 | `alias jev-latest now serves jev-1.14.0 but … is pinned to jev-1.13.0` | The vendor moved the alias. | Nothing breaks. Re-tune for the new version when you are ready to adopt it. |
@@ -887,45 +920,10 @@ One attack gets past every input-side defense: a reply that leaks data the momen
 | Every memory write is declined | The act band is too high, or the policy's `question` isn't `durable`. | Check the receipt's decision value against your bands. |
 | Guardrails block everything | The act band sits at the high end. | Violation checks need a **low** act band; see [Polarity](#polarity). |
 
-## Implementation notes and spec gaps
+## Spec departures
 
-These are behavior calls made where the spec was silent or ambiguous, plus gaps worth revisiting.
-
-**Wire and codecs**
-
-| Topic | Behavior |
-|---|---|
-| Image assets | The spec's `ImageAsset { mediaType, blobRef }` is carried as inline bytes (`data: Data`), because the decide path has no blob-store resolver. Switch to `blobRef` once one exists. |
-| `parts` image encoding | Multipart with a JSON part named `request` plus one part per asset key. The spec doesn't fix the vendor layout. |
-| `images-array` encoding | `images` is ordered by sorted asset key. State strings exactly equal to an asset key are rewritten to that integer index. |
-| Decide bindings' `ModelProtocol` | Decide-only bindings carry the placeholder `.openAIAPI`. Nothing reads it, because non-`generate` rows are filtered out of every chat path (`ModelQuery`, slug index, `getAvailableModels`, `resolve`). |
-| Logprobs emulation rung | SwiftAgentKit has no logprobs API. The codec sends `logprobs` / `top_logprobs` in `additionalParameters` and reads `modelMetadata.top_logprobs`. No adapter fills that in today, so the rung is chosen only when a `generate` profile declares a `logprobs` feature. Otherwise the schema rung is used. |
-| 413 shrink retry | Image assets are re-encoded at half size, never below the binding's image window, and retried once. Assets are never dropped, because a gating question would lose its evidence. |
-| Endpoint paths | `serverURL` is the API root. A URL ending in the surface's endpoint path is trimmed at config time, and `DecisionEndpoint.url` leaves a base that already ends in the path unchanged. Both the decide call and the `v1/models` warm-up use it. |
-
-**Selection, policy, and cost**
-
-| Topic | Behavior |
-|---|---|
-| Stage-2 failure in a cascade | The call fails conservatively with `onError`. The stage-1 answer is kept on `DecisionOutcome.firstStage`, for audit only. |
-| Fallback with no `compatGroup` | A tuned role whose primary has no `compatGroup` has no legal fallback. |
-| Fallback on `auth-error` | Not a decide fallback trigger. This follows the spec's list. The `generate` path (`ProviderFailoverBridge`) does rotate on `auth-error`, so the two paths differ. |
-| `.unavailable` deferral | Also matches any uncalibrated result. |
-| Language strengths | A ranking preference (strong +, weak −, unlisted −), not a hard filter. Emulation is never chosen implicitly. |
-| Unknown cost | Unknown projections pass the role's `maxUSDPerCall`, and `BudgetAccounting.authorize` receives `nil`, so the budget policy's `projectedCostFallback` decides. |
-| Emulation cost | Emulated calls settle input tokens plus output tokens at the chat model's output price (`DecisionCostEstimator.settleEmulated`). Cost is unknown when the chat model has no output price. |
-| Echoed aliases | A response whose `model` is an alias is treated as untuned. A name counts as an alias when declared, when configured with `aliasOf`, or when it matches `*-latest` / `*-preview`. A versioned id that ends in `-preview` would be misread; pin a different name if that comes up. |
-
-**Use cases**
-
-| Topic | Behavior |
-|---|---|
-| Gatekeeper option vs. bands | Policy bands for a choice question don't name the option, so a confident `caution` would also land in the act band. The gate therefore requires `clear` as well as `act`. A per-option axis in `DecisionPolicy` (`on: "p(option)"`) would close this gap. |
-| Gatekeeper "user's messages" | Only user messages whose trust resolves to `trusted` (`direct_user_entry`). Unstamped messages count as low trust unless `includeUnstampedUserMessages` is set. Harness-injected messages, automation messages, assistant text, and tool outputs are always excluded. |
-| Gatekeeper wire contract | `approvalResolutionKind` and `approvalSource` gain `classifier`, and the lifecycle `source` is `runtime.approvalClassifier`. |
-| Model routing scope | Only the per-turn `main` model and `decide` rank stages are routed. `compactor`, `background-small`, and `subagent` aren't resolved through role bindings in this codebase. Cache warmth is approximated by "has history on the current model", because the Pool has no per-model cache telemetry. |
-| Route receipt schema | `openapi/schemas/ws/route-receipt-wire.schema.json`. The generated Python enum was updated by hand. The bundled TUI doesn't render receipts yet. |
-| Other contracts | `embed`, `rerank`, `render`, `transcribe`, `session`, and `parse` have profile types and well-known roles but no slots, codecs, or job/session state machines. They are out of scope for this work. |
+Where this implementation departs from the decision-model spec, and behavior chosen where the spec is silent, is in
+[SPEC_DEPARTURES.md](../SPEC_DEPARTURES.md#decision-models).
 
 ## Reference
 

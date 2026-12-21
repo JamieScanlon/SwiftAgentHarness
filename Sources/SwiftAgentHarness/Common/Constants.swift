@@ -9,15 +9,19 @@ public struct ModelCostBudget: Sendable, Hashable, Codable {
     public var inputPer1MUSD: Double?
     public var outputPer1MUSD: Double?
     public var cachedInputPer1MUSD: Double?
+    /// Price of writing a cache entry; nil when the catalog doesn't record it.
+    public var cacheWritePer1MUSD: Double?
 
     public init(
         inputPer1MUSD: Double? = nil,
         outputPer1MUSD: Double? = nil,
-        cachedInputPer1MUSD: Double? = nil
+        cachedInputPer1MUSD: Double? = nil,
+        cacheWritePer1MUSD: Double? = nil
     ) {
         self.inputPer1MUSD = inputPer1MUSD
         self.outputPer1MUSD = outputPer1MUSD
         self.cachedInputPer1MUSD = cachedInputPer1MUSD
+        self.cacheWritePer1MUSD = cacheWritePer1MUSD
     }
 
     /// Sum of input + output prices when both are present; nil otherwise.

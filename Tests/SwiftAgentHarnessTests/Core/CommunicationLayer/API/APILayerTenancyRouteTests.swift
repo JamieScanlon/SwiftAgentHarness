@@ -478,6 +478,52 @@ struct APILayerTenancyRouteTests {
         }
     }
 
+    /// Answers someone else's command approval as `approver`, who is listed with `ceiling`.
+    private func answerAsListedApprover(ceiling: RiskClass, decision: String) async throws -> (HTTPStatus, [String]) {
+        try await ExecApprovalStoreTestSupport.isolated {
+            let (owner, approver, conversationID) = (UUID(), UUID(), UUID())
+            let model = APILayerRESTRouteTestSupport.makeTestModel()
+            let conversation = ProtocolOnlyConversationGatewayStub(
+                conversationsByID: [conversationID: ModelConversation(
+                    id: conversationID, model: model, messages: [], createdAt: Date(), updatedAt: Date(), topic: "t",
+                    description: nil, interactionMode: .chat, metadata: nil, ownerAccountID: owner, lineageKind: .root, origin: .user
+                )],
+                approvalApprovers: [ApprovalApprover(principal: "account:\(approver.uuidString.lowercased())", ceiling: ceiling)]
+            )
+            let api = APILayer(port: 0)
+            await APILayerRESTRouteTestSupport.configureStrictTenancyAuth(on: api)
+            let auth = try await APILayerRESTRouteTestSupport.bearerAuthorization(ownerAccountID: approver)
+            await ExecApprovalStore.shared.configure(grantStore: InMemoryExecApprovalGrantStore())
+            let id = "listed-\(UUID().uuidString)"
+            await ExecApprovalStore.shared.registerPending(
+                id: id, command: "git push origin main",
+                scope: ExecApprovalScope(conversationID: conversationID, ownerAccountID: owner)
+            )
+            var status = HTTPStatus.ok
+            try await withApp { app in
+                await api.configureRoutesForTesting(
+                    app: app, conversation: conversation, runtime: ProtocolOnlyRuntimeGatewayStub(),
+                    modelProvider: APILayerRESTStubModelProvider(models: [model])
+                )
+                var headers = HTTPHeaders()
+                headers.replaceOrAdd(name: .authorization, value: auth)
+                headers.contentType = .json
+                status = try await app.testing().sendRequest(
+                    .POST, "/api/approvals/\(id)", headers: headers, body: ByteBuffer(string: #"{"decision":"\#(decision)"}"#)
+                ).status
+            }
+            return (status, await ExecApprovalStore.shared.listDurableGrants())
+        }
+    }
+
+    @Test("An approver the operator listed answers for a conversation that isn't theirs, within their ceiling")
+    func listedApproverAnswers() async throws {
+        let allowed = try await answerAsListedApprover(ceiling: .elevated, decision: "allowAlways")
+        #expect(allowed.0 == .ok)
+        #expect(allowed.1.isEmpty, "a listed approver's allow always must not outlive the call")
+        #expect(try await answerAsListedApprover(ceiling: .execute, decision: "allowOnce").0 == .forbidden)
+    }
+
     @Test("POST /api/approvals/:id returns 403 for cross-tenant resolve under strict tenancy")
     func unifiedApprovalResolveCrossTenantForbidden() async throws {
         try await ExecApprovalStoreTestSupport.isolated {

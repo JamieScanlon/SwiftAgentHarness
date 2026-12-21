@@ -6,6 +6,8 @@ public struct ExecSupervisorResult: Sendable, Equatable {
     public let exitCode: Int32
     public let timedOut: Bool
     public let backgroundTaskID: String?
+    /// Protected credentials the process didn't get: the backend can't route through the egress proxy.
+    public var withheldSecrets: Int = 0
 }
 
 public enum ExecSupervisor {
@@ -15,9 +17,14 @@ public enum ExecSupervisor {
         params: SandboxBuildExecSpecParams,
         budgetSeconds: TimeInterval? = nil,
         timeoutSeconds: TimeInterval? = nil,
-        registry: BashProcessRegistry = .shared
+        registry: BashProcessRegistry = .shared,
+        revokeEgress: (@Sendable () async -> Void)? = nil
     ) async throws -> ExecSupervisorResult {
-        let spec = try await handle.buildExecSpec(params: params)
+        let spec: SandboxBackendExecSpec
+        do { spec = try await handle.buildExecSpec(params: params) } catch {
+            await revokeEgress?()
+            throw error
+        }
         if let budgetSeconds {
             let budgetResult = try await registry.runWithForegroundBudget(
                 sessionSlug: sessionSlug,
@@ -27,7 +34,8 @@ public enum ExecSupervisor {
                 budgetSeconds: budgetSeconds,
                 usePty: spec.usePty,
                 inheritHostEnvironment: spec.inheritHostEnvironment,
-                timeoutSeconds: timeoutSeconds
+                timeoutSeconds: timeoutSeconds,
+                revokeEgress: revokeEgress
             )
             switch budgetResult.outcome {
             case .completed(let stdout, let stderr, let exitCode):
@@ -42,15 +50,22 @@ public enum ExecSupervisor {
             }
         }
         let stdin: Data? = spec.stdinMode == .pipe ? Data() : nil
-        let result = try await ShellProcessRunner.runSupervised(
-            argv: spec.argv,
-            env: spec.env,
-            cwd: spec.cwd,
-            stdin: stdin,
-            timeoutSeconds: timeoutSeconds,
-            usePty: spec.usePty,
-            inheritHostEnvironment: spec.inheritHostEnvironment
-        )
+        let result: ShellProcessRunner.RunResult
+        do {
+            result = try await ShellProcessRunner.runSupervised(
+                argv: spec.argv,
+                env: spec.env,
+                cwd: spec.cwd,
+                stdin: stdin,
+                timeoutSeconds: timeoutSeconds,
+                usePty: spec.usePty,
+                inheritHostEnvironment: spec.inheritHostEnvironment
+            )
+        } catch {
+            await revokeEgress?()
+            throw error
+        }
+        await revokeEgress?()
         let status: SandboxExecStatus = result.exitCode == 0 ? .completed : .failed
         try await handle.finalizeExec(params: SandboxFinalizeExecParams(status: status, exitCode: result.exitCode, timedOut: false))
         return ExecSupervisorResult(
@@ -66,16 +81,22 @@ public enum ExecSupervisor {
         sessionSlug: String,
         handle: any SandboxBackendHandle,
         params: SandboxBuildExecSpecParams,
-        registry: BashProcessRegistry = .shared
+        registry: BashProcessRegistry = .shared,
+        revokeEgress: (@Sendable () async -> Void)? = nil
     ) async throws -> ExecSupervisorResult {
-        let spec = try await handle.buildExecSpec(params: params)
+        let spec: SandboxBackendExecSpec
+        do { spec = try await handle.buildExecSpec(params: params) } catch {
+            await revokeEgress?()
+            throw error
+        }
         let taskID = try await registry.register(
             sessionSlug: sessionSlug,
             argv: spec.argv,
             env: spec.env,
             cwd: spec.cwd,
             usePty: spec.usePty,
-            inheritHostEnvironment: spec.inheritHostEnvironment
+            inheritHostEnvironment: spec.inheritHostEnvironment,
+            revokeEgress: revokeEgress
         )
         return ExecSupervisorResult(stdout: "", stderr: "", exitCode: 0, timedOut: false, backgroundTaskID: taskID)
     }

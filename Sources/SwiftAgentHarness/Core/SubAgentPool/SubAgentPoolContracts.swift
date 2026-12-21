@@ -9,13 +9,6 @@ enum SubAgentPermissionPolicy: String, Codable, Sendable, Equatable {
     case askUser = "ask-user"
 }
 
-enum SubAgentTrustLevel: String, Codable, Sendable, Equatable {
-    case system
-    case userDeferred = "user-deferred"
-    case knownParty = "known-party"
-    case unknownParty = "unknown-party"
-}
-
 public struct SubAgentHostingPolicy: Sendable, Codable, Equatable {
     public var hostPersonaID: String?
     public var delegationAllowlist: [String]
@@ -86,6 +79,8 @@ enum SubAgentTransportKind: String, Codable, Sendable, CaseIterable {
     case inProcess = "in-process"
     case acpStdio = "acp-stdio"
     case customEndpoint = "custom-endpoint"
+    /// An agent on one of the owner's devices.
+    case device
     case unknown
 
     init(rawOrAlias value: String?) {
@@ -102,6 +97,8 @@ enum SubAgentTransportKind: String, Codable, Sendable, CaseIterable {
             self = .acpStdio
         case "custom-endpoint", "custom_endpoint", "endpoint":
             self = .customEndpoint
+        case "device":
+            self = .device
         default:
             self = .unknown
         }
@@ -136,7 +133,7 @@ extension SubAgentTransportKind {
             return .acpStdio
         case .local, .docker, .ssh:
             return .inProcess
-        case .unknown:
+        case .device, .unknown:
             return .unknown
         }
     }
@@ -379,9 +376,13 @@ protocol SubAgentTransportAdapting: Sendable {
     func cancel(_ request: SubAgentTransportCancellationRequest) async throws -> SubAgentTransportCancellationResult
     func resolvePermission(_ request: SubAgentTransportPermissionResolutionRequest) async throws -> SubAgentTransportPermissionResolutionResult
     func recover(_ request: SubAgentTransportRecoveryRequest) async throws -> SubAgentTransportRecoveryResult
+    /// Where a call to this agent sends its work. `nil` when it stays on this machine, or isn't known.
+    func endpoint(of entry: ToolRegistryEntry) async -> URL?
 }
 
 extension SubAgentTransportAdapting {
+    func endpoint(of _: ToolRegistryEntry) async -> URL? { nil }
+
     func delegateEvents(_ request: SubAgentTransportDelegateEventsRequest) async -> AsyncStream<SubAgentDelegateEvent> {
         _ = request
         return AsyncStream { continuation in
@@ -422,7 +423,7 @@ struct SubAgentRegistryEntry: Codable, Sendable, Equatable {
     var maxRecursionDepth: Int?
     var streaming: Bool?
     var longRunning: Bool?
-    var defaultTrustLevel: SubAgentTrustLevel
+    var defaultTrustLevel: TrustLevel
     var permissionPolicy: SubAgentPermissionPolicy
     var hostingPolicy: SubAgentHostingPolicy
     var limits: SubAgentLimits
@@ -439,7 +440,7 @@ struct SubAgentRegistryEntry: Codable, Sendable, Equatable {
         maxRecursionDepth: Int? = nil,
         streaming: Bool? = nil,
         longRunning: Bool? = nil,
-        defaultTrustLevel: SubAgentTrustLevel = .unknownParty,
+        defaultTrustLevel: TrustLevel = .unknownParty,
         permissionPolicy: SubAgentPermissionPolicy = .askUser,
         hostingPolicy: SubAgentHostingPolicy = SubAgentHostingPolicy(),
         limits: SubAgentLimits = SubAgentLimits(),
@@ -491,7 +492,7 @@ extension SubAgentRegistryEntry {
 protocol SubAgentToolClassifying: Sendable {
     func isDelegateTool(entry: ToolRegistryEntry) -> Bool
     func permissionPolicy(for entry: ToolRegistryEntry) -> SubAgentPermissionPolicy
-    func trustLevel(for entry: ToolRegistryEntry) -> SubAgentTrustLevel
+    func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel
     func maxRecursionDepth(for entry: ToolRegistryEntry) -> Int?
 }
 
@@ -703,7 +704,7 @@ struct SubAgentDelegationContext: Sendable {
     var resolvedAgentID: String?
     var transportKind: SubAgentTransportKind
     var effectivePermissionPolicy: SubAgentPermissionPolicy
-    var effectiveTrustLevel: SubAgentTrustLevel
+    var effectiveTrustLevel: TrustLevel
     var handleID: String?
     var runID: UUID?
     var selectedViaQuery: Bool
@@ -844,7 +845,13 @@ protocol SubAgentPooling: SubAgentToolClassifying {
         _ request: SubAgentTransportPermissionResolutionRequest
     ) async throws -> SubAgentTransportPermissionResolutionResult
     func recoverTransport(_ request: SubAgentTransportRecoveryRequest) async throws -> SubAgentTransportRecoveryResult
+    /// Where a call to this agent sends its work, for the approval card.
+    func endpoint(of entry: ToolRegistryEntry) async -> URL?
     var completionHandoffOwner: any SubAgentCompletionHandoffOwning { get }
+}
+
+extension SubAgentPooling {
+    func endpoint(of _: ToolRegistryEntry) async -> URL? { nil }
 }
 
 struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
@@ -869,12 +876,13 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         if entry.definition.type == .a2aAgent { return true }
         if entry.transportKind == .acp { return true }
         if entry.definition.type == .acpAgent { return true }
+        if entry.isDeviceAgent { return true }
         return entry.name.lowercased().hasPrefix("delegate_")
     }
 
     func permissionPolicy(for entry: ToolRegistryEntry) -> SubAgentPermissionPolicy {
         switch resolvedTransportKind(for: entry) {
-        case .a2a, .acpStdio, .customEndpoint:
+        case .a2a, .acpStdio, .customEndpoint, .device:
             return .askUser
         case .inProcess:
             return .askParent
@@ -883,9 +891,9 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         }
     }
 
-    func trustLevel(for entry: ToolRegistryEntry) -> SubAgentTrustLevel {
+    func trustLevel(for entry: ToolRegistryEntry) -> TrustLevel {
         switch resolvedTransportKind(for: entry) {
-        case .a2a:
+        case .a2a, .device:
             return .knownParty
         case .acpStdio, .customEndpoint:
             return .unknownParty
@@ -942,6 +950,8 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         default: requestedKind
         }
         guard let adapter = adapter(for: effectiveKind) ?? adapter(for: registryEntry) else {
+            // Work meant for a device never runs here instead.
+            if effectiveKind == .device { throw SubAgentPoolError.transportUnavailable(kind: .device) }
             return SubAgentTransportInvocationResult(outcome: .delegatedToHostInProcess)
         }
         return try await adapter.invoke(
@@ -995,6 +1005,10 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
         return try await adapter.recover(request)
     }
 
+    func endpoint(of entry: ToolRegistryEntry) async -> URL? {
+        await adapter(for: resolvedTransportKind(for: entry))?.endpoint(of: entry)
+    }
+
     func delegateToolNames(from entries: [ToolRegistryEntry]) async -> Set<String> {
         Set(entries.filter { isDelegateTool(entry: $0) }.map(\.name))
     }
@@ -1024,13 +1038,22 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
                     defaultTrustLevel: trustLevel(for: entry),
                     permissionPolicy: permissionPolicy(for: entry),
                     hostingPolicy: hostingPolicy,
-                    limits: hostingPolicyConfiguration.limits(forDelegateToolName: entry.name),
+                    limits: limits(forDelegateToolName: entry.name, transportKind: transportKind),
                     availableToolInfo: entry.availableToolInfo
                 )
             }
             .sorted { $0.delegateToolName < $1.delegateToolName }
         guard let routingContext else { return rows }
         return rows.filter { isRegistryEntryAllowedForRoutingContext($0, routingContext: routingContext) }
+    }
+
+    /// An agent on a device is silent until it reports. Its connection, host grace and timeout bound it instead, unless
+    /// the host set a limit for it by name.
+    private func limits(forDelegateToolName name: String, transportKind: SubAgentTransportKind) -> SubAgentLimits {
+        if transportKind == .device, hostingPolicyConfiguration.limitsByDelegateToolName[name] == nil {
+            return SubAgentLimits(idleTimeoutSeconds: nil)
+        }
+        return hostingPolicyConfiguration.limits(forDelegateToolName: name)
     }
 
     func normalizeLaunchRequest(_ request: SubAgentSpawnRequest) -> SubAgentLaunchRequest {
@@ -1128,12 +1151,12 @@ struct DefaultSubAgentPool: SubAgentPooling, SubAgentTransportAdapterResolving {
             return transportKind
         }()
         let effectivePermission: SubAgentPermissionPolicy = switch effectiveTransport {
-        case .a2a, .acpStdio, .customEndpoint: .askUser
+        case .a2a, .acpStdio, .customEndpoint, .device: .askUser
         case .inProcess: .askParent
         case .unknown: .askUser
         }
-        let effectiveTrust: SubAgentTrustLevel = switch effectiveTransport {
-        case .a2a: .knownParty
+        let effectiveTrust: TrustLevel = switch effectiveTransport {
+        case .a2a, .device: .knownParty
         case .acpStdio, .customEndpoint: .unknownParty
         case .inProcess: .system
         case .unknown: .unknownParty

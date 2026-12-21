@@ -8,7 +8,7 @@ public enum MemoryCLI {
         let config = MemoryConfiguration.default
         let service = DefaultMemoryService(config: config)
         do {
-            let context = try service.makeSessionContext(conversationID: UUID(), cwd: cwd)
+            let context = try service.makeSessionContext(conversationID: UUID(), workspace: workspace(at: cwd))
             let store = AgentMemoryStore(memoryDirectory: context.memoryDirectory)
             try store.ensureLayout()
             switch sub {
@@ -101,6 +101,20 @@ public enum MemoryCLI {
             exit(1)
         }
         exit(0)
+    }
+
+    /// The workspace at `path`, with the project id the Gateway recorded for it, which names its memory folder.
+    static func workspace(
+        at path: String,
+        sessionStoreRoot: URL? = SessionPersistenceConfiguration.sessionStoreRoot
+    ) throws -> WorkspaceRef {
+        let workspace = WorkspaceRef.gateway(root: path)
+        guard let sessionStoreRoot else { return workspace }
+        let persistence = try LocalHarnessSessionPersistence(
+            root: sessionStoreRoot,
+            agentId: SessionPersistenceConfiguration.sessionAgentId
+        )
+        return ProjectRegistry(persistence: persistence).lookUp(workspace)
     }
 
     private final class StatusErrorBox: @unchecked Sendable {

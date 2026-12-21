@@ -210,6 +210,31 @@ struct DelegateCostLedgerTests {
         }
     }
 
+    @Test("An assumed price is tested against the caps and stays counted when the settled cost is unknown")
+    func assumedPrice() async throws {
+        let ledger = DelegateCostLedger()
+        let conversationID = UUID()
+        func policy(_ usd: Double) -> BudgetPolicy {
+            .enabled(maxUSDPerCall: 0.05, maxUSDPerConversation: 0.07, projectedCostFallback: .assumeWhenUnknown(usd: usd))
+        }
+        func authorize(_ usd: Double) async throws {
+            try await ledger.authorize(
+                policy: policy(usd), modelID: UUID(), conversationID: conversationID, accountID: nil, projectedCostUSD: nil
+            )
+        }
+        func settle(_ actual: Double?) async {
+            await ledger.recordCompletion(
+                policy: policy(0.04), modelID: UUID(), conversationID: conversationID, accountID: nil, actualCostUSD: actual
+            )
+        }
+        await #expect(throws: LLMError.self) { try await authorize(0.06) }
+        try await authorize(0.04)
+        await settle(0)
+        try await authorize(0.04)
+        await settle(nil)
+        await #expect(throws: LLMError.self) { try await authorize(0.04) }
+    }
+
     @Test("cancellation-style settle with zero releases reservation")
     func settleZeroReleasesReservation() async throws {
         let ledger = DelegateCostLedger()

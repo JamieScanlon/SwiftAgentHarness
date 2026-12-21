@@ -27,6 +27,8 @@ public struct AuthProfile: Sendable, Equatable, Hashable, Codable {
     public var providerID: ProviderID
     public var authType: AuthProfileType
     public var apiKey: String?
+    /// The stored secret `apiKey` was resolved from, when the profile named one instead of holding a value.
+    public var apiKeyRef: SecretRef?
     public var refreshToken: String?
     public var expiresAt: Date?
     public var baseURL: URL?
@@ -40,6 +42,7 @@ public struct AuthProfile: Sendable, Equatable, Hashable, Codable {
         providerID: ProviderID,
         authType: AuthProfileType,
         apiKey: String? = nil,
+        apiKeyRef: SecretRef? = nil,
         refreshToken: String? = nil,
         expiresAt: Date? = nil,
         baseURL: URL? = nil,
@@ -52,6 +55,7 @@ public struct AuthProfile: Sendable, Equatable, Hashable, Codable {
         self.providerID = providerID
         self.authType = authType
         self.apiKey = apiKey
+        self.apiKeyRef = apiKeyRef
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.baseURL = baseURL

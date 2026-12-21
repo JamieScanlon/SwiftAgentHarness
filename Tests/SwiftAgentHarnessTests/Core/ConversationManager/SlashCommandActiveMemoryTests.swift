@@ -4,7 +4,7 @@ import SwiftAgentKit
 import Testing
 @testable import SwiftAgentHarness
 
-@Suite("Slash command /active-memory", .timeLimit(.minutes(1)))
+@Suite("Slash command /recall", .timeLimit(.minutes(1)))
 struct SlashCommandActiveMemoryTests {
     private static let controlOverrideEnvKey = ActiveMemoryControlStore.overrideEnvKey
 
@@ -29,7 +29,7 @@ struct SlashCommandActiveMemoryTests {
             )
             let model = Model(
                 protocol: .openAIAPI,
-                modelName: "slash:active-memory",
+                modelName: "slash:recall",
                 serverURL: URL(string: "http://localhost:1234")!,
                 capabilities: [.completion],
                 modelProtocol: .openAIAPI
@@ -37,18 +37,18 @@ struct SlashCommandActiveMemoryTests {
             let conversationID = try await manager.createConversation(
                 with: model,
                 userSystemPrompt: "sys",
-                cwd: workRoot.path
+                workspace: .gateway(root: workRoot.path)
             )
             let control = ActiveMemoryControlStore(rootDirectory: controlRoot)
             try await body(manager, conversationID, control)
         }
     }
 
-    @Test("/active-memory status reports knobs")
+    @Test("/recall status reports knobs")
     func status() async throws {
         try await Self.withIsolatedRoots { manager, conversationID, _ in
             let response = try #require(
-                await manager.testing_runSlashCommandIfNeeded("/active-memory status", conversationID: conversationID)
+                await manager.testing_runSlashCommandIfNeeded("/recall status", conversationID: conversationID)
             )
             #expect(response != nil)
             let messages = try await manager.listCurrentMessages()
@@ -58,8 +58,44 @@ struct SlashCommandActiveMemoryTests {
         }
     }
 
-    @Test("/active-memory off --global toggles control store")
+    @Test("/recall off --global toggles control store")
     func globalToggle() async throws {
+        try await Self.withIsolatedRoots { manager, conversationID, control in
+            _ = try #require(
+                await manager.testing_runSlashCommandIfNeeded(
+                    "/recall off --global",
+                    conversationID: conversationID
+                )
+            )
+            #expect(!control.isEnabled())
+            _ = try #require(
+                await manager.testing_runSlashCommandIfNeeded(
+                    "/recall on --global",
+                    conversationID: conversationID
+                )
+            )
+            #expect(control.isEnabled())
+        }
+    }
+
+    @Test("/recall off sets session metadata")
+    func sessionToggle() async throws {
+        try await Self.withIsolatedRoots { manager, conversationID, _ in
+            _ = try #require(
+                await manager.testing_runSlashCommandIfNeeded("/recall off", conversationID: conversationID)
+            )
+            let conv = try #require(await manager.persistenceDomain.modelConversation(id: conversationID))
+            #expect(!ActiveMemorySessionFlags.isSessionEnabled(metadata: conv.metadata))
+            _ = try #require(
+                await manager.testing_runSlashCommandIfNeeded("/recall on", conversationID: conversationID)
+            )
+            let onConv = try #require(await manager.persistenceDomain.modelConversation(id: conversationID))
+            #expect(ActiveMemorySessionFlags.isSessionEnabled(metadata: onConv.metadata))
+        }
+    }
+
+    @Test("The old name /active-memory still works")
+    func oldName() async throws {
         try await Self.withIsolatedRoots { manager, conversationID, control in
             _ = try #require(
                 await manager.testing_runSlashCommandIfNeeded(
@@ -68,29 +104,6 @@ struct SlashCommandActiveMemoryTests {
                 )
             )
             #expect(!control.isEnabled())
-            _ = try #require(
-                await manager.testing_runSlashCommandIfNeeded(
-                    "/active-memory on --global",
-                    conversationID: conversationID
-                )
-            )
-            #expect(control.isEnabled())
-        }
-    }
-
-    @Test("/active-memory off sets session metadata")
-    func sessionToggle() async throws {
-        try await Self.withIsolatedRoots { manager, conversationID, _ in
-            _ = try #require(
-                await manager.testing_runSlashCommandIfNeeded("/active-memory off", conversationID: conversationID)
-            )
-            let conv = try #require(await manager.persistenceDomain.modelConversation(id: conversationID))
-            #expect(!ActiveMemorySessionFlags.isSessionEnabled(metadata: conv.metadata))
-            _ = try #require(
-                await manager.testing_runSlashCommandIfNeeded("/active-memory on", conversationID: conversationID)
-            )
-            let onConv = try #require(await manager.persistenceDomain.modelConversation(id: conversationID))
-            #expect(ActiveMemorySessionFlags.isSessionEnabled(metadata: onConv.metadata))
         }
     }
 }

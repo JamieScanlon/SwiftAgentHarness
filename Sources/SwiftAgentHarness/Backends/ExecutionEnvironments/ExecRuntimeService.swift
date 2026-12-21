@@ -38,11 +38,40 @@ public struct ExecRuntimeContext: Sendable {
     }
 }
 
+/// What exec asks the secrets backend for one process.
+public struct ExecEgressRequest: Sendable, Equatable {
+    public var processID: String
+    public var capability: SandboxEgressCapability
+    /// Variables the operator or project would set for this exec; one that collides with a managed name refuses it.
+    public var overlayKeys: Set<String>
+}
+
+/// The grant's delivery for one process. `revoke` is owned by the process supervisor.
+public struct ExecEgressProvision: Sendable {
+    public var egress: SandboxExecEgress?
+    public var withheld: Int
+    public var revoke: @Sendable () async -> Void
+
+    public init(egress: SandboxExecEgress?, withheld: Int, revoke: @escaping @Sendable () async -> Void) {
+        self.egress = egress
+        self.withheld = withheld
+        self.revoke = revoke
+    }
+}
+
+public protocol ExecEgressProvisioning: Sendable {
+    /// Called after approval. Nil when the run holds no protected secrets. Throws to refuse the launch.
+    func provision(_ request: ExecEgressRequest) async throws -> ExecEgressProvision?
+}
+
 public struct ExecRuntimeService: Sendable {
     public let workspaceRoot: String
     public let agentWorkspaceDir: String
     public let globalSettings: SandboxGlobalSettings
     public let approvalDelivery: any ExecApprovalDelivering
+    public let egressProvisioner: (any ExecEgressProvisioning)?
+    /// Follows commands handed to the background, for a conversation that has to hear how they ended.
+    var backgroundTasks: BackgroundTaskLedger?
     private let logger: Logger?
 
     public init(
@@ -52,8 +81,10 @@ public struct ExecRuntimeService: Sendable {
         approvalDelivery: any ExecApprovalDelivering = DefaultExecApprovalDelivery(
             approvalScope: ExecApprovalScope(conversationID: UUID(), ownerAccountID: nil)
         ),
+        egressProvisioner: (any ExecEgressProvisioning)? = nil,
         logger: Logger? = nil
     ) {
+        self.egressProvisioner = egressProvisioner
         self.workspaceRoot = FilesystemCanonicalPath.resolve(workspaceRoot)
         self.agentWorkspaceDir = FilesystemCanonicalPath.resolve(agentWorkspaceDir ?? workspaceRoot)
         self.globalSettings = globalSettings
@@ -112,6 +143,8 @@ public struct ExecRuntimeService: Sendable {
         switch manifest.workspaceModel {
         case .hostCanonical, .mirror:
             return LocalHostFsBridge(context: bridgeContext, memoryWriteOnly: context.memoryWriteOnly)
+        case .deviceCanonical:
+            throw SandboxBackendError.commandFailed("this workspace is on a device; its files are reached over the device's session")
         case .remoteCanonical:
             let handle = try await backendHandle(context: context)
             if let bridge = handle.createFsBridge(params: SandboxFsBridgeParams(context: bridgeContext, memoryWriteOnly: context.memoryWriteOnly)) {
@@ -128,6 +161,28 @@ public struct ExecRuntimeService: Sendable {
         requiresApproval: Bool = false,
         usePty: Bool = false,
         approvalContextLines: [String] = []
+    ) async throws -> ExecSupervisorResult {
+        let result = try await launchShell(
+            command: command,
+            context: context,
+            runInBackground: runInBackground,
+            requiresApproval: requiresApproval,
+            usePty: usePty,
+            approvalContextLines: approvalContextLines
+        )
+        if let taskID = result.backgroundTaskID {
+            await backgroundTasks?.started(taskID: taskID, sessionKey: context.sessionKey, command: command)
+        }
+        return result
+    }
+
+    private func launchShell(
+        command: String,
+        context: ExecRuntimeContext,
+        runInBackground: Bool,
+        requiresApproval: Bool,
+        usePty: Bool,
+        approvalContextLines: [String]
     ) async throws -> ExecSupervisorResult {
         if context.elevated.isActive {
             if ElevatedExecHost.requiresExecApproval(mode: context.elevated.mode) {
@@ -154,17 +209,27 @@ public struct ExecRuntimeService: Sendable {
             )
         }
         let handle = try await backendHandle(context: context)
-        let params = SandboxBuildExecSpecParams(command: command, workdir: workspaceRoot, usePty: usePty)
+        let overlay: [String: String] = [:]
+        let provision = try await egressProvisioner?.provision(ExecEgressRequest(
+            processID: UUID().uuidString,
+            capability: handle.capabilities?.egress ?? .none,
+            overlayKeys: Set(overlay.keys)
+        ))
+        let params = SandboxBuildExecSpecParams(command: command, workdir: workspaceRoot, env: overlay, usePty: usePty, egress: provision?.egress)
         if runInBackground {
-            return try await ExecSupervisor.runBackground(sessionSlug: context.sessionKey, handle: handle, params: params)
+            var result = try await ExecSupervisor.runBackground(sessionSlug: context.sessionKey, handle: handle, params: params, revokeEgress: provision?.revoke)
+            result.withheldSecrets = provision?.withheld ?? 0
+            return result
         }
         let config = resolvedConfig(context: context)
-        let result = try await ExecSupervisor.runForeground(
+        var result = try await ExecSupervisor.runForeground(
             sessionSlug: context.sessionKey,
             handle: handle,
             params: params,
-            budgetSeconds: config.assistantBlockingBudgetSeconds
+            budgetSeconds: config.assistantBlockingBudgetSeconds,
+            revokeEgress: provision?.revoke
         )
+        result.withheldSecrets = provision?.withheld ?? 0
         try? await SandboxRuntimeRegistry.shared.touch(runtimeId: handle.runtimeId)
         if result.backgroundTaskID != nil {
             return result
@@ -175,7 +240,7 @@ public struct ExecRuntimeService: Sendable {
         return result
     }
 
-    private func requestExecApproval(
+    func requestExecApproval(
         command: String,
         context: ExecRuntimeContext,
         approvalContextLines: [String] = []
@@ -199,7 +264,8 @@ public struct ExecRuntimeService: Sendable {
             title: title,
             description: command,
             allowsDurableBypass: !context.elevated.isActive,
-            presentation: presentation
+            presentation: presentation,
+            deviceID: context.elevated.isActive ? context.elevated.escapePath.deviceID : nil
         )
         switch await approvalDelivery.requestApproval(request, headless: context.headless) {
         case .approved: return

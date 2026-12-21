@@ -135,8 +135,19 @@ enum ProviderMessageReplayTransformer {
         messages.map { message in
             guard message.role == .assistant else { return message }
             let envelope = envelopes[message.id] ?? HarnessMessageEnvelope(message: message)
-            return flatten(envelope: envelope, policy: policy, context: context)
+            var flattened = flatten(envelope: envelope, policy: policy, context: context)
+            if flattened.content != message.content {
+                flattened.content = addedLead(of: message, over: envelope.message) + flattened.content
+            }
+            return flattened
         }
+    }
+
+    /// Text the projection put in front of a recorded reply, such as a compaction summary merged into the first
+    /// kept message. The recorded blocks don't have it, so rebuilding from them alone would drop it.
+    private static func addedLead(of message: Message, over recorded: Message) -> String {
+        guard message.content.count > recorded.content.count, message.content.hasSuffix(recorded.content) else { return "" }
+        return String(message.content.dropLast(recorded.content.count))
     }
 
     static func validate(

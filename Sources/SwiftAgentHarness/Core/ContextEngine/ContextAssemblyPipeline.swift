@@ -19,14 +19,17 @@ enum ContextAssemblyPipeline {
         conversation: ModelConversation,
         workspacePolicy: HarnessWorkspacePolicy
     ) async -> ModelConversation {
-        guard workspacePolicy.allowAmbientWorkspaceFallback,
-              HarnessWorkspaceResolver.recordedCwd(on: conversation) == nil else {
-            return conversation
+        switch conversation.workspace {
+        case nil:
+            guard workspacePolicy.allowAmbientWorkspaceFallback else { return conversation }
+            _ = try? await persistenceDomain.resolveGatewayWorkspaceRoot(
+                conversationID: conversationID,
+                policy: workspacePolicy
+            )
+        case let workspace?:
+            guard workspace.projectId == nil else { return conversation }
+            _ = try? await persistenceDomain.attachedWorkspace(conversationID: conversationID)
         }
-        _ = try? await persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
-            conversationID: conversationID,
-            policy: workspacePolicy
-        )
         if let refreshed = await persistenceDomain.modelConversation(id: conversationID) {
             return refreshed
         }

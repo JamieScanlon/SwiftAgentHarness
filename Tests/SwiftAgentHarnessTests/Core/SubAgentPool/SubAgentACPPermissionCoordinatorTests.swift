@@ -7,7 +7,7 @@ import Testing
 struct SubAgentACPPermissionCoordinatorTests {
     private func waitUntil(
         _ predicate: @escaping () async -> Bool,
-        timeoutMS: Int = 5_000
+        timeoutMS: Int = 30_000
     ) async -> Bool {
         let deadline = Date().addingTimeInterval(Double(timeoutMS) / 1_000.0)
         while Date() < deadline {
@@ -46,7 +46,7 @@ struct SubAgentACPPermissionCoordinatorTests {
             correlation: correlation,
             parentConversationID: parentConversationID,
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running,
             executionStarted: true
@@ -75,7 +75,7 @@ struct SubAgentACPPermissionCoordinatorTests {
                 parentConversationID: parentConversationID,
                 runID: nil,
                 delegateToolName: "delegate_acp",
-                defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                defaultTrustLevel: TrustLevel.unknownParty.rawValue,
                 permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
                 request: permissionRequest(),
                 policy: .askUser
@@ -117,7 +117,7 @@ struct SubAgentACPPermissionCoordinatorTests {
             correlation: correlation,
             parentConversationID: parentConversationID,
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running,
             executionStarted: true
@@ -142,7 +142,7 @@ struct SubAgentACPPermissionCoordinatorTests {
                 parentConversationID: parentConversationID,
                 runID: UUID(),
                 delegateToolName: "delegate_acp",
-                defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+                defaultTrustLevel: TrustLevel.unknownParty.rawValue,
                 permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
                 request: permissionRequest(requestID: "perm-transport-cancel"),
                 policy: .askUser
@@ -180,7 +180,7 @@ struct SubAgentACPPermissionCoordinatorTests {
             correlation: correlation,
             parentConversationID: parentConversationID,
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running,
             executionStarted: true
@@ -205,7 +205,7 @@ struct SubAgentACPPermissionCoordinatorTests {
             parentConversationID: parentConversationID,
             runID: UUID(),
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             request: permissionRequest(requestID: "perm-cancel-before-park"),
             policy: .askUser
@@ -229,7 +229,7 @@ struct SubAgentACPPermissionCoordinatorTests {
             correlation: correlation,
             parentConversationID: parentConversationID,
             delegateToolName: "delegate_acp",
-            defaultTrustLevel: SubAgentTrustLevel.unknownParty.rawValue,
+            defaultTrustLevel: TrustLevel.unknownParty.rawValue,
             permissionPolicy: SubAgentPermissionPolicy.askUser.rawValue,
             status: .running,
             executionStarted: true

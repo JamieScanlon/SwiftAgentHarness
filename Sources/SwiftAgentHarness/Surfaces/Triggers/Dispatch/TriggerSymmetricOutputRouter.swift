@@ -38,7 +38,7 @@ struct TriggerSymmetricOutputRouter: TriggerSymmetricOutputRouting {
             try await deliverWebhook(trigger: trigger, result: result)
         case .cron:
             try await deliverCron(trigger: trigger, result: result)
-        case .fileEvent, .api, .delegate:
+        case .fileEvent, .api, .delegate, .device:
             recordAudit(trigger: trigger, result: result, delivery: "audit-only")
         }
     }

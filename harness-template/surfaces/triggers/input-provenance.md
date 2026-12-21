@@ -42,7 +42,7 @@ This wrapper is a **shared dependency**, not a trigger-only helper. Any tool ret
 
 ### Primitive 2 — pre-flight scanning at the registration boundary
 
-For `user-deferred` content (a cron prompt, a self-registered webhook template), validate *once at create time* rather than wrapping at every fire. `_scan_cron_prompt` refuses a job whose prompt matches:
+For `user-deferred` content (a cron prompt, a self-registered webhook template), validate *once at create time* rather than wrapping at every fire. The create-time prompt scan refuses a job whose prompt matches:
 
 - **Injection patterns** — `ignore previous instructions`, `disregard the above`, `system prompt override`, and similar patterns.
 - **Exfiltration patterns** — `curl … ${API_KEY}`, `cat .env`, `~/.ssh/authorized_keys`, and similar.

@@ -24,7 +24,14 @@ struct ManagedBrowserDisplayTargetTests {
         var scriptReply = #"{"ok":true,"json":"null"}"#
         /// A click opens this confirm dialog, and the release isn't answered until the dialog is, as in Chromium.
         var confirmOnClick: String?
+        /// What the page answers when asked which filled fields it shows.
+        var exposures = #"{"masks":0,"rects":[]}"#
+        /// What the page answers when asked whether it kept the filled values, in order. The last one repeats.
+        var confirmations = [#"{"outcome":"kept"}"#]
+        /// Whether a field that was typed into still has focus.
+        var focusAfterTyping = "focused"
         private var blockedOnDialog: [CheckedContinuation<Void, Never>] = []
+        var isBlockedOnDialog: Bool { !blockedOnDialog.isEmpty }
         private(set) var calls: [(method: String, params: JSON)] = []
         private(set) var shutdowns = 0
         private var continuations: [AsyncStream<CDPEvent>.Continuation] = []
@@ -38,6 +45,11 @@ struct ManagedBrowserDisplayTargetTests {
         func setScroll(_ x: Double, _ y: Double) { scroll = (x, y) }
         func setSubmit(_ id: String?) { submit = id }
         func setRedirect(_ from: String, to: String) { redirects[from] = to }
+        func setExposures(_ reply: String) { exposures = reply }
+        func setConfirmations(_ replies: [String], focusAfterTyping: String = "focused") {
+            confirmations = replies
+            self.focusAfterTyping = focusAfterTyping
+        }
         func loseContext() { lostContexts += 1 }
         func setMutatesOnInput() { mutatesOnInput = true }
         func setScriptReply(_ reply: String) { scriptReply = reply }
@@ -118,6 +130,13 @@ struct ManagedBrowserDisplayTargetTests {
 
         private func evaluate(_ expression: String) throws -> String {
             func called(_ function: String) -> Bool { expression.contains("})()).\(function)(") }
+            if expression == ManagedBrowserFillScript.exposures { return exposures }
+            if expression.contains("const writes = ") { return #"{"outcome":"written"}"# }
+            if expression.contains("const failed = ") {
+                return confirmations.count > 1 ? confirmations.removeFirst() : confirmations[0]
+            }
+            if expression.contains("const typedInto = ") { return #"{"outcome":"\#(focusAfterTyping)"}"# }
+            if expression.contains("el.select()") { return #"{"outcome":"focused"}"# }
             var page = ManagedBrowserPageSnapshot(
                 url: url, title: "Fixture", scrollX: scroll.x, scrollY: scroll.y, viewportWidth: 1280, viewportHeight: 800,
                 mutations: mutations, readyState: "complete", doc: doc
@@ -612,12 +631,10 @@ struct ManagedBrowserDisplayTargetTests {
         let fixture = try await Self.fixture()
         await fixture.browser.setConfirmOnClick("Leave?")
         let observation = try await Self.observe(fixture)
-        let clock = ContinuousClock()
-        let started = clock.now
         let outcome = try #require(try await fixture.target.act(
             fixture.lease, ActionBatch([.click(at: .point(DisplayPoint(x: 10, y: 10), observation: observation.id))])
         ).first)
-        #expect(clock.now - started < .seconds(5))
+        #expect(await fixture.browser.isBlockedOnDialog, "the page still hasn't answered the click")
         #expect(outcome.evidence?.contains("opened a confirm dialog") == true, "\(outcome)")
         #expect(outcome.escalation == .observe)
         let dialog = try await Self.observe(fixture)

@@ -10,6 +10,13 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
         case computerUseRequestCleared
         /// What a computer-use specialist is doing: the "agent is using <target>" indicator.
         case computerUseActivity
+        /// A masked credential prompt is open. Answer it on `POST …/secret-requests/{id}`, never in chat.
+        case secretInputRequired
+        case secretInputCleared
+        /// An MCP server asks the person something. Answer it by signalling the card's id on its run.
+        case elicitationRequired
+        /// The question is over; ``elicitationOutcome`` says how. Never carries the answer.
+        case elicitationCleared
     }
 
     public var v: Int
@@ -25,6 +32,11 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
     public var presentation: ApprovalPresentation?
     /// Present on the `computerUse*` kinds.
     public var computerUse: ComputerUseSurfaceIntentPayload?
+    /// Present on `secretInputRequired`; `secretInputCleared` carries only `approvalID` (the request id).
+    public var secretInput: SecretInputBlock?
+    /// Present on `elicitationRequired`; `elicitationCleared` carries only `approvalID` (the card's id) and the outcome.
+    public var elicitation: ElicitationCard?
+    public var elicitationOutcome: ElicitationOutcome?
 
     public init(
         v: Int = 1,
@@ -35,8 +47,14 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
         approvalID: String? = nil,
         command: String? = nil,
         presentation: ApprovalPresentation? = nil,
-        computerUse: ComputerUseSurfaceIntentPayload? = nil
+        computerUse: ComputerUseSurfaceIntentPayload? = nil,
+        secretInput: SecretInputBlock? = nil,
+        elicitation: ElicitationCard? = nil,
+        elicitationOutcome: ElicitationOutcome? = nil
     ) {
+        self.elicitation = elicitation
+        self.elicitationOutcome = elicitationOutcome
+        self.secretInput = secretInput
         self.v = v
         self.kind = kind
         self.filePath = filePath
@@ -57,6 +75,22 @@ public struct ClientSurfaceIntent: Codable, Sendable, Equatable {
             kind: .computerUseRequestCleared,
             computerUse: ComputerUseSurfaceIntentPayload(requestID: requestID, lifecycleID: lifecycleID)
         )
+    }
+
+    public static func secretInputRequired(_ block: SecretInputBlock) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .secretInputRequired, label: block.label, approvalID: block.requestId, secretInput: block)
+    }
+
+    public static func secretInputCleared(requestID: String) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .secretInputCleared, approvalID: requestID)
+    }
+
+    public static func elicitationRequired(_ card: ElicitationCard) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .elicitationRequired, label: card.heading, approvalID: card.id, elicitation: card)
+    }
+
+    public static func elicitationCleared(id: String, outcome: ElicitationOutcome) -> ClientSurfaceIntent {
+        ClientSurfaceIntent(kind: .elicitationCleared, approvalID: id, elicitationOutcome: outcome)
     }
 
     public static func computerUseActivity(_ payload: ComputerUseSurfaceIntentPayload) -> ClientSurfaceIntent {

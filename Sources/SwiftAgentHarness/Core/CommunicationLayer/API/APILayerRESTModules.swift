@@ -133,6 +133,59 @@ private struct ToolApprovalResolutionRequest: Content {
     /// future runs auto-approve this tool.
     let durable: Bool?
     let arguments: JSON?
+    /// The name the client gives the answering person: recorded as an unverified label, never as who decided.
+    let decidedBy: String?
+    /// ISO-8601 time after which a standing grant minted by this answer stops authorizing.
+    let expiresAt: String?
+    /// The id from the card. With it, `toolName` and `runID` only have to agree.
+    let approvalId: String?
+    /// A device's proof that the person verified themselves there.
+    let verification: ApprovingDevice.Verification?
+
+    var expiryDate: Date? {
+        guard let expiresAt else { return nil }
+        return ISO8601DateFormatter().date(from: expiresAt)
+    }
+}
+
+/// What a surface learns about its answer. `status` is the decision that stands, which on a duplicate may not be the one
+/// it sent.
+private struct APILayerApprovalAnswer: Encodable {
+    var result: String
+    var status: ToolApprovalResolutionStatus
+
+    static func delivered(_ status: ToolApprovalResolutionStatus) -> Response {
+        APILayerApprovalAnswer(result: "delivered", status: status).response
+    }
+
+    static func response(for error: ToolApprovalResolutionError) -> Response {
+        switch error {
+        case .ambiguousPendingApproval(let toolName, let pendingCount):
+            APILayerRESTErrorResponse.error(
+                status: .badRequest, message: "ambiguous pending approval for \(toolName); supply arguments (\(pendingCount) pending)"
+            )
+        case .pendingApprovalNotFound(let toolName):
+            APILayerRESTErrorResponse.error(status: .badRequest, message: "no pending approval found for \(toolName)")
+        case .alreadyAnswered(let status):
+            APILayerApprovalAnswer(result: "duplicate", status: status).response
+        case .closed(let toolName):
+            APILayerDevicesModule.errorResponse(
+                status: .conflict, code: "ApprovalClosed", message: "Nobody waits for an answer about \(toolName) any more"
+            )
+        case .notAuthorized(let toolName):
+            notPermitted("You may not decide about \(toolName); the approval is still open")
+        }
+    }
+
+    static func notPermitted(_ message: String) -> Response {
+        APILayerDevicesModule.errorResponse(status: .forbidden, code: "ApprovalNotPermitted", message: message)
+    }
+
+    private var response: Response {
+        var headers = HTTPHeaders()
+        headers.add(name: .contentType, value: "application/json")
+        return Response(status: .ok, headers: headers, body: .init(data: (try? JSONEncoder().encode(self)) ?? Data("{}".utf8)))
+    }
 }
 
 private struct ActiveSubAgentInvocationListResponse: Content {
@@ -142,11 +195,6 @@ private struct ActiveSubAgentInvocationListResponse: Content {
 private struct CompletionAnnounceTriggerResponse: Content {
     let announceID: UUID
     let status: String
-}
-
-private struct AppendInputResponse: Content {
-    let runId: UUID
-    let messageId: UUID
 }
 
 protocol APILayerRESTEndpointModule {
@@ -1328,7 +1376,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             guard let uuidString = req.parameters.get("id"), let conversationID = UUID(uuidString: uuidString) else {
                 return APILayerRESTErrorResponse.invalidConversationID()
             }
-            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: conversationID) {
+            if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: conversationID) {
                 return forbidden
             }
             if let precondition = await Self.enforceConversationIfMatchPrecondition(
@@ -1342,6 +1390,9 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
             guard let body = try? req.content.decode(ToolApprovalResolutionRequest.self) else {
                 return APILayerRESTErrorResponse.error(status: .badRequest, message: "Expected ToolApprovalResolutionRequest JSON body")
             }
+            if body.expiresAt != nil, body.expiryDate == nil {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: "expiresAt must be an ISO-8601 time")
+            }
             do {
                 try await dependencies.conversation.apiResolveToolApproval(
                     conversationID: conversationID,
@@ -1352,18 +1403,17 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                     source: body.source ?? "api.rest",
                     reason: body.reason,
                     durable: body.durable ?? false,
-                    arguments: body.arguments
+                    arguments: body.arguments,
+                    decidedBy: APISessionContext.approvalDecider(unverifiedLabel: body.decidedBy, verification: body.verification),
+                    expiresAt: body.expiryDate,
+                    approvalID: body.approvalId
                 )
                 await dependencies.notifyConversationStateChanged(conversationID)
-                return Response(status: .ok)
+                return APILayerApprovalAnswer.delivered(body.status)
             } catch let error as ToolApprovalResolutionError {
-                let message: String = switch error {
-                case .ambiguousPendingApproval(let toolName, let pendingCount):
-                    "ambiguous pending approval for \(toolName); supply arguments (\(pendingCount) pending)"
-                case .pendingApprovalNotFound(let toolName):
-                    "no pending approval found for \(toolName)"
-                }
-                return APILayerRESTErrorResponse.error(status: .badRequest, message: message)
+                return APILayerApprovalAnswer.response(for: error)
+            } catch let error as DeviceError {
+                return APILayerDevicesModule.response(for: error)
             } catch is APILayerConversationAPIError {
                 return APILayerRESTErrorResponse.error(status: .notImplemented, message: "Tool approval resolution not supported")
             } catch is APILayerConversationRouteError {
@@ -1588,9 +1638,14 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
 
             if conversation.currentRunID == runID {
                 do {
-                    try await dependencies.runtime.apiCancelRun(conversationID: uuid, runID: runID)
+                    let returned = try await dependencies.runtime.apiCancelRun(
+                        conversationID: uuid,
+                        runID: runID,
+                        canceller: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                        pending: .return
+                    )
                     await dependencies.notifyConversationStateChanged(uuid)
-                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled))
+                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled, returnedInputIds: returned))
                 } catch {
                     if !APILayerConversationRouteError.representsCancelRunNotActive(error) {
                         dependencies.logger.error("cancel run failed: \(error)")
@@ -1621,6 +1676,128 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 .conflict,
                 CancelConversationRunConflictBody(code: .runNotInFlight, runId: runID)
             )
+        }
+
+        conversationsPath.post(":id", "runs", ":runId", "signals", ":key") { req async -> Response in
+            guard let uuid = Self.parseConversationID(req),
+                  let runString = req.parameters.get("runId"), let runID = UUID(uuidString: runString),
+                  let key = req.parameters.get("key"), !key.isEmpty
+            else {
+                return Response(status: .badRequest)
+            }
+            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+                return forbidden
+            }
+            guard await dependencies.conversation.apiGetConversation(id: uuid) != nil else {
+                return Response(status: .notFound)
+            }
+            guard let body = try? req.content.decode(SignalRunRequest.self) else {
+                return Response(status: .badRequest)
+            }
+            let requestID: String?
+            do {
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            let sender = SignalSender.submitter(await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies))
+            let result = await dependencies.runtime.apiSignalRun(
+                conversationID: uuid,
+                runID: runID,
+                key: key,
+                value: body.value,
+                sender: sender,
+                requestId: requestID
+            )
+            func jsonResponse<T: Encodable>(_ status: HTTPStatus, _ payload: T) -> Response {
+                guard let data = try? JSONEncoder().encode(payload) else { return Response(status: .internalServerError) }
+                var headers = HTTPHeaders()
+                headers.add(name: .contentType, value: "application/json")
+                return Response(status: status, headers: headers, body: .init(data: data))
+            }
+            switch result {
+            case .delivered, .duplicate:
+                return jsonResponse(.ok, SignalRunResponse(result: result))
+            case .closed:
+                return jsonResponse(.conflict, RunControlConflictBody(code: .signalClosed, runId: runID))
+            case .notFound:
+                return Response(status: .notFound)
+            case .forbidden:
+                return Response(status: .forbidden)
+            }
+        }
+
+        conversationsPath.get(":id", "elicitations") { req async -> Response in
+            guard let uuid = Self.parseConversationID(req) else { return Response(status: .badRequest) }
+            if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+                return forbidden
+            }
+            guard await dependencies.conversation.apiGetConversation(id: uuid) != nil else {
+                return Response(status: .notFound)
+            }
+            let pending = PendingElicitationsResponse(elicitations: await dependencies.runtime.apiPendingElicitations(conversationID: uuid))
+            guard let data = try? JSONEncoder().encode(pending) else { return Response(status: .internalServerError) }
+            var headers = HTTPHeaders()
+            headers.add(name: .contentType, value: "application/json")
+            headers.add(name: .cacheControl, value: "no-store")
+            return Response(status: .ok, headers: headers, body: .init(data: data))
+        }
+
+        conversationsPath.post(":id", "pause") { req async -> Response in
+            let uuid: UUID
+            switch await APIRunControlHTTP.target(req, path: "pause", dependencies: dependencies) {
+            case .success(let id): uuid = id
+            case .failure(let refusal): return refusal.response
+            }
+            let body: PauseRunRequest
+            let requestID: String?
+            do {
+                body = try req.content.decode(PauseRunRequest.self)
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            do {
+                let accepted = try await dependencies.runtime.apiPauseRun(
+                    conversationID: uuid,
+                    runID: body.runId,
+                    until: body.until,
+                    requester: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                    requestId: requestID
+                )
+                await dependencies.notifyConversationStateChanged(uuid)
+                return APIRunControlHTTP.json(.accepted, accepted)
+            } catch {
+                return APIRunControlHTTP.errorResponse(error, runID: body.runId, dependencies: dependencies)
+            }
+        }
+
+        conversationsPath.post(":id", "resume") { req async -> Response in
+            let uuid: UUID
+            switch await APIRunControlHTTP.target(req, path: "resume", dependencies: dependencies) {
+            case .success(let id): uuid = id
+            case .failure(let refusal): return refusal.response
+            }
+            let body: ResumeRunRequest
+            let requestID: String?
+            do {
+                body = try req.content.decode(ResumeRunRequest.self)
+                requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: body.requestId)
+            } catch {
+                return Response(status: .badRequest)
+            }
+            do {
+                let state = try await dependencies.runtime.apiResumeRun(
+                    conversationID: uuid,
+                    runID: body.runId,
+                    requester: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                    requestId: requestID
+                )
+                await dependencies.notifyConversationStateChanged(uuid)
+                return APIRunControlHTTP.json(.ok, RunControlResponse(runId: body.runId, state: state))
+            } catch {
+                return APIRunControlHTTP.errorResponse(error, runID: body.runId, dependencies: dependencies)
+            }
         }
 
         // Canonical cancel route: explicit run id body with deterministic conflict semantics.
@@ -1662,9 +1839,14 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
 
             if conversation.currentRunID == runID {
                 do {
-                    try await dependencies.runtime.apiCancelRun(conversationID: uuid, runID: runID)
+                    let returned = try await dependencies.runtime.apiCancelRun(
+                        conversationID: uuid,
+                        runID: runID,
+                        canceller: await APIInputAdmissionHTTP.requester(conversationID: uuid, dependencies: dependencies),
+                        pending: requestBody.pending ?? .return
+                    )
                     await dependencies.notifyConversationStateChanged(uuid)
-                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled))
+                    return jsonResponse(.ok, CancelConversationRunResponse(runId: runID, outcome: .cancelled, returnedInputIds: returned))
                 } catch {
                     if !APILayerConversationRouteError.representsCancelRunNotActive(error) {
                         dependencies.logger.error("cancel current run failed: \(error)")
@@ -1774,6 +1956,8 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 var headers = HTTPHeaders()
                 headers.add(name: .contentType, value: "application/json")
                 return Response(status: .ok, headers: headers, body: .init(data: data))
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
             } catch {
                 if let conflict = APILayer.restConflictResponse(for: error) {
                     return conflict
@@ -1906,16 +2090,31 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 return APILayerRESTErrorResponse.error(status: .badRequest, message: "Model not found: \(rawRef)")
             }
 
-            let newConversationID = try await dependencies.conversation.apiCreateConversation(
-                with: model,
-                userSystemPrompt: convoRequest.userSystemPrompt ?? "",
-                topic: convoRequest.topic,
-                description: convoRequest.description,
-                metadata: convoRequest.metadata,
-                interactionMode: interactionMode,
-                modeProfileID: modeProfileID,
-                cwd: convoRequest.cwd
-            )
+            let workspace: WorkspaceRef?
+            do {
+                let requested = convoRequest.workspace ?? convoRequest.cwd.flatMap { path in
+                    path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : WorkspaceRequest(root: path)
+                }
+                workspace = try requested?.normalizedForRequest()
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
+            }
+
+            let newConversationID: UUID
+            do {
+                newConversationID = try await dependencies.conversation.apiCreateConversation(
+                    with: model,
+                    userSystemPrompt: convoRequest.userSystemPrompt ?? "",
+                    topic: convoRequest.topic,
+                    description: convoRequest.description,
+                    metadata: convoRequest.metadata,
+                    interactionMode: interactionMode,
+                    modeProfileID: modeProfileID,
+                    workspace: workspace
+                )
+            } catch let ConversationServiceError.invalidWorkspace(reason) {
+                return APILayerRESTErrorResponse.error(status: .badRequest, message: reason)
+            }
             await dependencies.notifyConversationStateChanged(newConversationID)
             await dependencies.notifyConversationsRegistryChanged(.added, newConversationID)
             let createResponse: [String: Any] = [
@@ -2138,6 +2337,7 @@ struct APILayerConversationsModule: APILayerRESTEndpointModule {
                 forcedConversationID: conversationID
             )
         }
+        APIInputAdmissionHTTP.registerInputRoutes(on: conversationsPath, dependencies: dependencies)
     }
 }
 
@@ -2232,10 +2432,25 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         let currentETag = APILayer.messageTailETag(lastMessageID: currentTailMessageID)
         let ifMatch = APILayer.ifMatchHeader(from: req.headers)
         let resourceURL = "/api/conversations/\(routingConversationID.uuidString)/messages"
-        if dependencies.httpPreconditions.strictMode, ifMatch == nil {
+        let requestID: String?
+        do {
+            requestID = try APIInputAdmissionHTTP.requestID(headers: req.headers, bodyRequestID: chatRequest.requestId)
+        } catch {
+            return APIInputAdmissionHTTP.errorResponse(
+                for: error,
+                conversationID: routingConversationID,
+                resourceURL: resourceURL,
+                ifMatch: ifMatch
+            ) ?? APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
+        }
+        // `*` asserts nothing about the log, so only a request id keeps a retry from posting twice.
+        let assertsNothing = ifMatch?.trimmingCharacters(in: .whitespaces) == "*" && requestID == nil
+        if dependencies.httpPreconditions.strictMode, ifMatch == nil || assertsNothing {
             return APILayer.preconditionRequiredResponse(resourceUrl: resourceURL, currentETag: currentETag)
         }
-        if let ifMatch,
+        // `run-<id>` asserts which run is in flight (checked under admission); `msg-<id>` asserts the log tail.
+        let expectedRunID = APILayer.parseRunIfMatch(ifMatch)
+        if let ifMatch, expectedRunID == nil,
            !APILayer.ifMatchSatisfied(currentETag: currentETag, headerValue: ifMatch) {
             return APILayer.preconditionFailedResponse(
                 currentETag: currentETag,
@@ -2244,16 +2459,28 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             )
         }
 
+        let kind = chatRequest.kind ?? .message
+        let hasContent = !chatRequest.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !chatRequest.imageNames.isEmpty
+        switch kind {
+        case .message where !hasContent:
+            return APILayerRESTErrorResponse.error(status: .badRequest, message: "message input requires content")
+        case .continue where hasContent:
+            return APILayerRESTErrorResponse.error(status: .badRequest, message: "continue input carries no content")
+        default:
+            break
+        }
+
         let images = APILayerImageLoader.loadImages(names: chatRequest.imageNames, logger: dependencies.logger)
-        let inputTrustRaw = MessageInputTrustCodec.sanitizedInputTrustRaw(chatRequest.inputTrust)
+        let source = req.inProcessInputSource
+        let inputTrustRaw = APIInputAdmissionHTTP.trust(claimed: chatRequest.inputTrust, source: source)?.rawValue
         let resolvedTrustClass = MessageInputTrustCodec.safePolicyClass(raw: inputTrustRaw)
         let expectedTail = ifMatch != nil
             ? APILayer.parseMessageTailIfMatch(ifMatch)
             : chatRequest.expectedPreviousTailHarnessMessageID
         // Resolved server-side from the authenticated principal, never from the request body: the
         // ownership verdict is what control-plane tool policy keys off, so a caller must not be able
-        // to assert it. `originSurface`/`originSenderID` below are client-supplied provenance and
-        // carry no authority.
+        // to assert it. A sender counts only when the harness itself names one; `originSurface` is
+        // client-supplied, picks how replies are shown, and carries no authority.
         //
         // An unreadable conversation yields `nil`, not `false`. `apiGetConversation` also returns
         // `nil` for a soft-deleted row, and "we could not determine ownership" is a different claim
@@ -2263,22 +2490,11 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
         // header for every trigger fire, so reading a missing principal as "not the owner" would
         // stamp `false` on the owner's own cron jobs and channel messages and then deny them their
         // `schedule_*` tools. Absent principal means absent claim, which is what `nil` encodes.
-        let senderPrincipal = APISessionContext.authenticatedOwnerAccountID
-        var ownershipConversation: ModelConversation?
-        if senderPrincipal != nil {
-            ownershipConversation = await dependencies.conversation.apiGetConversation(id: routingConversationID)
-        }
-        let authenticatedVerdict: Bool? = ownershipConversation.map {
-            ConversationOwnerResolution.isOwner(
-                conversationOwnerAccountID: $0.ownerAccountID,
-                authenticatedOwnerAccountID: senderPrincipal
-            )
-        }
-        // The body may only ever *lower* the sender's privilege. A channel message from a non-owner
-        // crosses this route inside the harness's own loopback POST, where the principal check above
-        // cannot see the human who actually spoke — the self-restriction is how that fact survives
-        // the hop. Any other caller setting it merely restricts itself.
-        let senderIsOwner: Bool? = chatRequest.originSenderIsNonOwner == true ? false : authenticatedVerdict
+        let senderIsOwner = await APIInputAdmissionHTTP.senderOwnershipVerdict(
+            conversationID: routingConversationID,
+            originSenderIsNonOwner: chatRequest.originSenderIsNonOwner,
+            dependencies: dependencies
+        )
         let configuration = MessageOutputTurnConfiguration.forRESTSend(
             enableTools: chatRequest.includeTools != false,
             enableAgents: chatRequest.includeAgents != false,
@@ -2286,71 +2502,76 @@ struct APILayerMessagesModule: APILayerRESTEndpointModule {
             inputTrustRaw: inputTrustRaw,
             resolvedInputTrustClass: resolvedTrustClass,
             originSurface: chatRequest.originSurface,
-            originSenderID: chatRequest.originSenderID,
+            originSenderID: source?.senderID,
             originSenderIsOwner: senderIsOwner
         )
+        let origin = APIInputAdmissionHTTP.origin(requested: chatRequest.inputOrigin, inputTrustRaw: inputTrustRaw)
+        let submitter = InputSubmitter(
+            principal: APIInputAdmissionHTTP.principal(originSenderID: source?.senderID),
+            inputTrustRaw: inputTrustRaw,
+            senderIsOwner: senderIsOwner,
+            origin: origin,
+            authSource: APIInputAdmissionHTTP.authSource(source: source, origin: origin),
+            automation: source?.automation
+        )
+        let command = AppendInputCommand(
+            conversationID: routingConversationID,
+            kind: kind,
+            text: chatRequest.message,
+            images: images,
+            imageNames: chatRequest.imageNames,
+            delivery: chatRequest.delivery,
+            runOptions: chatRequest.runOptions?.pendingInputRunOptions,
+            submitter: submitter,
+            idempotencyKey: requestID,
+            bodyDigest: APIInputAdmissionHTTP.bodyDigest(chatRequest, requestID: requestID),
+            configuration: configuration,
+            expectedRunID: expectedRunID
+        )
         do {
-            let stream = try await APILayer.acquireChatStream(
-                message: chatRequest.message,
-                images: images,
-                chatRuntime: dependencies.runtime,
-                conversationID: routingConversationID,
-                configuration: configuration
-            )
-            let runID = stream.runID ?? UUID()
-            let messageID = stream.messageID ?? UUID()
-            // Canonical append route returns anchors immediately; drain the stream so runtime
-            // completion side-effects (message persistence/topic fanout) are not gated on an HTTP consumer.
-            Task {
-                var chunkCount = 0
-                var textChunkCount = 0
-                var textChars = 0
-                for await partial in stream.partialContent {
-                    chunkCount += 1
-                    switch partial {
-                    case .text(let text):
-                        textChunkCount += 1
-                        textChars += text.count
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=text chars=\(text.count)"
-                        )
-                    case .reasoning(let text, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=reasoning chars=\(text.count) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCall(let toolName, let toolCallId, let argumentsFragment, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCall toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") argumentChars=\(argumentsFragment?.count ?? 0) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCallStarted(let toolName, let toolCallId, let contentIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCallStarted toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") contentIndex=\(contentIndex.map(String.init) ?? "nil")"
-                        )
-                    case .toolCallCompleted(let toolName, let toolCallId, let arguments, let blockIndex):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=toolCallCompleted toolName=\(toolName ?? "nil") toolCallId=\(toolCallId ?? "nil") argumentChars=\(arguments.count) blockIndex=\(blockIndex.map(String.init) ?? "nil")"
-                        )
-                    case .surfaceIntent(let intent):
-                        dependencies.logger.debug(
-                            "appendInput drain chunk conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) index=\(chunkCount) kind=surfaceIntent filePath=\(intent.filePath)"
-                        )
-                    }
-                }
-                dependencies.logger.debug(
-                    "appendInput drain complete conversationID=\(routingConversationID.uuidString) runID=\(runID.uuidString) chunks=\(chunkCount) textChunks=\(textChunkCount) textChars=\(textChars)"
-                )
+            let outcome = try await dependencies.runtime.apiAppendInput(command)
+            if let stream = outcome.stream {
+                // Canonical append route returns anchors immediately; drain the stream so runtime
+                // completion side-effects (message persistence/topic fanout) are not gated on an HTTP consumer.
+                drainAppendInputStream(stream, conversationID: routingConversationID, logger: dependencies.logger)
             }
-            let payload = AppendInputResponse(runId: runID, messageId: messageID)
-            let data = try JSONEncoder().encode(payload)
-            var headers = HTTPHeaders()
-            headers.add(name: .contentType, value: "application/json")
-            return Response(status: .created, headers: headers, body: .init(data: data))
+            if outcome.response.disposition != "started" {
+                await dependencies.notifyConversationStateChanged(routingConversationID)
+            }
+            let status: HTTPStatus = outcome.response.disposition == "started" ? .created : .accepted
+            return APIInputAdmissionHTTP.json(status, outcome.response)
         } catch {
+            if let response = APIInputAdmissionHTTP.errorResponse(
+                for: error,
+                conversationID: routingConversationID,
+                resourceURL: resourceURL,
+                ifMatch: ifMatch,
+                callerIsOwner: senderIsOwner
+            ) {
+                return response
+            }
             if let conflict = APILayer.restConflictResponse(for: error) {
                 return conflict
             }
             dependencies.logger.error("send message failed: \(error)")
             return APILayerRESTErrorResponse.error(status: .badRequest, message: "\(error)")
+        }
+    }
+
+    private static func drainAppendInputStream(_ stream: ChatStreamResponse, conversationID: UUID, logger: Logger) {
+        let runID = stream.runID
+        Task {
+            var chunkCount = 0
+            var textChars = 0
+            for await partial in stream.partialContent {
+                chunkCount += 1
+                if case .text(let text) = partial {
+                    textChars += text.count
+                }
+            }
+            logger.debug(
+                "appendInput drain complete conversationID=\(conversationID.uuidString) runID=\(runID?.uuidString ?? "nil") chunks=\(chunkCount) textChars=\(textChars)"
+            )
         }
     }
 
@@ -2589,6 +2810,7 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         var durable: Bool?
         var reason: String?
         var answeredOffTarget: Bool?
+        var verification: ApprovingDevice.Verification?
     }
 
     /// Unified resolve body on the spec's decision vocabulary. `decision` is
@@ -2602,6 +2824,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         /// The client's own word that it is away from what the approval is about, such as a phone answering
         /// for a Mac. It only ever makes the harness stricter.
         var answeredOffTarget: Bool?
+        /// A device's proof that the person verified themselves there.
+        var verification: ApprovingDevice.Verification?
     }
 
     private struct ExecApprovalGrantsResponse: Content {
@@ -2647,7 +2871,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved: body.approved,
                 durable: body.durable ?? false,
                 reason: body.reason ?? "denied via api.rest",
-                answeredOffTarget: body.answeredOffTarget ?? false
+                answeredOffTarget: body.answeredOffTarget ?? false,
+                verification: body.verification
             ) {
             case .forbidden(let response):
                 return response
@@ -2691,6 +2916,11 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved = false
                 durable = false
             }
+            if let target = ToolApprovalTarget(approvalID: id) {
+                return await Self.answerToolApproval(
+                    target, approved: approved, durable: durable, reason: body.reason, verification: body.verification, dependencies: dependencies
+                )
+            }
             switch await Self.resolveExecApprovalViaREST(
                 id: id,
                 dependencies: dependencies,
@@ -2698,7 +2928,8 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
                 approved: approved,
                 durable: durable,
                 reason: body.reason ?? "denied via api.rest",
-                answeredOffTarget: body.answeredOffTarget ?? false
+                answeredOffTarget: body.answeredOffTarget ?? false,
+                verification: body.verification
             ) {
             case .forbidden(let response):
                 return response
@@ -2707,6 +2938,45 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
             case .resolved:
                 return Response(status: .ok)
             }
+        }
+    }
+
+    /// A tool approval answered by its id alone, as a device does from its card.
+    private static func answerToolApproval(
+        _ target: ToolApprovalTarget,
+        approved: Bool,
+        durable: Bool,
+        reason: String?,
+        verification: ApprovingDevice.Verification?,
+        dependencies: APILayerRouteDependencies
+    ) async -> Response {
+        if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: target.conversationID) {
+            return forbidden
+        }
+        let status: ToolApprovalResolutionStatus = approved ? .approved : .denied
+        do {
+            try await dependencies.conversation.apiResolveToolApproval(
+                conversationID: target.conversationID,
+                runID: target.runID,
+                toolName: target.toolName,
+                route: target.route,
+                status: status,
+                source: "api.rest",
+                reason: reason,
+                durable: durable,
+                arguments: nil,
+                decidedBy: APISessionContext.approvalDecider(verification: verification),
+                expiresAt: nil,
+                approvalID: target.approvalID
+            )
+            await dependencies.notifyConversationStateChanged(target.conversationID)
+            return APILayerApprovalAnswer.delivered(status)
+        } catch let error as ToolApprovalResolutionError {
+            return APILayerApprovalAnswer.response(for: error)
+        } catch let error as DeviceError {
+            return APILayerDevicesModule.response(for: error)
+        } catch {
+            return APILayerRESTErrorResponse.error(status: .notFound, message: "Approval not found")
         }
     }
 
@@ -2723,24 +2993,39 @@ struct APILayerExecApprovalsModule: APILayerRESTEndpointModule {
         approved: Bool,
         durable: Bool,
         reason: String?,
-        answeredOffTarget: Bool
+        answeredOffTarget: Bool,
+        verification: ApprovingDevice.Verification?
     ) async -> ExecApprovalRESTResolveOutcome {
         guard let pendingScope = await store.pendingScope(id: id) else {
             return .notFound
         }
-        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(
-            conversationID: pendingScope.conversationID
-        ) {
+        if let forbidden = await dependencies.tenancyRespondIfAnsweringForbidden(conversationID: pendingScope.conversationID) {
             return .forbidden(forbidden)
+        }
+        let listed = await dependencies.isListedApprover(for: .elevated)
+        if let account = APISessionContext.authenticatedOwnerAccountID, account != pendingScope.ownerAccountID, !listed {
+            return .forbidden(APILayerApprovalAnswer.notPermitted("You may not decide this; the approval is still open"))
+        }
+        if let device = APISessionContext.device {
+            do {
+                guard let devices = await dependencies.conversation.apiDevices() else { throw DeviceError.unavailable }
+                // These approvals all leave the sandbox.
+                try await devices.service.authorizeDecision(
+                    by: ApprovingDevice(deviceId: device.deviceId, verification: verification),
+                    over: .elevated, approvalID: id, approved: approved
+                )
+            } catch {
+                return .forbidden(APILayerDevicesModule.response(for: error as? DeviceError ?? .unavailable))
+            }
         }
         let strictTenancy = dependencies.tenancyPolicy.requireAuthenticatedOwnerOnMutations
         guard let resolution = await store.resolve(
             id: id,
             scope: pendingScope,
             strictTenancy: strictTenancy,
-            ownerScope: APISessionContext.authenticatedOwnerAccountID,
+            ownerScope: listed ? pendingScope.ownerAccountID : APISessionContext.authenticatedOwnerAccountID,
             approved: approved,
-            durable: durable,
+            durable: durable && !(listed && APISessionContext.authenticatedOwnerAccountID != pendingScope.ownerAccountID),
             reason: reason,
             answeredOffTarget: answeredOffTarget
         ) else {
@@ -3051,5 +3336,82 @@ private extension JSONEncoder {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         return encoder
+    }
+}
+
+/// A response a run-control route returns instead of acting.
+struct RunControlRouteRefusal: Error {
+    let response: Response
+    init(_ response: Response) { self.response = response }
+}
+
+/// Shared HTTP handling of the pause and resume routes.
+enum APIRunControlHTTP {
+    static func json(_ status: HTTPStatus, _ payload: some Encodable, headers extra: HTTPHeaders = HTTPHeaders()) -> Response {
+        guard let data = try? JSONEncoder().encode(payload) else { return Response(status: .internalServerError) }
+        var headers = extra
+        headers.replaceOrAdd(name: .contentType, value: "application/json")
+        return Response(status: status, headers: headers, body: .init(data: data))
+    }
+
+    static func errorResponse(_ error: any Error, runID: UUID, dependencies: APILayerRouteDependencies) -> Response {
+        switch error {
+        case RunControlError.runNotInFlight:
+            return json(.conflict, RunControlConflictBody(code: .runNotInFlight, runId: runID))
+        case RunControlError.runParked:
+            return json(.conflict, RunControlConflictBody(code: .runParked, runId: runID))
+        case RunControlError.runNotPaused:
+            return json(.conflict, RunControlConflictBody(code: .runNotPaused, runId: runID))
+        case RunControlError.forbidden:
+            return Response(status: .forbidden)
+        case RunControlError.invalidUntil:
+            return Response(status: .badRequest)
+        case RunControlError.requestIdReused:
+            return json(.unprocessableEntity, RunControlConflictBody(code: .idempotencyKeyReused, runId: runID))
+        case RunControlError.shuttingDown(let retryAfterSeconds), RunControlError.recordsUnavailable(let retryAfterSeconds):
+            return unavailable(retryAfterSeconds: retryAfterSeconds)
+        case ConversationServiceError.conversationNotFound:
+            return Response(status: .notFound)
+        default:
+            dependencies.logger.error("run control failed: \(error)")
+            return Response(status: .internalServerError)
+        }
+    }
+
+    private static func unavailable(retryAfterSeconds: Int) -> Response {
+        var headers = HTTPHeaders()
+        headers.replaceOrAdd(name: .retryAfter, value: String(retryAfterSeconds))
+        return Response(status: .serviceUnavailable, headers: headers)
+    }
+
+    /// The conversation, after tenancy and the `If-Match: "run-<runId>"` precondition; or the response refusing it.
+    static func target(_ req: Request, path: String, dependencies: APILayerRouteDependencies) async -> Result<UUID, RunControlRouteRefusal> {
+        guard let uuid = req.parameters.get("id").flatMap(UUID.init(uuidString:)) else {
+            return .failure(RunControlRouteRefusal(Response(status: .badRequest)))
+        }
+        // Before startup has read the records, an unknown conversation or run only means "not yet".
+        if let retryAfter = await dependencies.runtime.apiRunRecordsRetryAfterSeconds(conversationID: uuid) {
+            return .failure(RunControlRouteRefusal(unavailable(retryAfterSeconds: retryAfter)))
+        }
+        if let forbidden = await dependencies.tenancyRespondIfConversationAccessForbidden(conversationID: uuid) {
+            return .failure(RunControlRouteRefusal(forbidden))
+        }
+        guard let conversation = await dependencies.conversation.apiGetConversation(id: uuid) else {
+            return .failure(RunControlRouteRefusal(Response(status: .notFound)))
+        }
+        var currentRunID = conversation.currentRunID
+        if currentRunID == nil {
+            currentRunID = await dependencies.runtime.apiRunControlSnapshot(conversationID: uuid).runID
+        }
+        let currentRunETag = APILayer.runETag(runID: currentRunID)
+        if let ifMatch = APILayer.ifMatchHeader(from: req.headers),
+           !APILayer.ifMatchSatisfied(currentETag: currentRunETag, headerValue: ifMatch) {
+            return .failure(RunControlRouteRefusal(APILayer.preconditionFailedResponse(
+                currentETag: currentRunETag,
+                yourVersion: ifMatch,
+                resourceUrl: "/api/conversations/\(uuid.uuidString)/\(path)"
+            )))
+        }
+        return .success(uuid)
     }
 }

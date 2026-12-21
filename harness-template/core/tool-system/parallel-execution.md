@@ -12,11 +12,11 @@ Parallelism exists at **two independent levels**. *Run-level:* a lane-aware FIFO
 
 Before any batch policy applies, decide how many *agent runs* execute at once. The proven shape is a lane-aware FIFO queue where a lane is a named drain with a concurrency cap:
 
-- **Per-session lane, concurrency 1.** Every run enqueues under `session:<key>`. This is the single most load-bearing guarantee in the system: *one active run per session*. Without it, two triggers landing together (a message and a cron tick) interleave tool calls against one transcript and one workspace.
-- **Global lanes cap overall parallelism.** Each run also occupies a shared lane — `main` for inbound conversation (default ≈ 4), `subagent` for delegated work (default ≈ 8, higher because sub-agent runs are the fan-out mechanism), `cron` for scheduled jobs. Unconfigured lanes default to 1. The two-level structure means "this session is busy" and "the host is busy" are independent backpressure signals.
+- **Per-session lane, concurrency 1.** Every run enqueues under `session:<key>`. This is the single most load-bearing guarantee in the system: *one active run per session*. A parked run still counts as the session's active run, so new runs on that session queue behind it. It gives up its global-lane slot until it wakes, though, and on wake it takes a slot again like a newly admitted run. Without it, two triggers landing together (a message and a cron tick) interleave tool calls against one transcript and one workspace.
+- **Global lanes cap overall parallelism.** Each run also occupies a shared lane — `main` for inbound conversation (default ≈ 4), `subagent` for delegated work (default ≈ 8, higher because sub-agent runs are the fan-out mechanism), `cron` for scheduled jobs, and `recovery` for restart continuations ([runs § Startup](../conversation-manager/runs.md#startup-recovering-each-conversation)), which is bounded so that a host restarting with many interrupted runs can't starve new work. Unconfigured lanes default to 1. The two-level structure means "this session is busy" and "the host is busy" are independent backpressure signals.
 - **Nested runs must not inherit their parent's lane.** A cron job that dispatches inner agent work while itself occupying the `cron` lane deadlocks the lane at cap 1. Re-lane nested dispatches (`nested:<session>`) explicitly. Lane inheritance is the standing pitfall of lane systems; make lane assignment a resolved decision, not an ambient default.
 
-Queue admission (what happens to messages arriving mid-run — steer into the live run vs. followup enqueue) is the Conversation Manager's story: see [runs](../conversation-manager/runs.md).
+Queue admission (what happens to messages arriving mid-run — steer into the live run, queue as a followup, or reject) is the Conversation Manager's story: see [runs § Input admission while a run is in flight](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering). The one piece of it that reaches this page is below, under [Steering checkpoints](#steering-checkpoints-between-groups).
 
 ## Batch-level parallelism: order-preserving partition
 
@@ -29,14 +29,30 @@ One model turn may emit several `tool_use` blocks. The dispatch policy:
 
 What is *not* recommended: dependency-analysis reordering — running a mutating call concurrently with "unrelated" reads, or hoisting reads across a write. Every studied production system rejects this; argument-level aliasing (does `rm -rf dir` affect `read dir/file`?) is undecidable at the string level, and the failure is silent corruption. If the order-preserving partition is more machinery than a harness wants, the acceptable floor is simpler: any unsafe call in the batch serializes the *whole* batch. Both are sound; pick by taste. Reordering is not sound; don't.
 
+### Steering checkpoints between groups
+
+The partition's group boundaries are also where a pending steer can cut a batch short. The full contract is in [runs § Tool batches](../conversation-manager/runs.md#tool-batches-a-committed-plan-with-a-skippable-tail). The parts that bind dispatch:
+
+- **No checkpoint before the first group.** It always runs.
+- **No checkpoint inside a group.** A parallel group launches and settles as a unit. A pending steer never skips part of one.
+- **A checkpoint before each later group.** If a steer is waiting, every call in the remaining groups is skipped. Each gets a synthetic `tool_result` (`outcome: "skipped"`), committed in call order like any other result, so the pair invariant holds.
+- **Started calls finish.** A steer never cancels an in-flight call. The urgent-steer exception for calls with `interruptBehavior: cancel` is an opt-in alternative, not the default.
+- **A parked call settles its group late.** When a call in a group returns a park ([runs § Parked runs](../conversation-manager/runs.md#parked-runs-durable-waits)), its siblings in the group still run to completion and their results are committed. The run then parks, and later groups wait for the wake. After the wake, the parked call's result is committed (the Context Engine projects results in call order whatever the append order) and the steering checkpoint runs before the next group as usual.
+
+Under the whole-batch-serialization floor, a serialized batch makes every call its own group, so the checkpoint falls between calls. An all-safe batch is a single group and is never skipped.
+
 Two operational details:
 
 - **Track in-flight call ids as shared state.** The set of in-progress `tool_use` ids drives spinners, cancellation targeting, and the interrupt path (`interruptBehavior: cancel | block` per entry — [schema-and-registration](./schema-and-registration.md)).
 - **Defer shared-context mutation.** Tools may modify the dispatch context (new working directory, mode transition, discovered capability). In a parallel group, applying these mid-flight makes sibling results depend on completion order. Queue context modifiers as they're emitted and apply them *after* the group completes, in call order — deterministic regardless of racing.
 
+### Nested calls: the same rule in issue order
+
+Tools can call other tools, and a [code-mode](./code-mode.md) program calls many of them from one model-emitted call. Those nested calls arrive one at a time as the caller issues them, so there is no batch to partition up front. Apply the partition to **issue order** instead: a nested call whose `isConcurrencySafe(input)` is false waits for every earlier-issued nested call of the same caller to settle and holds every later one until it settles; safe calls between unsafe ones overlap, up to an in-flight cap (~16) with a bounded queue behind it, and a per-caller cap on total nested calls. Nested calls ride the **parent run's lane slot**; they never enqueue as runs of their own. Their results go back to the caller, not to the transcript, so commit ordering applies only to the outer call's result. Steering checkpoints stay between the model's groups: a program is one call, and a steer doesn't reach inside it unless the code-mode entry declares `interruptBehavior: cancel`.
+
 ## Conflict handling: locks, not hope
 
-Parallel groups plus multi-process deployment (a gateway process, node hosts, concurrent CLI invocations) mean durable state needs real mutual exclusion:
+Parallel groups plus multi-process deployment (a gateway process, capability-hosting devices, concurrent CLI invocations) mean durable state needs real mutual exclusion:
 
 - **Transcript writes take a process-aware file lock.** Exclusive-create lockfile next to the transcript, payload carrying `pid`, `createdAt`, *and the process start time* — pid alone is insufficient because PIDs recycle, and a recycled pid makes a dead lock look held. Stale detection enumerates its reasons (dead pid, recycled pid, too old, malformed payload) and reclaims; acquisition retries with bounded backoff and fails with an error naming the owner and lock path — a timeout that can't say who holds the lock is undebuggable.
 - **Reentrancy is an explicit opt-in, not a default.** Same-process re-acquisition silently succeeding is how accidental recursive writers pass tests and corrupt production transcripts. The caller who genuinely needs nesting declares it.
@@ -68,7 +84,7 @@ Strictly sequential dispatch. Correct by construction and the right starting poi
 
 ### Advisory locking via in-memory mutexes only
 
-Works exactly until there are two processes. Any harness with a gateway daemon *and* a CLI (or node hosts) has two processes; the file lock with liveness detection is the actual requirement.
+Works exactly until there are two processes. Any harness with a gateway daemon *and* a CLI (or capability-hosting devices) has two processes; the file lock with liveness detection is the actual requirement.
 
 ---
 
@@ -90,8 +106,9 @@ Works exactly until there are two processes. Any harness with a gateway daemon *
 - [tool-system README](./README.md) — the parallelism-policy and middleware rec bullets this page expands.
 - [schema-and-registration](./schema-and-registration.md) — `isConcurrencySafe(input)` and `interruptBehavior` as registry-entry fields with fail-closed defaults.
 - [agent-runtime](../agent-runtime/README.md) — the dispatch loop that consumes this policy ("the runtime asks; the Tool System decides").
-- [runs](../conversation-manager/runs.md) — queue admission, steering, followup semantics above the lane layer.
+- [runs](../conversation-manager/runs.md#input-admission-while-a-run-is-in-flight-steering) — queue admission, steering boundaries, the skippable tail, followup semantics above the lane layer.
 - [compaction](../context-engine/compaction.md) — the tool-pair invariant that commit ordering protects.
+- [code-mode](./code-mode.md) — programs as the main source of nested calls; journaled replay of their results.
 - [execution-environments](../../backends/execution-environments/README.md) — workspace FS atomicity (queued writer + session lock).
 - [extensibility](../../cross-cutting/extensibility/README.md) — hook typing for `tool_result_persist`; middleware registration surface.
 - [agent-orchestration](../sub-agent-pool/agent-orchestration.md) — sub-agent fan-out, announce queues, completion delivery.

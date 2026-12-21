@@ -6,6 +6,8 @@ public enum PromptCacheBreakpointSelectionPolicy {
     static let toolSchemasCombinedMinimumTokens = 1024
     static let rollingConversationMinimumTokens = 2048
     static let persistentStableSystemMinimumTokens = 3000
+    /// Explicit-breakpoint providers accept at most four markers per request.
+    static let maxBreakpoints = 4
 
     public static func anthropic(
         candidates: [PromptCacheBreakpointCandidate],
@@ -76,6 +78,11 @@ public enum PromptCacheBreakpointSelectionPolicy {
            let rolling = candidates.first(where: { $0.kind == .rollingConversation }),
            rolling.estimatedPrefixTokens >= rollingConversationMinimumTokens {
             selected.append(rolling)
+            if let previous = candidates.first(where: { $0.kind == .previousConversation }),
+               previous.estimatedPrefixTokens >= rollingConversationMinimumTokens,
+               selected.count < maxBreakpoints {
+                selected.append(previous)
+            }
         }
 
         guard !selected.isEmpty else { return .empty }

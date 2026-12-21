@@ -69,12 +69,18 @@ public extension ModelRegistryEntry {
         profile(for: contract) != nil
     }
 
-    /// Whether `version` names a moving alias rather than a pinned version this entry serves: a declared alias, the
-    /// entry's own id when it is configured as an alias, or a `*-latest` / `*-preview` id.
-    func isAliasName(_ version: String, binding: ProviderBinding) -> Bool {
+    /// Whether `version` is declared a moving alias: one of the entry's aliases, or the entry's own id when it is
+    /// configured as an alias.
+    func isDeclaredAlias(_ version: String, binding: ProviderBinding) -> Bool {
         if lifecycle.aliases.contains(version) { return true }
-        if lifecycle.aliasOf != nil && version == binding.endpointModelId { return true }
-        return ModelLifecycle.looksLikeMovingAlias(version)
+        return lifecycle.aliasOf != nil && version == binding.endpointModelId
+    }
+
+    /// Whether `version` names, or looks like it names, a moving alias rather than a pinned version this entry serves.
+    /// The `*-latest` / `*-preview` pattern is a guess for undeclared ids, so it never decides whether an answer counts
+    /// as tuned; use ``isDeclaredAlias(_:binding:)`` there.
+    func isAliasName(_ version: String, binding: ProviderBinding) -> Bool {
+        isDeclaredAlias(version, binding: binding) || ModelLifecycle.looksLikeMovingAlias(version)
     }
 
     /// The profile a specific binding serves: the model profile narrowed by the binding's override, if any.

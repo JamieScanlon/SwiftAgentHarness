@@ -39,8 +39,21 @@ extension HarnessRuntimeSession {
         await persistenceDomain.replaceConversationInRegistry(c)
     }
 
+    internal var testing_cacheWarmer: CacheWarmer { runtimeDependencies.cacheWarmer }
+
+    /// Test-only: drop the provider session identity, as a row persisted before the field existed would hydrate.
+    internal func testing_clearProviderSessionID(conversationID: UUID) async {
+        guard var c = await persistenceDomain.modelConversation(id: conversationID) else { return }
+        c.providerSessionID = nil
+        await persistenceDomain.replaceConversationInRegistry(c)
+    }
+
     internal func testing_setOrchestratorConversationID(_ id: UUID?) async {
         await agentRuntimeSessionService.testing_setOrchestratorConversationID(id)
+    }
+
+    internal func testing_replaceConversation(_ conversation: ModelConversation) async {
+        await persistenceDomain.replaceConversationInRegistry(conversation)
     }
 
     internal func testing_modelConversation(conversationID: UUID) async -> ModelConversation? {
@@ -214,6 +227,7 @@ extension HarnessRuntimeSession {
 
     internal struct TestingDispatchPrimaryModelResolution: Sendable, Equatable {
         let modelID: UUID
+        let cost: ModelCostBudget?
         let usedModeFallback: Bool
     }
 
@@ -230,6 +244,7 @@ extension HarnessRuntimeSession {
         }
         return TestingDispatchPrimaryModelResolution(
             modelID: resolved.model.id,
+            cost: resolved.model.cost,
             usedModeFallback: resolved.usedModeFallback
         )
     }

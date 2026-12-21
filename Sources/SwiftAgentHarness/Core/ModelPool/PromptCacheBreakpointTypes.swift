@@ -5,6 +5,9 @@ public enum PromptCacheBreakpointKind: String, Sendable, Equatable, Codable {
     case stableSystemPrefixEnd
     case toolSchemasEnd
     case rollingConversation
+    /// The previous request's tail. Kept reachable because providers look back only a bounded number of blocks for an
+    /// earlier entry, and a turn that appends many blocks at once would otherwise step past it.
+    case previousConversation
 }
 
 public struct PromptCacheBreakpointCandidate: Sendable, Equatable {
@@ -12,17 +15,21 @@ public struct PromptCacheBreakpointCandidate: Sendable, Equatable {
     public let estimatedPrefixTokens: Int
     public let inclusiveMessageIndex: Int?
     public let stableSystemPrefixCharacters: Int?
+    /// The message the breakpoint closes, so a binding can find it after it re-orders or drops messages.
+    public let messageID: UUID?
 
     public init(
         kind: PromptCacheBreakpointKind,
         estimatedPrefixTokens: Int,
         inclusiveMessageIndex: Int? = nil,
-        stableSystemPrefixCharacters: Int? = nil
+        stableSystemPrefixCharacters: Int? = nil,
+        messageID: UUID? = nil
     ) {
         self.kind = kind
         self.estimatedPrefixTokens = estimatedPrefixTokens
         self.inclusiveMessageIndex = inclusiveMessageIndex
         self.stableSystemPrefixCharacters = stableSystemPrefixCharacters
+        self.messageID = messageID
     }
 }
 

@@ -27,7 +27,7 @@
         "description": { "type": "string" },
         "source": {
           "type": "string",
-          "enum": ["local", "mcp", "a2a", "unknown"]
+          "enum": ["local", "mcp", "a2a", "device", "unknown"]
         },
         "normalizedSchemaFingerprint": { "type": "string" },
         "normalizedSchemaVersion": { "type": "string" },
@@ -57,7 +57,7 @@
         "delegateToolName": { "type": "string" },
         "source": {
           "type": "string",
-          "enum": ["local", "mcp", "a2a", "unknown"]
+          "enum": ["local", "mcp", "a2a", "device", "unknown"]
         },
         "transportKind": { "type": "string" },
         "useClasses": {

@@ -42,6 +42,11 @@ actor ConversationLifecycleServiceImpl: ConversationLifecycleServicing {
     }
 
     func deleteConversation(conversationID: UUID, hard: Bool) async throws {
+        // Withdraw queued input first so the cancelled run's end has nothing to start.
+        await deps.inputAdmission.conversationClosed(conversationID: conversationID)
+        if let conversation = await deps.persistenceDomain.modelConversation(id: conversationID) {
+            await ProviderSessionRelease.release(conversation)
+        }
         await installedRunControl.cancelGeneration(for: conversationID)
         await conversationReplay.stopConversationReplay(conversationID: conversationID)
         if let defaultEngine = deps.contextEngine as? DefaultContextEngine,
@@ -55,6 +60,7 @@ actor ConversationLifecycleServiceImpl: ConversationLifecycleServicing {
         }
         try? await selection.reselectAfterDelete(deletedConversationID: conversationID)
         try await deps.persistenceDomain.deleteConversation(conversationID: conversationID)
+        await deps.toolApprovalClassifierGate?.forget(conversationID: conversationID)
     }
 
     func branchConversation(

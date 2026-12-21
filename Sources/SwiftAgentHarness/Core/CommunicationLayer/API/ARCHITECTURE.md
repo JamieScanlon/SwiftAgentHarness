@@ -1,5 +1,9 @@
 # Client–server API wire contract
 
+**Date Created:** 2026-06-20
+**Date Updated:** 2026-12-19
+**Classification:** Permanent
+
 This document describes the **public wire contract** between a harness client and server: REST under `/api`, WebSocket on `/ws`, plus a few non-API routes. It is the narrative reference for client authors; pair it with [OpenAPI 3.1](../../../../../../openapi/openapi.yaml) and [ROUTE_INVENTORY.md](../../../../../../openapi/ROUTE_INVENTORY.md) for the complete route matrix and request/response schemas.
 
 **Source of truth:** `APILayer.swift`, `APILayerRESTModules.swift`, `APILayerWebSocketModules.swift`, `APILayerTransportSupport.swift`, and request DTOs under [`Models/`](../../../../Models/). Shared wire payload types (for example `ModelInfo`, `ConversationServerMetadata`) live in the shared wire-types module consumed by client and server. Trigger message format and request shaping are documented in [`harness/Surfaces/Triggers/README.md`](../../../Surfaces/Triggers/README.md).
@@ -69,7 +73,9 @@ Live model-pool observation also uses WebSocket topics `pool/health`, `models/re
 
 | Method | Path | Body | Response |
 |--------|------|------|----------|
-| POST | `/api/conversations/:id/messages` | **`ChatRequest`** (JSON) | **`201`** `AppendInputResponse` (`runId`, `messageId`) — see [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). |
+| POST | `/api/conversations/:id/messages` | **`ChatRequest`** (JSON: `kind`, `delivery`, `runOptions`, `inputOrigin`, `requestId`) + optional `Idempotency-Key` (must match `requestId` when both are sent), `If-Match` | **`201`** `AppendInputResponse` (`disposition: "started"`, `inputId`, `runId`, `messageId`) when the input opened a run; **`202`** (`disposition: "steer"` / `"followup"`, `inputId`, `targetRunId`, `position`) when it was queued. Admission errors use **`InputAdmissionErrorBody`** (`code`: `RunInProgress`, `RunNotInFlight`, `InputQueueFull`, `NothingToContinue`, `ContinueForbidden`, `IdempotencyKeyReused`, `InputBlocked`, `InvalidRequest`, `ConversationNotActive`, `RequestIdMismatch` (400), `RequesterNotAuthorized` (403), `ShuttingDown` (503 with `Retry-After`)). See [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). |
+| GET | `/api/conversations/:id/inputs` | optional `If-None-Match` | **`PendingInputListResponse`** in delivery order; content only for the submitter or an owner. |
+| DELETE | `/api/conversations/:id/inputs/:inputId` | — | **200** `{inputId, disposition: "withdrawn"}`; **403** `WithdrawForbidden`, **404** `InputNotFound`, **409** `InputPinned`. |
 
 **`ChatRequest`** ([`Models/ChatRequest.swift`](../../../../Models/ChatRequest.swift)):
 
@@ -195,7 +201,7 @@ Unlike preview, this endpoint **mutates server state**: a successful run writes 
 |--------|------|------|------------------|
 | POST | `/api/conversations/:id/revert` | `ConversationRevertRequest` + optional `If-Match` | Chunked assistant stream (**200**); see [Send vs stream](#send-vs-stream-rest-mutation-vs-websocket-topics). **409** transcript/run conflicts before stream commit. |
 | POST | `/api/conversations/:id/branch` | `ConversationBranchRequest` + optional `If-Match` | **`ConversationBranchResponse`** (split/branch). |
-| POST | `/api/conversations/:id/cancel` | `CancelConversationRunRequest` (`runId`) + optional `If-Match` | **200** `CancelConversationRunResponse` (idempotent cancel); **409** when run is not in flight. |
+| POST | `/api/conversations/:id/cancel` | `CancelConversationRunRequest` (`runId`, `pending?`: `return` \| `keep`) + optional `If-Match` | **200** `CancelConversationRunResponse` (idempotent cancel; `returnedInputIds` lists the caller's queued inputs it withdrew); **409** when run is not in flight. |
 | POST | `/api/conversations/:id/tool-approvals` | `ToolApprovalResolutionRequest` | **200** or structured `type:error` (**400/404/501**). |
 | POST | `/api/conversations/:id/completion-announcements` | `CompletionAnnounceTriggerRequest` | `CompletionAnnounceTriggerResponse` or structured `type:error` (**400/404/501**). |
 | POST | `/api/conversations/:id/projection` | projection request body | Projected messages + metadata JSON. |
@@ -203,6 +209,10 @@ Unlike preview, this endpoint **mutates server state**: a successful run writes 
 | GET | `/api/conversations/:id/runs` | query `limit?`; optional `If-None-Match` | **`ConversationRunListResponse`**. |
 | GET | `/api/conversations/:id/runs/:runId` | query `detail?` (`1`/`true`/`yes` → projection detail); optional `If-None-Match` | **`ConversationRunInfo`** or **404**. |
 | POST | `/api/conversations/:id/runs/:runId/cancel` | optional `If-Match` | Same cancel semantics as `POST .../cancel`. |
+| POST | `/api/conversations/:id/runs/:runId/signals/:key` | `SignalRunRequest` (`value`, `requestId?`) + optional `Idempotency-Key` | **200** `{result: "delivered" \| "duplicate"}`; **403** not authorized for the key; **404** no such run in flight; **409** `signal_closed`. A value that comes before a call waits on its key is kept, and wakes the call when it parks if the key's rule admits the sender. The `resume` key resumes a paused run, or clears a pause it has not reached. |
+| GET | `/api/conversations/:id/elicitations` | — | **200** `{elicitations: [ElicitationCard]}`: the questions MCP servers ask that wait for a person here, sub-agents' included. Answer one with `POST .../runs/:runId/signals/:key`, where the key is the card's `id` and `value` is `{action: "accept" \| "decline" \| "cancel", content?}`. The answer goes only to the server. |
+| POST | `/api/conversations/:id/pause` | `PauseRunRequest` (`runId`, `until?` in Unix ms, `requestId?`) + optional `If-Match`, `Idempotency-Key` | **202** `{runId, state: "pause-requested"}`; the run parks at its next steering boundary (`run.parked` on the data plane). **409** `run_not_in_flight` / `run_parked`, **403**, **400** past `until`, **422** `idempotency_key_reused`, **503** with `Retry-After`. |
+| POST | `/api/conversations/:id/resume` | `ResumeRunRequest` (`runId`, `requestId?`) + optional `If-Match`, `Idempotency-Key` | **200** `{runId, state: "running"}`, or clears a pause not yet reached. **409** `run_not_in_flight` / `run_not_paused`, **403**, **422** `idempotency_key_reused`, **503** with `Retry-After`. |
 | GET | `/api/conversations/:id/sub-agents/active` | — | **`ActiveSubAgentInvocationListResponse`**. |
 | POST | `/api/conversations/:id/sub-agents/:lifecycleID/cancel` | — | Idempotent sub-agent cancel (**204**). Sub-agent spawn is not on the canonical HTTP control-plane contract. |
 | GET | `/api/conversations/:id/engine-artifacts` | — | `EngineArtifactKeysResponse`. |

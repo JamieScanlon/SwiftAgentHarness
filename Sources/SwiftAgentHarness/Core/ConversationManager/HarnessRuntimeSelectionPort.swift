@@ -10,6 +10,9 @@ import SwiftAgentKit
 protocol ConversationSelectionAccessing: Sendable {
     func currentConversationID() async -> UUID?
     func currentConversation() async -> ModelConversation?
+    /// The conversation's provider session identity, back-filled and persisted on first use.
+    func ensureProviderSessionID(conversationID: UUID) async -> UUID?
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) async
     func projectedMessages(for conversation: ModelConversation) async -> [Message]
     func configurationApplyingTrustPolicy(_ configuration: HarnessRuntimeSession.Configuration) async -> HarnessRuntimeSession.Configuration
     func transformedTurns(
@@ -34,6 +37,11 @@ protocol ConversationSelectionAccessing: Sendable {
     func shouldMirrorSelectionToGlobalChatState() async -> Bool
     func invokeTestingPreRunStateSendHook(for conversation: ModelConversation) async
     func persistResourceBudgetHintFromContextTokens(conversationID: UUID) async
+}
+
+extension ConversationSelectionAccessing {
+    func ensureProviderSessionID(conversationID: UUID) async -> UUID? { nil }
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) async {}
 }
 
 /// Forwards ``ConversationSelectionAccessing`` calls to ``ConversationSelectionRuntimeService``.
@@ -83,6 +91,16 @@ final class ConversationSelectionAccessAdapter: ConversationSelectionAccessing, 
     func currentConversation() async -> ModelConversation? {
         guard let selectionService = backing.selectionService else { return nil }
         return await selectionService.currentConversation()
+    }
+
+    func ensureProviderSessionID(conversationID: UUID) async -> UUID? {
+        guard let selectionService = backing.selectionService else { return nil }
+        return await selectionService.ensureProviderSessionID(conversationID: conversationID)
+    }
+
+    func recordCacheTouch(conversationID: UUID, touch: CacheTouch) async {
+        guard let selectionService = backing.selectionService else { return }
+        await selectionService.recordCacheTouch(conversationID: conversationID, touch: touch)
     }
 
     func projectedMessages(for conversation: ModelConversation) async -> [Message] {

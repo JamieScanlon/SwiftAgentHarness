@@ -193,7 +193,7 @@ public struct ReinjectableSkill: Sendable, Equatable {
 }
 
 public struct ContextTransformInput: Sendable {
-    let messages: [Message]
+    var messages: [Message]
     let conversation: ConversationTransformMetadata
     let phase: ContextTransformInvocationPhase
     /// When non-nil, compaction uses this as the **middle** for the LLM (checkpoint synthesis + raw tail). `messages` remains the full raw base transcript.
@@ -242,9 +242,9 @@ public struct ContextTransformInput: Sendable {
     /// Pre-compaction session memory note for middle swap (spec stage 3).
     let compactionSessionMemoryNote: String?
     /// Aggregated memory provider `onPreCompress` notes for the compaction summarizer handoff prompt.
-    let compactionProviderPreCompressNotes: String?
+    var compactionProviderPreCompressNotes: String?
     /// Filtered transcript used for head/middle/tail split and checkpoint validity (excludes harness injections).
-    let compactionSplitBaseMessages: [Message]?
+    var compactionSplitBaseMessages: [Message]?
     /// Harness-injected system messages prepended to split head in transformer output.
     let compactionInjectedPrefixMessages: [Message]?
     /// Active skills (name + content) resolved upstream for budgeted post-compaction re-injection.
@@ -253,6 +253,12 @@ public struct ContextTransformInput: Sendable {
     let compactionPostCompactionInstructionContext: String?
     /// Tool names whose compaction hygiene must never clear tool-result content (e.g. sub-agent delegates).
     let compactionProtectedToolNames: Set<String>
+    /// The split a held summary was planned with. `nil` splits `compactionSplitBaseMessages` as usual.
+    var compactionPlannedSegments: ContextCompactionMessageSegments?
+    /// A summary computed ahead of time for exactly this slice. It is committed as is, with no summarizer call.
+    var compactionHeldSummary: [Message]?
+    /// Takes credentials out of what is summarized, and out of the summary.
+    var secretScrubber = SecretScrubber.patternsOnly
 
     init(
         messages: [Message],
@@ -311,33 +317,19 @@ public struct ContextTransformInput: Sendable {
     }
 
     func withCompactionProviderPreCompressNotes(_ notes: String?) -> ContextTransformInput {
-        ContextTransformInput(
-            messages: messages,
-            conversation: conversation,
-            phase: phase,
-            compactionEffectiveMiddle: compactionEffectiveMiddle,
-            compactionRawMiddleMessages: compactionRawMiddleMessages,
-            effectiveContextLimitTokens: effectiveContextLimitTokens,
-            compactionSummarizerDebugOutputPath: compactionSummarizerDebugOutputPath,
-            compactionCustomInstructionsOverride: compactionCustomInstructionsOverride,
-            compactionCheckpointKind: compactionCheckpointKind,
-            compactionCheckpointPrefixCount: compactionCheckpointPrefixCount,
-            compactionModelContextLimitTokens: compactionModelContextLimitTokens,
-            compactionLastPromptTokens: compactionLastPromptTokens,
-            compactionStrategy: compactionStrategy,
-            compactionFocusQuery: compactionFocusQuery,
-            branchParentConversationID: branchParentConversationID,
-            compactionCachePolicy: compactionCachePolicy,
-            compactionDeterministicHygienePolicy: compactionDeterministicHygienePolicy,
-            compactionIdentifierPreservationPolicy: compactionIdentifierPreservationPolicy,
-            compactionPreviousSummaryText: compactionPreviousSummaryText,
-            compactionSessionMemoryNote: compactionSessionMemoryNote,
-            compactionProviderPreCompressNotes: notes,
-            compactionSplitBaseMessages: compactionSplitBaseMessages,
-            compactionInjectedPrefixMessages: compactionInjectedPrefixMessages,
-            compactionReinjectableSkills: compactionReinjectableSkills,
-            compactionPostCompactionInstructionContext: compactionPostCompactionInstructionContext,
-            compactionProtectedToolNames: compactionProtectedToolNames
+        var copy = self
+        copy.compactionProviderPreCompressNotes = notes
+        return copy
+    }
+
+    /// Head, middle and tail for this pass: the held summary's planned split, or a fresh split of the transcript.
+    func segments(
+        config: ContextCompactionConfiguration,
+        modelContextLimitTokens: Int,
+        splitBase: [Message]
+    ) -> ContextCompactionMessageSegments {
+        compactionPlannedSegments ?? ContextCompactionCheckpointSupport.splitForCompaction(
+            splitBase, config: config, modelContextLimitTokens: modelContextLimitTokens
         )
     }
 }
@@ -379,6 +371,8 @@ public struct TurnSummaryTransformInput: Sendable {
     let conversation: ConversationTransformMetadata
     let turnMessageRangeStartIndex: Int
     let turnMessages: [Message]
+    /// Takes credentials out of what is summarized, and out of the summary.
+    var secretScrubber = SecretScrubber.patternsOnly
 }
 
 public struct TurnSummaryTransformOutput: Sendable {
@@ -390,6 +384,24 @@ public struct TurnSummaryTransformOutput: Sendable {
 public protocol ConversationTransforming: Sendable {
     func transformContext(_ input: ContextTransformInput) async throws -> ContextTransformOutput
     func transformTurnSummary(_ input: TurnSummaryTransformInput) async throws -> TurnSummaryTransformOutput
+}
+
+/// Gives every transform the secrets of the conversation's owner.
+struct SecretScrubbingTransformer: ConversationTransforming {
+    let base: any ConversationTransforming
+    let redactor: SecretRedactionRegistry
+
+    func transformContext(_ input: ContextTransformInput) async throws -> ContextTransformOutput {
+        var input = input
+        input.secretScrubber = SecretScrubber(registry: redactor, ownerAccountID: input.conversation.ownerAccountID)
+        return try await base.transformContext(input)
+    }
+
+    func transformTurnSummary(_ input: TurnSummaryTransformInput) async throws -> TurnSummaryTransformOutput {
+        var input = input
+        input.secretScrubber = SecretScrubber(registry: redactor, ownerAccountID: input.conversation.ownerAccountID)
+        return try await base.transformTurnSummary(input)
+    }
 }
 
 public struct NoOpConversationTransformer: ConversationTransforming {

@@ -20,7 +20,7 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
         guard let conversation = await deps.persistenceDomain.modelConversation(id: request.parentConversationID) else {
             return DefaultACPClientDelegate(autoApprovePermissions: false)
         }
-        guard let workspaceRoot = try? await deps.persistenceDomain.resolveHarnessPersistenceCwdForSideEffects(
+        guard let workspaceRoot = try? await deps.persistenceDomain.resolveGatewayWorkspaceRoot(
             conversationID: conversation.id,
             policy: deps.workspacePolicy
         ) else {
@@ -35,7 +35,8 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
         if let memoryService,
            let context = try? memoryService.makeSessionContext(
             conversationID: conversation.id,
-            cwd: workspaceRoot,
+            workspace: await deps.persistenceDomain.modelConversation(id: conversation.id)?.workspace
+                ?? .gateway(root: workspaceRoot),
             ownerAccountID: conversation.ownerAccountID
            ) {
             memoryDirectory = context.memoryDirectory
@@ -73,7 +74,7 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
             runID: conversation.currentRunID
         )
         var runtimeConfiguration = AgentRuntimeTurnConfiguration(managerConfiguration: policyConfiguration)
-        runtimeConfiguration.inputTrustRaw = SubAgentTrustLevel.unknownParty.rawValue
+        runtimeConfiguration.inputTrustRaw = TrustLevel.unknownParty.rawValue
         let modePolicyContext = await resolveModePolicyContext(conversation)
         let toolEntries = await resolveToolEntries()
         let dispatchContext = SubAgentACPToolDispatchContext(
@@ -90,7 +91,8 @@ struct SubAgentHarnessACPClientDelegateFactory: SubAgentACPClientDelegateMaking 
             toolEntries: toolEntries,
             permissionPolicy: request.registryEntry.permissionPolicy,
             permissionAlreadyGranted: SubAgentTransportPermissionGate.permissionAlreadyGranted(request),
-            delegateToolName: request.registryEntry.delegateToolName
+            delegateToolName: request.registryEntry.delegateToolName,
+            memoryScrubber: SecretScrubber(registry: deps.secrets.redactor, ownerAccountID: conversation.ownerAccountID)
         )
         return HarnessACPClientDelegate(
             context: dispatchContext,

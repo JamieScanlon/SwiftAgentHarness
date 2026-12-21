@@ -121,7 +121,7 @@ struct SessionPersistenceRouterTests {
             filter: SessionConversationListFilter(
                 agentId: SessionPersistenceLayout.defaultAgentId,
                 source: "cli",
-                cwd: nil,
+                workspace: nil,
                 lifecycleState: nil,
                 since: nil
             ),

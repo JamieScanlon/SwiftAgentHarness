@@ -13,6 +13,7 @@ enum WebSocketTopicSubscriptionRouter {
         subAgentLifecycleHub: SubAgentLifecycleTopicHub?,
         capabilityRegistryHub: CapabilityRegistryTopicHub?,
         conversationsRegistryHub: ConversationsRegistryTopicHub?,
+        deviceConnections: DeviceConnections? = nil,
         coordinator: ModelInvocationCoordinator?,
         conversationSession: APILayerConversationManaging?,
         chatRuntime: APILayerChatRuntimeManaging?,
@@ -65,6 +66,22 @@ enum WebSocketTopicSubscriptionRouter {
             guard let topic = message.topic else {
                 return "Subscribe requires a topic"
             }
+            if let deviceTopic = DeviceTopic(rawValue: topic) {
+                guard let deviceConnections, let limiter = registration.outboundFlowLimiter else {
+                    return "Devices are not available on this server"
+                }
+                guard let principal = APISessionContext.device?.principal
+                    ?? APISessionContext.authenticatedOwnerAccountID.map({ "account:\($0.uuidString.lowercased())" })
+                else { return WebSocketTopicSubscribeAuthorization.deniedMessage }
+                do {
+                    try await deviceConnections.subscribe(registration.deviceSubscriberID, to: deviceTopic, principal: principal) { line in
+                        try await limiter.sendHarnessLine(line)
+                    }
+                } catch {
+                    return "Subscribe failed: \(error)"
+                }
+                return nil
+            }
             let trimmedResume = (message.resumeToken ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let hasResume = !trimmedResume.isEmpty
             let hasDual = message.sinceMessageSeq != nil || message.sinceCheckpointSeq != nil
@@ -94,7 +111,8 @@ enum WebSocketTopicSubscriptionRouter {
                 let snapshot: @Sendable (UUID) async -> String = { cid in
                     let rows = await snapshotMessages(conversationSession: conversationSession, conversationID: cid)
                     let seq = await conversationSession.apiLatestTranscriptSequence(conversationID: cid)
-                    return ConversationTopicWireEncoding.messagesRefreshJSONUTF8(from: rows, latestTranscriptSequence: seq)
+                    let json = ConversationTopicWireEncoding.messagesRefreshJSONUTF8(from: rows, latestTranscriptSequence: seq)
+                    return await secretScrubber(conversationSession: conversationSession, conversationID: cid).scrubJSONText(json)
                 }
                 do {
                     let replayRequest: ConversationEventsReplayRequest
@@ -551,6 +569,10 @@ enum WebSocketTopicSubscriptionRouter {
 
         case .unsubscribe:
             guard let topic = message.topic else { return nil }
+            if let deviceTopic = DeviceTopic(rawValue: topic) {
+                await deviceConnections?.unsubscribe(registration.deviceSubscriberID, from: deviceTopic)
+                return nil
+            }
             if ConversationTopicFormat.parseConversationEventsTopic(topic) != nil {
                 if let conversationHub, let convToken = registration.conversationEventsTopicHubToken {
                     await conversationHub.unsubscribe(token: convToken, topic: topic)
@@ -617,6 +639,14 @@ enum WebSocketTopicSubscriptionRouter {
         return []
     }
 
+    private static func secretScrubber(
+        conversationSession: APILayerConversationManaging,
+        conversationID: UUID
+    ) async -> SecretScrubber {
+        let owner = await conversationSession.apiGetConversation(id: conversationID)?.ownerAccountID
+        return await conversationSession.apiSecretScrubber(ownerAccountID: owner)
+    }
+
     private static func conversationEventsTranscriptReplay(
         conversationID: UUID,
         replay: ConversationEventsReplayRequest,
@@ -645,7 +675,9 @@ enum WebSocketTopicSubscriptionRouter {
             latestTotal: latest,
             latestMessage: heads.latestMessage,
             latestCheckpoint: heads.latestCheckpoint,
-            persistedReplayLines: lines,
+            persistedReplayLines: lines.map(
+                await secretScrubber(conversationSession: session, conversationID: conversationID).scrubJSONText
+            ),
             forceLagging: lagging
         )
     }
