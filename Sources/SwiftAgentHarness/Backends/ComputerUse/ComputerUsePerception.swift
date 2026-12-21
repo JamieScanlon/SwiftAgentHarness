@@ -10,9 +10,10 @@ public protocol ComputerUseImageAsking: Sendable {
 /// Asks through an LLM adapter: a single user message carrying the prompt and the image, with no tools.
 public struct ComputerUseLLMImageAsker: ComputerUseImageAsking {
     public let llm: any LLMProtocol
+    /// Covers thinking as well as the answer, since some models always think.
     public var maxTokens: Int
 
-    public init(llm: any LLMProtocol, maxTokens: Int = 512) {
+    public init(llm: any LLMProtocol, maxTokens: Int = 4_096) {
         self.llm = llm
         self.maxTokens = maxTokens
     }

@@ -1,7 +1,7 @@
 # Where SwiftAgentHarness departs from the harness spec
 
 **Date Created:** 2026-12-17
-**Date Updated:** 2026-12-19
+**Date Updated:** 2026-12-20
 **Classification:** Permanent (kept current: an entry is removed once the code or the spec closes it)
 
 The spec is the locked `harness-template` folder. This is the one place that records where the implementation
@@ -25,6 +25,7 @@ Spec pages are named relative to `harness-template/`. Numbered lists are numbere
 - [Tool System: code mode](#tool-system-code-mode)
 - [Tool System: automated approvals](#tool-system-automated-approvals)
 - [Context Engine: cache-aware operations](#context-engine-cache-aware-operations)
+- [Model Pool: thinking on the wire](#model-pool-thinking-on-the-wire)
 - [Decision models](#decision-models)
 - [Secrets](#secrets)
 - [MCP client](#mcp-client)
@@ -373,6 +374,31 @@ Spec: `core/context-engine/cache-aware-operations.md`, with the matching edits t
   request or one cold summary, as the spec allows.
 - **Archive doesn't release provider session state.** Only deletion calls `releaseSession`. Archiving a conversation
   (`lifecycle: archived`) leaves the state in place.
+
+## Model Pool: thinking on the wire
+
+Spec: `core/model-pool/README.md` (thinking configuration) and `backends/providers/README.md`.
+
+### Departures
+
+1. **Request shape comes from the model id.** The spec has each model declare its thinking dialect in `compat.thinkingFormat`.
+   Swift reads the Claude version from the id instead, because models that share a dialect still differ in how thinking is
+   turned off, which effort levels exist and whether sampling is accepted. `compat.thinkingFormat` still controls replay.
+
+2. **Off becomes low effort on models that always think.** The spec's `"disabled"` means no thinking. Opus 5.5, Fable and
+   Mythos reject every way of turning it off.
+
+### Gaps
+
+1. **Thinking blocks aren't sent back to Anthropic.** The stream parser doesn't keep a thinking block's signature, so a
+   follow-up request, including the one after a tool call, goes out without the earlier reasoning.
+
+### Questions for the spec
+
+1. **Anthropic's wire values are out of date.** The spec maps a level to `{ type: "enabled", budget_tokens: N }` and adaptive
+   to `{ type: "auto" }`. The API has no `auto`: it takes `{ type: "adaptive" }`, with depth set by `output_config.effort`, and
+   from Claude 4.7 it rejects `enabled`. Swift sends what the API accepts. A level's token budget has no equivalent there and
+   is ignored.
 
 ## Decision models
 

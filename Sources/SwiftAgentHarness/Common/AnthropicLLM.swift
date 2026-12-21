@@ -12,6 +12,8 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
     private let model: String
     private let capabilities: [LLMCapability]
     private let requestFeatures: ModelRequestFeatures
+    private let traits: AnthropicModelTraits
+    private let maxOutputTokens: Int?
     private let systemPrompt: SystemPrompt
     private let logger: Logger?
     private let streamSource: any AnthropicStreamSourcing
@@ -25,6 +27,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         model: String,
         capabilities: [LLMCapability] = [.unknown],
         requestFeatures: ModelRequestFeatures = .unknown,
+        maxOutputTokens: Int? = nil,
         systemPrompt: SystemPrompt,
         logger: Logger? = nil,
         streamSource: any AnthropicStreamSourcing = DefaultAnthropicStreamSource(),
@@ -38,6 +41,8 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         self.model = model
         self.capabilities = capabilities
         self.requestFeatures = requestFeatures
+        self.traits = AnthropicModelTraits(modelID: model)
+        self.maxOutputTokens = maxOutputTokens
         self.systemPrompt = systemPrompt
         self.logger = logger
         self.streamSource = streamSource
@@ -299,7 +304,8 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         var request = URLRequest(url: messagesURL)
         request.httpMethod = "POST"
         request.httpBody = body
-        request.timeoutInterval = 120
+        // Nothing arrives until the whole reply is written, so this bounds the generation, not a stall.
+        request.timeoutInterval = 600
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
@@ -379,13 +385,12 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         config: LLMRequestConfig,
         stream: Bool
     ) async throws -> Data {
+        let maxTokens = traits.maxOutputTokens(for: config, catalogLimit: maxOutputTokens)
         var body: [String: Any] = [
             "model": model,
-            "max_tokens": LLMTokenMetadataBuilder.maxCompletionTokens(from: config) ?? 4096,
+            "max_tokens": maxTokens,
             "stream": stream,
         ]
-        if let temperature = config.temperature { body["temperature"] = temperature }
-        if let topP = config.topP { body["top_p"] = topP }
         let promptMetadata = SystemPromptDispatchCodec.extractPromptMetadata(from: config.additionalParameters)
         let providerStablePrefix = SystemPromptDispatchCodec.extractProviderStablePrefix(from: config.additionalParameters)
         let plan = try await SystemPromptDispatchCodec.resolve(
@@ -401,6 +406,7 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             )
         }
         body["messages"] = try anthropicMessages(from: plan.resolvedMessages, config: config)
+        var forcesToolCall = false
         if !config.availableTools.isEmpty {
             // A native computer-use dialect replaces its registered tools with the vendor declaration.
             let native = ComputerUseNativeDialect(additionalParameters: config.additionalParameters)
@@ -428,9 +434,20 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
             if let toolChoice = Self.toolChoiceWire(for: policy) {
                 body["tool_choice"] = toolChoice
             }
+            switch policy {
+            case .required, .specific: forcesToolCall = true
+            case .automatic, .none: break
+            }
         }
-        if let thinking = extractThinkingPayload(from: config.additionalParameters) {
-            body["thinking"] = thinking
+        let thinking = thinkingConfig(from: config.additionalParameters).map {
+            traits.thinkingWire(for: $0, maxOutputTokens: maxTokens, forcesToolCall: forcesToolCall)
+        }
+        if let payload = thinking?.thinking { body["thinking"] = payload }
+        if let effort = thinking?.effort { body["output_config"] = ["effort": effort] }
+        // Models that take sampling parameters still reject them while thinking.
+        if traits.acceptsSampling, thinking?.type == nil {
+            if let temperature = config.temperature { body["temperature"] = temperature }
+            if let topP = config.topP { body["top_p"] = topP }
         }
         return try JSONSerialization.data(withJSONObject: body)
     }
@@ -570,25 +587,14 @@ actor AnthropicLLM: LLMProtocol, AdapterAuthProbing {
         return "\n\n[Attachment projection]\n" + projected.joined(separator: "\n")
     }
 
-    private func extractThinkingPayload(from additionalParameters: JSON?) -> [String: Any]? {
-        let caps = getCapabilities()
-        guard caps.contains(.thinking) || caps.contains(.reasoningRequired),
-              let additionalParameters,
-              case .object(let root) = additionalParameters,
-              let rawThinkingConfig = root["thinkingConfig"] else {
+    /// The request's thinking setting, or nil when it has none or the model doesn't declare thinking.
+    private func thinkingConfig(from additionalParameters: JSON?) -> ThinkingConfig? {
+        guard capabilities.contains(.thinking) || capabilities.contains(.reasoningRequired),
+              case .object(let root)? = additionalParameters,
+              let raw = root["thinkingConfig"] else {
             return nil
         }
-        guard let thinkingConfig = parseThinkingConfig(rawThinkingConfig) else { return nil }
-        switch thinkingConfig {
-        case .disabled, .level(.off, _):
-            return nil
-        case .adaptive, .level(.minimal, _), .level(.low, _), .level(.medium, _), .level(.high, _), .level(.xhigh, _):
-            var payload: [String: Any] = ["type": "enabled"]
-            if case .level(_, let budgetTokens) = thinkingConfig, let budgetTokens, budgetTokens > 0 {
-                payload["budget_tokens"] = budgetTokens
-            }
-            return payload
-        }
+        return parseThinkingConfig(raw)
     }
 
     private func parseThinkingConfig(_ raw: JSON) -> ThinkingConfig? {

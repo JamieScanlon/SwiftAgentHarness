@@ -19,7 +19,7 @@
           "params": { "coordinates": "pixels", "maxEdgePx": 1568, "maxPixels": 1150000, "betaHeader": "computer-use-2025-11-24" }
         }
       },
-      "maxOutputTokens": 64000,
+      "maxOutputTokens": 128000,
       "cost": {
         "inputPer1MUSD": 3.0,
         "outputPer1MUSD": 15.0

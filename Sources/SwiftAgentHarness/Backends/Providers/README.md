@@ -1,5 +1,9 @@
 # Providers Backend
 
+**Date Created:** 2026-06-26
+**Date Updated:** 2026-12-20
+**Classification:** Permanent
+
 Wire-codec backend plugins for external inference endpoints. Implements the harness-template [`backends/providers`](../../../../../../Documents/Claude/Projects/Agentic%20Harness%20Research/harness-template/backends/providers/README.md) spec.
 
 Providers are **not** the unit of model selection — the [Model Pool](../../Core/ModelPool/README.md) is. Providers supply manifests, auth shape, wire codecs, tool dialect, cache boundaries, and error taxonomy. The Pool owns rotation policy, failover decisions, budget, and scheduling.
@@ -75,6 +79,11 @@ API-server providers are not auto-registered. Pass `DefaultProviderOptions.infer
 - **`TurnLoop`** normalizes tools via `ProviderRuntimeHooks.normalizeToolSchemaBatch` (canonical schema from `ToolRegistryEntry.canonicalParametersSchema` + provider compat profile) and passes `toolParameterSchemasByName` / `toolSchemaStrictByName` through `LLMRequestConfig`.
 - **`OrchestratorRuntimeService.orchestratorInvocationOptions`** fills the same schema maps for orchestrator `updateConversation` paths.
 - **`ProviderAdapterContext.compat`** carries per-model streaming dialect (`supportsEagerToolInputStreaming`, `thinkingFormat`). Adapters project the full **normalized event set** through `NormalizedStreamEmitter`; eager vs buffered tool-argument streaming follows `compat.supportsEagerToolInputStreaming`.
+- **`AnthropicModelTraits`** decides what `AnthropicLLM` may send, from the Claude version in the model id:
+  - *Output limit:* `max_tokens` is the catalog's `maxOutputTokens`, or the version's published limit when the catalog has none. A request can lower it (`maxTokens`, or `maxCompletionTokens` in `additionalParameters`), never raise it.
+  - *Thinking:* Claude 4.6 and later get `adaptive` thinking plus `output_config.effort`. Earlier models get `enabled` with a `budget_tokens` that fits the output limit. Off is sent in the form each model accepts; Opus 5.5, Fable and Mythos can't turn thinking off, so they get `low` effort.
+  - *Sampling:* `temperature` and `top_p` are left out for 4.7 and later, and for earlier models while they think.
+  - Thinking fields are sent only when the catalog row declares the `thinking` or `reasoningRequired` capability.
 - **`transformMessages` / `replayPolicy` / `validateReplayTurns`** on `TextInferenceProviding` reshape assistant turns for the target provider before dispatch (cross-provider thinking-block replay). `ProviderRuntimeHooks` delegates from TurnLoop after `RenderableMessageInvariant.sanitizeForDispatch`.
 - **`prepareDynamicModel` / `preferRuntimeResolvedModel`** support lazy dynamic catalog resolution in `ModelManager.resolve(.slug)` (OpenRouter prefers runtime `/models` overlay; Ollama defers `modelInfo` to prepare).
 - **`OrchestratorRuntimeService.orchestratorAdditionalParameters`** merges provider section overrides.

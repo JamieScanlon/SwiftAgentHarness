@@ -1,6 +1,6 @@
 {
   "providerId": "anthropic",
-  "generatedAt": "2026-06-27T00:00:00Z",
+  "generatedAt": "2026-12-20T00:00:00Z",
   "models": [
     {
       "registryId": "b2000002-0002-4000-8000-000000000001",
@@ -19,12 +19,12 @@
           "params": { "coordinates": "pixels", "maxEdgePx": 1568, "maxPixels": 1150000, "betaHeader": "computer-use-2025-11-24" }
         }
       },
-      "maxOutputTokens": 64000,
+      "maxOutputTokens": 128000,
       "cost": {
-        "inputPer1MUSD": 15.0,
-        "outputPer1MUSD": 75.0,
-        "cachedInputPer1MUSD": 1.5,
-        "cacheWritePer1MUSD": 18.75
+        "inputPer1MUSD": 5.0,
+        "outputPer1MUSD": 25.0,
+        "cachedInputPer1MUSD": 0.5,
+        "cacheWritePer1MUSD": 6.25
       },
       "compat": {
         "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },
@@ -49,7 +49,7 @@
           "params": { "coordinates": "pixels", "maxEdgePx": 1568, "maxPixels": 1150000, "betaHeader": "computer-use-2025-11-24" }
         }
       },
-      "maxOutputTokens": 64000,
+      "maxOutputTokens": 128000,
       "cost": {
         "inputPer1MUSD": 3.0,
         "outputPer1MUSD": 15.0,
@@ -79,12 +79,12 @@
           "params": { "coordinates": "pixels", "maxEdgePx": 1568, "maxPixels": 1150000, "betaHeader": "computer-use-2025-01-24" }
         }
       },
-      "maxOutputTokens": 8192,
+      "maxOutputTokens": 64000,
       "cost": {
-        "inputPer1MUSD": 0.8,
-        "outputPer1MUSD": 4.0,
-        "cachedInputPer1MUSD": 0.08,
-        "cacheWritePer1MUSD": 1.0
+        "inputPer1MUSD": 1.0,
+        "outputPer1MUSD": 5.0,
+        "cachedInputPer1MUSD": 0.1,
+        "cacheWritePer1MUSD": 1.25
       },
       "compat": {
         "inHistoryUpdates": { "prompt": "note", "tools": "pin", "effort": "break" },

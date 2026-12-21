@@ -1,7 +1,7 @@
 # PromptConfig.json Reference
 
 **Date Created:** 2026-07-15
-**Date Updated:** 2026-12-18
+**Date Updated:** 2026-12-20
 **Classification:** Permanent
 
 `PromptConfig.json` is the host-supplied configuration document for SwiftAgentHarness. **The entire file is optional**, and so is every key in it: the library ships a compiled-in locked-down baseline (`HarnessConfigurationSet.lockedDownBaseline`), and any key you omit falls back to the default listed below. Unknown top-level keys are not an error — they are collected and logged as a warning at parse time.
@@ -81,7 +81,7 @@ Mixed bag: skills path, thinking defaults, and the three Model Pool sub-objects.
 |---|---|---|---|
 | `skillsFolderPath` | String | `nil` | Root folder for agent skills. Empty/whitespace → treated as unset. |
 | `defaultThinkingConfig` | String or object | `"disabled"` | Session-default thinking. `"disabled"`, `"adaptive"`, or `{ "level": "off\|minimal\|low\|medium\|high\|xhigh", "budgetTokens": Int? }`. |
-| `thinkingBudgets` | object | `{}` | Map of thinking level → token budget, e.g. `{ "high": 16000 }`. Negative values clamp to 0. Unknown level keys are ignored. |
+| `thinkingBudgets` | object | `{}` | Map of thinking level → token budget, e.g. `{ "high": 16000 }`. Negative values clamp to 0. Unknown level keys are ignored. Claude 4.6 and later take the level as an effort and ignore the budget. |
 
 ### `settings.modelPoolProviderPreference`
 

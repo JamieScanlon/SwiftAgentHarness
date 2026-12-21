@@ -12,6 +12,8 @@ public struct Model: Identifiable, Sendable {
     public var modelProtocol: ModelProtocol
     /// Maximum context length in tokens, when known (e.g. from Ollama model info).
     public var maxContextLength: Int?
+    /// Most tokens the model can write in one reply, thinking included, when known.
+    public var maxOutputTokens: Int?
     /// Per-call request knobs this model honors (streaming, response formats, parallel tools, reasoning efforts).
     public var requestFeatures: ModelRequestFeatures
     /// Optional cost metadata used by Model Pool ranking and budget projections.
@@ -28,6 +30,7 @@ public struct Model: Identifiable, Sendable {
                 capabilities: [LLMCapability] = [],
                 modelProtocol: ModelProtocol = .openAIAPI,
                 maxContextLength: Int? = nil,
+                maxOutputTokens: Int? = nil,
                 requestFeatures: ModelRequestFeatures = .unknown,
                 cost: ModelCostBudget? = nil,
                 performance: ModelObservedPerformance? = nil,
@@ -39,6 +42,7 @@ public struct Model: Identifiable, Sendable {
         self.capabilities = capabilities
         self.modelProtocol = modelProtocol
         self.maxContextLength = maxContextLength
+        self.maxOutputTokens = maxOutputTokens
         self.requestFeatures = requestFeatures
         self.cost = cost
         self.performance = performance
@@ -48,7 +52,7 @@ public struct Model: Identifiable, Sendable {
 
 extension Model: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, modelName, serverURL, capabilities, modelProtocol, maxContextLength, requestFeatures, cost, performance, routing
+        case id, modelName, serverURL, capabilities, modelProtocol, maxContextLength, maxOutputTokens, requestFeatures, cost, performance, routing
         case `protocol` = "protocol"
     }
 
@@ -61,6 +65,7 @@ extension Model: Codable {
         serverURL = try c.decode(URL.self, forKey: .serverURL)
         capabilities = try c.decode([LLMCapability].self, forKey: .capabilities)
         maxContextLength = try c.decodeIfPresent(Int.self, forKey: .maxContextLength)
+        maxOutputTokens = try c.decodeIfPresent(Int.self, forKey: .maxOutputTokens)
         requestFeatures = try c.decodeIfPresent(ModelRequestFeatures.self, forKey: .requestFeatures) ?? .unknown
         cost = try c.decodeIfPresent(ModelCostBudget.self, forKey: .cost)
         performance = try c.decodeIfPresent(ModelObservedPerformance.self, forKey: .performance)
@@ -76,6 +81,7 @@ extension Model: Codable {
         try c.encode(serverURL, forKey: .serverURL)
         try c.encode(capabilities, forKey: .capabilities)
         try c.encodeIfPresent(maxContextLength, forKey: .maxContextLength)
+        try c.encodeIfPresent(maxOutputTokens, forKey: .maxOutputTokens)
         try c.encode(requestFeatures, forKey: .requestFeatures)
         try c.encodeIfPresent(cost, forKey: .cost)
         try c.encodeIfPresent(performance, forKey: .performance)

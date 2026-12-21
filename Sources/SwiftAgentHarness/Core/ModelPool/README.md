@@ -1,7 +1,7 @@
 # Model Pool
 
 **Date Created:** 2026-06-20
-**Date Updated:** 2026-12-19
+**Date Updated:** 2026-12-20
 **Classification:** Permanent
 
 The Model Pool is the harness chokepoint for model dispatch, budget enforcement, failover, and pool-derived UI signals.
@@ -37,7 +37,7 @@ Under strict authenticated tenancy (`TenancyPolicySettings.requireAuthenticatedO
 
 ## Thinking config vs thinking signal
 
-**Request config (modes-owned):** `ThinkingConfigResolver` in ConversationManager resolves mode profile + conversation routing prefs into a `ThinkingConfig`, passed through orchestrator `additionalParameters` to adapters (`OpenAILLM`, `OllamaLLM`, `LMStudioLLM`, `AnthropicLLM`).
+**Request config (modes-owned):** `ThinkingConfigResolver` in ConversationManager resolves mode profile + conversation routing prefs into a `ThinkingConfig`, passed through orchestrator `additionalParameters` to adapters (`OpenAILLM`, `OllamaLLM`, `LMStudioLLM`, `AnthropicLLM`). Claude 4.6 and later take the level as an effort, so token budgets apply only to earlier Claude models.
 
 **UI signal (pool-owned):** `ModelInvocationCoordinator` + `ModelStateDeriver` derive `ModelStatePayload.thinking` from:
 
